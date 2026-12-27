@@ -1,4 +1,6 @@
 import {moveRecallFocus, recallKey} from './command-history.js';
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 const maxDraftLength = 65536;
 const insertHint = 'Insert for review at the shell prompt. The command will not run.';
@@ -32,6 +34,8 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   const toggle = document.querySelector('#workflows');
   const sidebarToggle = document.querySelector('#sidebar-workflows');
   const sidebarResults = document.querySelector('#sidebar-workflow-list');
+  const sidebar = document.querySelector('#terminal-sidebar');
+  const sidebarHead = document.querySelector('.sidebar-head');
   const picker = document.querySelector('#workflow-picker');
   const search = document.querySelector('#workflow-search');
   const results = document.querySelector('#workflow-results');
@@ -66,14 +70,27 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   search.setAttribute('aria-describedby', status.id);
   let active = null;
   let openChain = Promise.resolve();
-  let suppressEnterRepeat = false;
+  const heldEnter = new Set();
+  let untrackedEnter = false;
+  const searchInput = bindFilterInput(search, queryChanged, () => {
+    if (!active || active.selected) return;
+    active.selecting = active.pendingEnter = null;
+    syncResults(active);
+    if (active.catalogId) status.textContent = 'Finish typing to search workflows.';
+  });
+
+  function composing(view) {
+    if (!view) return false;
+    return view.inputs ? view.inputs.some(([, , tracker]) => tracker.composing) : searchInput.composing;
+  }
 
   function close(restoreFocus = false) {
-    clearTimeout(active?.compositionTimer);
-    if (active) active.draft = active.inputs = active.composing = active.reset = null;
+    searchInput.reset();
+    for (const [, , tracker] of active?.inputs ?? []) tracker.reset();
+    if (active) active.draft = active.inputs = active.reset = null;
     active = null;
     search.value = '';
-    origin.textContent = location.textContent = '';
+    status.textContent = origin.textContent = location.textContent = '';
     location.hidden = true;
     help.setAttribute('aria-expanded', 'false');
     args.replaceChildren();
@@ -108,12 +125,12 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   }
 
   function resultsReady(view) {
-    return Boolean(view?.catalogId && !view.selected && !view.composing && !view.searching && view.renderedQuery === search.value);
+    return Boolean(view?.catalogId && !view.selected && !composing(view) && !view.searching && view.renderedQuery === search.value);
   }
 
   function syncResults(view) {
     const ready = resultsReady(view);
-    reload.disabled = view.loading || !!view.composing;
+    reload.disabled = view.loading || composing(view);
     reload.hidden = help.hidden = Boolean(view.selected);
     location.hidden = help.hidden || !view.helpOpen;
     results.dataset.searchReady = String(ready);
@@ -122,7 +139,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   }
 
   function syncForm(view) {
-    insertButton.disabled = back.disabled = !!(view.inserting || view.composing);
+    insertButton.disabled = back.disabled = !!(view.inserting || composing(view));
     if (view.reset) view.reset.disabled = insertButton.disabled;
     for (const [, input] of view.inputs) {
       if (input.readOnly !== !!view.inserting) input.readOnly = !!view.inserting;
@@ -159,6 +176,11 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
           if (!view.entries.includes(entry)) return;
           view.preferred = row.name;
           highlight(view, entry);
+          // Native focus scrolling treats rows behind the sticky header as visible.
+          if (button === entry.sidebar) {
+            const covered = sidebarHead.getBoundingClientRect().bottom - button.getBoundingClientRect().top;
+            if (covered > 0) sidebar.scrollTop -= Math.ceil(covered);
+          }
         });
         button.addEventListener('click', () => selectWorkflow(view, entry));
       }
@@ -196,7 +218,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
   function togglePicker(initialQuery) {
     if (active) {
       if (typeof initialQuery === 'string') {
-        if (active.selected || active.composing || active.inserting || active.selecting) return;
+        if (active.selected || composing(active) || active.inserting || active.selecting) return;
         search.value = initialQuery;
         search.focus();
         return queryChanged();
@@ -208,6 +230,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (!current) return;
     const view = {...current, entries: [], loading: true};
     active = view;
+    searchInput.reset();
     search.value = typeof initialQuery === 'string' ? initialQuery : '';
     search.parentElement.hidden = results.hidden = false;
     fields.hidden = true;
@@ -251,20 +274,20 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     view.searching = true;
     syncResults(view);
     try {
-      while (isCurrent(view) && !view.composing && view.renderedQuery !== search.value) {
+      while (isCurrent(view) && !composing(view) && view.renderedQuery !== search.value) {
         const query = search.value;
         status.textContent = 'Searching workflows…';
         try {
           const response = await invoke({action: 'search', catalogId: view.catalogId, query});
-          if (isCurrent(view) && !view.composing && query === search.value) list(view, response, query);
+          if (isCurrent(view) && !composing(view) && query === search.value) list(view, response, query);
         } catch (error) {
-          if (!isCurrent(view) || view.composing) return;
+          if (!isCurrent(view) || composing(view)) return;
           if (query !== search.value) continue;
           status.textContent = String(error?.message ?? error);
           return;
         }
       }
-      if (isCurrent(view)) status.textContent = view.composing ? 'Finish typing to search workflows.' : view.summary;
+      if (isCurrent(view)) status.textContent = composing(view) ? 'Finish typing to search workflows.' : view.summary;
     } finally {
       view.searching = false;
       if (isCurrent(view)) {
@@ -280,56 +303,10 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (!active || active.selected) return;
     active.selecting = null;
     active.pendingEnter = null;
+    if (!active.catalogId || active.searching) return syncResults(active);
     return searchLibrary(active);
   }
 
-  function watchInput(input) {
-    const live = view => view && view === active && !view.inserting && (input === search
-      ? !view.selected : view.inputs?.some(([, field]) => field === input));
-    function begin() {
-      const view = active;
-      if (!live(view)) return;
-      clearTimeout(view.compositionTimer);
-      view.compositionTimer = null;
-      if (view.composing === input) return;
-      view.composing = input;
-      if (input === search) {
-        view.selecting = view.pendingEnter = null;
-        syncResults(view);
-        if (view.catalogId) status.textContent = 'Finish typing to search workflows.';
-      } else {
-        syncForm(view);
-      }
-    }
-    function finish(view) {
-      if (!live(view) || view.composing !== input) return;
-      clearTimeout(view.compositionTimer);
-      view.compositionTimer = view.composing = null;
-      if (input === search) {
-        syncResults(view);
-        queryChanged();
-      } else {
-        syncForm(view);
-      }
-    }
-    input.addEventListener('compositionstart', begin);
-    input.addEventListener('input', event => {
-      if (event?.isComposing) begin();
-      else if (input === search && !active?.composing) queryChanged();
-    });
-    input.addEventListener('compositionend', event => {
-      if (active?.composing !== input) return;
-      // WebKitGTK may clear preedit before it delivers the committed
-      // text. Keep selection and insertion locked across that gap.
-      if (event?.data !== '') return finish(active);
-      clearTimeout(active.compositionTimer);
-      active.compositionTimer = setTimeout(finish, 180, active);
-    });
-    input.addEventListener('keyup', event => {
-      if (active?.compositionTimer != null && !event.isComposing) finish(active);
-    });
-  }
-  watchInput(search);
   search.addEventListener('blur', () => { if (active) active.pendingEnter = null; });
 
   async function selectWorkflow(view, entry) {
@@ -356,6 +333,9 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
       origin.textContent = entry.origin;
       document.querySelector('#workflow-command').textContent = response.command;
       const inputs = [];
+      const sync = () => {
+        if (active === view && view.inputs === inputs) syncForm(view);
+      };
       args.replaceChildren(...response.args.map((arg, index) => {
         const label = document.createElement('label');
         const value = document.createElement('input');
@@ -364,7 +344,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
         value.autocomplete = 'off';
         value.maxLength = maxDraftLength;
         value.value = draft?.[index] ?? arg.default ?? '';
-        watchInput(value);
+        const tracker = bindFilterInput(value, sync, sync);
         value.title = arg.description;
         if (arg.default == null) value.setAttribute('aria-required', 'true');
         label.append(arg.default == null ? arg.name + ' (required)' : arg.name, value);
@@ -373,7 +353,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
           help.textContent = arg.description;
           label.append(help);
         }
-        inputs.push([arg.name, value]);
+        inputs.push([arg.name, value, tracker]);
         return label;
       }));
       view.inputs = inputs;
@@ -382,7 +362,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
         reset.type = 'button';
         reset.textContent = 'Reset arguments';
         reset.addEventListener('click', () => {
-          if (!isCurrent(view) || view.inserting || view.composing || view.inputs !== inputs) return;
+          if (!isCurrent(view) || view.inserting || composing(view) || view.inputs !== inputs) return;
           inputs.forEach(([, value], index) => { value.value = response.args[index].default ?? ''; });
           status.textContent = insertHint;
           inputs[0][1].focus();
@@ -400,7 +380,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
 
   async function insertWorkflow() {
     const view = active;
-    if (!view?.selected || !isCurrent(view) || view.inserting || view.composing) return;
+    if (!view?.selected || !isCurrent(view) || view.inserting || composing(view)) return;
     const restoreFocus = picker.contains(document.activeElement);
     view.inserting = true;
     syncForm(view);
@@ -418,7 +398,6 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
           status.textContent = reason;
           return;
         }
-        suppressEnterRepeat = true;
         close(picker.contains(document.activeElement) || (restoreFocus && document.activeElement === document.body));
         announce('Workflow queued at the shell cursor. Review the line before pressing Enter.');
       });
@@ -446,7 +425,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     help.setAttribute('aria-expanded', String(active.helpOpen));
   });
   reload.addEventListener('click', () => {
-    if (!active || active.loading || active.selected || active.composing || !isCurrent(active)) return;
+    if (!active || active.loading || active.selected || composing(active) || !isCurrent(active)) return;
     const query = search.value;
     const preferred = active.preferred;
     close();
@@ -454,7 +433,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (active) active.preferred = preferred;
   });
   back.addEventListener('click', () => {
-    if (!active?.selected || active.inserting || active.composing) return;
+    if (!active?.selected || active.inserting || composing(active)) return;
     const notice = rememberDraft(active);
     active.selected = null;
     if (!isCurrent(active)) return close(true);
@@ -468,17 +447,39 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     status.textContent = notice + active.summary;
     (active.choice?.button ?? search).focus();
   });
+
+  // A workflow key can still be down after focus moves to another button
+  // or a shell. GTK can report repeat=false when a modifier is released.
+  const physical = event => event.code === 'Unidentified' ? '' : event.code;
+  document.addEventListener?.('keyup', event => {
+    if (event.key !== 'Enter') return;
+    heldEnter.delete(physical(event));
+    untrackedEnter = false;
+  }, true);
+  document.defaultView?.addEventListener('blur', () => {
+    heldEnter.clear();
+    untrackedEnter = false;
+  });
+
   function keydown(event) {
     const view = active;
-    // The form may close or switch shells before an insertion receipt arrives.
-    // Holding Enter through that transition must never submit a shell command.
     if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
-      suppressEnterRepeat = true;
+      const code = physical(event);
+      if (heldEnter.has(code)) return event.preventDefault();
+      if (code) heldEnter.add(code);
+      else untrackedEnter = true;
       if (event.repeat) return event.preventDefault();
     }
     if (!view || !isCurrent(view) || !recallKey(event)) return;
-    if (view.composing) {
+    if (composing(view)) {
       if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
+    if (!view.selected && event.ctrlKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      view.pendingEnter = view.selecting = null;
+      search.focus();
+      search.select();
       return;
     }
     if (event.key === 'Escape') {
@@ -499,19 +500,39 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (!resultsReady(view)) return;
     const fromSidebar = event.currentTarget === sidebarResults;
     const key = fromSidebar ? 'sidebar' : 'button';
-    moveRecallFocus(event, fromSidebar ? sidebarToggle : search, view.entries.map(entry => entry[key]), view.choice?.[key]);
+    const buttons = view.entries.map(entry => entry[key]);
+    const index = buttons.indexOf(event.target);
+    const input = fromSidebar ? sidebarToggle : search;
+    if (!event.ctrlKey && index >= 0 && ['Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      buttons[event.key === 'Home' ? 0 : buttons.length - 1].focus();
+      return;
+    }
+    if (!event.ctrlKey && buttons.length && (index >= 0 || event.target === input) &&
+        (event.key === 'PageDown' || event.key === 'PageUp')) {
+      event.preventDefault();
+      const start = index < 0 ? view.entries.indexOf(view.choice) : index;
+      const height = fromSidebar ? sidebar.clientHeight - sidebarHead.offsetHeight : results.clientHeight;
+      const next = pageIndex(view.entries, start, event.key === 'PageDown' ? 1 : -1,
+        height, entry => fromSidebar ? entry.sidebar : entry.item);
+      buttons[next].focus();
+      return;
+    }
+    moveRecallFocus(event, input, buttons, view.choice?.[key]);
   }
   picker.addEventListener('keydown', keydown);
   sidebarResults.addEventListener('keydown', keydown);
 
   return {
     updateOwner,
-    canSearch: () => !!context() && !active?.selected && !active?.composing && !active?.inserting && !active?.selecting,
+    canSearch: () => !!context() && !active?.selected && !composing(active) && !active?.inserting && !active?.selecting,
     toggle: togglePicker,
     consumeEnterRepeat(event) {
       if (event.key !== 'Enter') return false;
-      if (event.repeat) return suppressEnterRepeat;
-      suppressEnterRepeat = false;
+      const code = physical(event);
+      if (heldEnter.has(code)) return true;
+      if (event.repeat) return untrackedEnter || (!code && heldEnter.size > 0);
+      untrackedEnter = false;
       return false;
     },
   };

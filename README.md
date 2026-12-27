@@ -747,7 +747,9 @@ terminal. Aether loads TOML and YAML from the shared workflow format. It reads
 the user configuration directory's `aether/workflows` first, then directories
 in `AETHER_WORKFLOW_DIR`, followed by the user and system data directories'
 `aether/workflows`. The first workflow with a given name wins. Search by name,
-description, or tag. Press Enter in the search field to preview a workflow.
+description, or tag. In the list or sidebar, `Page Up` and `Page Down` move
+by the visible height and `Ctrl+F` returns to the search field. Press Enter
+in the search field to preview a workflow. Release Enter before the next step.
 Fill in its arguments and press Enter in an argument field or choose **Insert at
 cursor** to put the rendered line into the original jsh editor. Review the line
 there and press Enter to run it.

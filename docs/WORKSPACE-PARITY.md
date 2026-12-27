@@ -57,7 +57,7 @@ Vim 开启 Simple 直接查询后，在编辑区按 `Ctrl+Shift+P`，输入 `@ma
 | 创建任务 | 加号菜单中的 Native task 打开任务表单。创建并启动、跟进、验证和验收保留各自的确认步骤。 |
 | 查看队列 | Task queue 可按状态和多个关键词筛选任务与依赖。在搜索框按 Enter 打开首个可用结果。用 ↑、↓ 或 `Ctrl+P`、`Ctrl+N` 选任务，按 Enter 打开。`Page Up`、`Page Down` 翻页，`Ctrl+Home`、`Ctrl+End` 跳到首尾。按 Esc 返回搜索框，再按一次清除筛选。Show current task 清除筛选并定位当前任务。筛选依赖项或刷新列表会保留已选项。 |
 | 找回命令 | 历史默认保留重复执行记录。按 `Ctrl+D` 限定当前目录，`Ctrl+O` 切换成功或失败，`Ctrl+U` 在筛选后按命令和目录去重。最多读取最近 4 MiB 内的 2,000 条记录。 |
-| 浏览工作流 | 在搜索框按 Enter 预览工作流，在参数框按 Enter 将结果插入原提示符。历史与工作流均可用 `Ctrl+N`、`Ctrl+P`、Page Up、Page Down、`Ctrl+Home`、`Ctrl+End` 浏览结果。 |
+| 浏览工作流 | 在搜索框按 Enter 预览工作流，松开后在参数框再次按 Enter 将结果插入原提示符。历史与工作流均可用 `Ctrl+N`、`Ctrl+P`、`Ctrl+Home`、`Ctrl+End` 浏览结果。在工作流列表和侧栏按 Page Up、Page Down 可按可见高度翻页，按 `Ctrl+F` 返回搜索框。 |
 | 查找笔记本 | 在 Notebook 按 `Ctrl+F` 查找源文本。Case 区分大小写，Word 匹配整词。搜索框中按 `Page Up`、`Page Down` 跨匹配段落或代码单元跳转，按 `Ctrl+Home`、`Ctrl+End` 到首尾匹配。位置显示段内或单元内行号。清空搜索后可用 `F3` 逐个浏览代码单元。这些操作不会运行代码。 |
 | 切换工具 | 左侧图标栏提供终端、文件、对话、历史搜索、远程桌面、Vim9、笔记本等入口。中心工具左上角的 Terminal 返回原终端。 |
 

@@ -85,10 +85,15 @@ function setup(invoke, confirm = receipt => receipt(null)) {
     after(...children) { this.before(...children); },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
-    addEventListener(name, listener) { this.listeners[name] = listener; },
+    addEventListener(name, listener) {
+      const previous = this.listeners[name];
+      this.listeners[name] = previous ? event => { previous(event); return listener(event); } : listener;
+    },
     setAttribute(name, value) { this.attributes[name] = value; },
     removeAttribute(name) { delete this.attributes[name]; },
     contains(target) { return document.activeElement === target; },
+    getBoundingClientRect() { return this.rect ?? {top: 0, bottom: 0}; },
+    select() { this.selected = true; },
     focus() {
       if (document.activeElement !== this) document.activeElement?.listeners.blur?.();
       document.activeElement = this;
@@ -99,7 +104,7 @@ function setup(invoke, confirm = receipt => receipt(null)) {
     if (!elements.has(selector)) elements.set(selector, Object.assign(makeElement(), {id: selector.slice(1)}));
     return elements.get(selector);
   };
-  const document = {querySelector: element, createElement: makeElement};
+  const document = {...makeElement(), defaultView: makeElement(), querySelector: element, createElement: makeElement};
   const get = name => element('#workflow-' + name);
   const owner = {session: 'original', epoch: 3};
   let context = {owner, prompt: 'prompt'};
@@ -112,7 +117,7 @@ function setup(invoke, confirm = receipt => receipt(null)) {
   });
   const search = get('search');
   return {
-    get, search, workflows, requests, insertions,
+    get, search, workflows, requests, insertions, document,
     sidebar: element('#sidebar-workflow-list'),
     focus: () => document.activeElement,
     button: index => get('results').children[index].children[0],
@@ -145,6 +150,8 @@ test('workflow keyboard navigation and Back retain the selected name across reor
   });
   h.workflows.toggle();
   await turn();
+  h.get('results').clientHeight = 265;
+  h.get('results').children.forEach((item, i) => { item.offsetTop = i * 44; });
   const ctrl = {ctrlKey: true};
   assert(!h.key('Home'));
   assert(h.key('n', ctrl));
@@ -562,4 +569,176 @@ test('reopening does not wait for a retired search or let its late response over
   await turn();
   assert.equal(h.button(0).textContent, 'Current');
   assert.equal(h.requests.length, 3);
+});
+
+test('workflow pages follow wrapped rows and independently measure the sidebar viewport', async () => {
+  const h = setup(() => list(...Array.from({length: 12}, (_, i) => 'Recipe ' + i)));
+  h.workflows.toggle();
+  await turn();
+  const results = h.get('results');
+  results.clientHeight = 205;
+  results.children.forEach((row, i) => { row.offsetTop = [0, 100, 150, 250, 490][i] ?? i * 110; });
+  assert(h.key('PageDown'));
+  assert.equal(h.focus(), h.button(2));
+  assert(h.key('PageDown'));
+  assert.equal(h.focus(), h.button(3));
+  assert(h.key('PageDown'));
+  assert.equal(h.focus(), h.button(4), 'taller than the viewport still advances');
+  assert(h.key('PageUp'));
+  assert.equal(h.focus(), h.button(3));
+  assert(h.key('PageUp'));
+  assert.equal(h.focus(), h.button(1));
+  assert(h.key('Home'));
+  assert.equal(h.focus(), h.button(0));
+  assert(h.key('End'));
+  assert.equal(h.focus(), h.button(11));
+  assert(h.key('f', {ctrlKey: true}));
+  assert.equal(h.focus(), h.search);
+  assert(h.search.selected);
+  assert(!h.key('End'));
+  const sidebar = h.document.querySelector('#terminal-sidebar');
+  const head = h.document.querySelector('.sidebar-head');
+  sidebar.clientHeight = 210;
+  head.offsetHeight = 44;
+  h.sidebar.children.forEach((button, i) => { button.offsetTop = i * 39; });
+  h.sidebar.children[0].focus();
+  assert(h.key('PageDown', {}, h.sidebar));
+  assert.equal(h.focus(), h.sidebar.children[4]);
+  sidebar.scrollTop = 260;
+  head.rect = {bottom: 84};
+  h.sidebar.children[0].rect = {top: 52};
+  assert(h.key('PageUp', {}, h.sidebar));
+  assert.equal(h.focus(), h.sidebar.children[0]);
+  assert.equal(sidebar.scrollTop, 228, 'the sticky sidebar header must not cover the selected row');
+  assert(h.key('f', {ctrlKey: true}, h.sidebar));
+  assert.equal(h.focus(), h.search);
+  assert.equal(h.requests.length, 1);
+});
+
+test('returning to workflow search cancels a pending review even when the text is unchanged', async () => {
+  let finish;
+  const h = setup(request => request.action === 'select' ?
+    new Promise(resolve => { finish = () => resolve(fields(request.name)); }) : list('Report'));
+  h.workflows.toggle();
+  await turn();
+  h.button(0).focus();
+  h.button(0).listeners.click();
+  assert(h.key('f', {ctrlKey: true}));
+  finish();
+  await turn();
+  assert.equal(h.focus(), h.search);
+  assert(h.get('fields').hidden);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('implicit preedit settles on final input in both workflow search and arguments', async () => {
+  const h = setup(request => request.action === 'select' ? fields(request.name) : list('Report'));
+  h.workflows.toggle();
+  await turn();
+  h.search.value = 'zhong';
+  h.search.listeners.input({isComposing: true});
+  assert(!h.workflows.canSearch());
+  assert(!h.key('f', {ctrlKey: true}));
+  h.type('中');
+  await turn();
+  assert.deepEqual(h.requests.at(-1), {action: 'search', catalogId: 'native', query: '中'});
+  assert(!h.button(0).disabled);
+  await h.button(0).listeners.click();
+  const input = h.focus();
+  input.value = 'pin';
+  input.listeners.input({isComposing: true});
+  assert(h.get('insert').disabled);
+  input.value = '拼';
+  input.listeners.input({isComposing: false});
+  assert(!h.get('insert').disabled);
+  h.key('Enter');
+  assert.equal(h.insertions[0].request.values.value, '拼');
+});
+
+test('abandoned workflow preedit settles on blur, without unlocking a newer composing argument', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const h = setup(request => request.action === 'select' ? fields(request.name) : list('Report'));
+  h.workflows.toggle();
+  await turn();
+  h.search.listeners.compositionstart();
+  h.type('查');
+  h.get('close').focus();
+  t.mock.timers.tick(200);
+  await turn();
+  assert(!h.button(0).disabled);
+  assert.equal(h.requests.at(-1).query, '查');
+  await h.button(0).listeners.click();
+  const [first, second] = h.get('args').children.map(row => row.children[1]);
+  first.listeners.compositionstart();
+  second.focus();
+  second.listeners.compositionstart();
+  t.mock.timers.tick(200);
+  assert(h.get('insert').disabled);
+  second.listeners.compositionend({data: '确认'});
+  assert(!h.get('insert').disabled);
+  second.listeners.compositionstart();
+  h.get('close').focus();
+  t.mock.timers.tick(200);
+  assert(!h.get('insert').disabled);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('a retired workflow cannot replay a composition timer in the new picker', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const h = setup(() => list('Current'));
+  h.workflows.toggle();
+  await turn();
+  h.search.listeners.compositionstart();
+  h.type('pending');
+  h.get('close').focus();
+  h.get('close').listeners.click();
+  h.workflows.toggle('new');
+  await turn();
+  t.mock.timers.tick(200);
+  await turn();
+  assert.equal(h.search.value, 'new');
+  assert.deepEqual(h.requests.map(r => r.action), ['open', 'open', 'search']);
+  assert(!h.button(0).disabled);
+});
+
+test('modifier release cannot turn held Enter into workflow insertion or a shell keypress', async () => {
+  for (const code of ['Enter', 'NumpadEnter']) {
+    const h = setup(request => request.action === 'select' ? fields(request.name) : list('Report'));
+    const press = {code, repeat: false};
+    h.workflows.toggle();
+    await turn();
+    h.button(0).focus();
+    assert(!h.key('Enter', {...press, shiftKey: true}));
+    await h.button(0).listeners.click();
+    h.document.listeners.keyup({key: 'Shift', code: 'ShiftLeft'});
+    assert(h.key('Enter', press));
+    assert.equal(h.insertions.length, 0);
+    h.document.listeners.keyup({key: 'Enter', code});
+    h.get('insert').focus();
+    h.key('Enter', {...press, shiftKey: true});
+    await h.get('insert').listeners.click();
+    assert.equal(h.insertions.length, 1);
+    h.document.listeners.keyup({key: 'Shift', code: 'ShiftLeft'});
+    const shell = {key: 'Enter', ...press};
+    assert(h.workflows.consumeEnterRepeat(shell));
+    assert(!h.workflows.consumeEnterRepeat({...shell, code: code === 'Enter' ? 'NumpadEnter' : 'Enter'}));
+    assert(h.workflows.consumeEnterRepeat({...shell, repeat: true}));
+    h.document.listeners.keyup(shell);
+    assert(!h.workflows.consumeEnterRepeat(shell));
+  }
+});
+
+test('a repeat reaching workflows first stays blocked until release or window blur', async () => {
+  const h = setup(() => list('Report'));
+  h.workflows.toggle();
+  await turn();
+  const press = {key: 'Enter', code: 'Enter'};
+  assert(h.key('Enter', {...press, repeat: true}));
+  assert(h.key('Enter', press));
+  assert.equal(h.requests.length, 1);
+  h.key('Escape');
+  assert(h.workflows.consumeEnterRepeat({key: 'Enter', repeat: true}));
+  assert(h.workflows.consumeEnterRepeat(press));
+  h.document.defaultView.listeners.blur();
+  assert(!h.workflows.consumeEnterRepeat(press));
 });
