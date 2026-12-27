@@ -1992,14 +1992,35 @@ narrower windows first. Versions without a path view, including
 **HTML preview** — In the focused source pane, press `o` or double-click
 the tab filename to render a local `.html`, `.htm` or `.xhtml` in a separate
 WebKitGTK window. Opening the source pane alone does not run scripts.
-Press `Ctrl+R` or `F5` to reload and `Esc` or `Ctrl+W` to close the window.
-The original Codex session and source stay open.
+Press `Ctrl+R` or `F5` to reload. `Esc` closes Find first, then the window.
+`Ctrl+W` closes the window directly. The original Codex session and source stay open.
+
+**Find** — Press `Ctrl+F` to search rendered text. `F3` or `Enter` moves to the
+next match. Hold `Shift` to move back. While Find is open, combine **Aa**
+(`Ctrl+I`) to match case and **Ab…** (`Ctrl+B`) to match word starts.
+With word starts enabled, `alpha` matches `alphabet` and skips `xalpha`.
+Shorten an overlong paste if you see `Max 1024 chars`.
+
+The counter updates as you step through results, including text added by
+scripts. Live reload keeps your query and options without jumping to the
+first match. Press `F3` to resume a closed search. Moving to a different
+document clears the query and options.
+
+**Zoom** — Use the title bar or `Ctrl++`, `Ctrl+=` and `Ctrl+-` to zoom between
+30% and 300%. Click the percentage or press `Ctrl+0` to reset. The keypad
+also works. Reload keeps the current zoom.
 
 **Live** is on by default. Saving the page or a loaded local asset reloads the
-preview. Nearby saves are combined, with up to 128 files watched per page.
-If the visible section has a stable HTML `id`, the viewer keeps it at the same
-screen position even when content above it changes. Otherwise it restores the
-scroll offset. Older WebKit versions use their built-in scroll restoration.
+preview. Nearby saves are combined and wait for the current load to finish.
+If the visible section has a stable HTML `id`, the viewer tries to keep it at the
+same screen position even when content above it changes. Otherwise it restores
+the scroll offset. Older WebKit versions use their built-in scroll restoration.
+
+When an editor moves the page aside, Live keeps the last rendered copy.
+If you reload during the gap, you can still edit the query and options.
+The updated search runs when the page returns. Previously loaded stylesheets
+and scripts can also recover later when the same page requests them again.
+Live watches up to 128 files per page, including files awaiting a replacement.
 
 Reloading runs scripts again and may reset form inputs. Click **Live** or press
 `Ctrl+Shift+R` to pause or resume updates. Use `Alt+Left` and `Alt+Right` to
