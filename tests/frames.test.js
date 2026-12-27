@@ -1305,9 +1305,45 @@ test('a single active 1x edit reuses plain warm tiles inside the dirty span only
  }
 });
 
+test('consecutive active edits reuse different column ranges within one shared miss budget',()=>{
+ const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
+ const alphabet='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-';
+ const line=raw.rows[0].map((cell,x)=>({...cell,text:alphabet[x%64]}));
+ const base=acceptFull(null,{...raw,rows:Array(8).fill(line)});
+ function edit(spans,software=false){
+  const h=atlasModel(),options={ownedOpaqueContext:true,cursorLayer:true};
+  h.g.getContextAttributes=()=>({willReadFrequently:software});
+  paint(h.canvas,base,1,undefined,options);
+  h.draws.length=0;
+  const rows=spans.map(([index,first,length,cold])=>{
+   const cells=line.slice();
+   for(let x=first;x<first+length;x++)cells[x]=x<first+cold?{...cells[x],text:'?'}:line[(x+7)%64];
+   return {index,cells};
+  });
+  paint(h.canvas,deltaFrom(base,{rows}),1,undefined,options);
+  assert.equal(h.textureInk(),64,'edits cannot grow the atlas');
+  return h;
+ }
+ const ranges=[[2,0,64,6],[3,11,32,6],[4,39,16,4]];
+ const fast=edit(ranges),fallback=edit(ranges,true);
+ assert.equal(fast.ink(),16);
+ assert.equal(fallback.ink(),112);
+ assert.deepEqual(fast.words(),fallback.words());
+ for(const [,,,,x,y,width] of fast.draws){
+  const [,first,length,cold]=ranges[y/24-2];
+  assert.ok(x>=(first+cold)*12&&x+width<=(first+length)*12);
+ }
+ for(const spans of [
+  [[2,0,64,7],...ranges.slice(1)], // seventeenth miss
+  [ranges[0],[3,11,32,9]],         // too few hits on the second row
+  [ranges[0],[3,11,15,0]],         // one short span
+  [ranges[0],ranges[2]],           // untouched row between edits
+ ])assert.equal(edit(spans).draws.length,0);
+});
+
 // At 12 px, a 16-column atlas and a 16×8 terminal can both be exactly
 // 128×128. Warm the shared atlas on a larger grid before the small edit.
-function boundaryInk(tileRows,cols,rows,scroll){
+function boundaryInk(tileRows,cols,rows,scroll,lines=1){
  const h=atlasModel(),owner={session:'edge',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:0,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
@@ -1333,7 +1369,8 @@ function boundaryInk(tileRows,cols,rows,scroll){
   if(scroll)row.cells[0]=cell('?');
   const before=h.ink();
   show(acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},base_revision:'1',
-   ...(scroll&&{moves:[{from:1,to:0,count:rows-1}]}),rows:[{index:rows-1,row}]}),owner));
+   ...(scroll&&{moves:[{from:1,to:0,count:rows-1}]}),
+   rows:Array.from({length:lines},(_,i)=>({index:rows-lines+i,row}))}),owner));
   return h.ink()-before;
  }finally{configureTerminalFont(h.canvas.ownerDocument,{font_family:'monospace',font_size:18});}
 }
@@ -1350,6 +1387,12 @@ test('a 128×128 active canvas cannot mix its ink with a larger atlas',()=>{
   assert.equal(boundaryInk(8,16,8,scroll),16);
   assert.equal(boundaryInk(8,43,3,scroll),scroll?1:0,'129 cells exceed the cutoff by one cell');
  }
+});
+
+test('consecutive edits keep the WebKit cutoff for both surfaces',()=>{
+ assert.equal(boundaryInk(7,16,9,false,3),48);
+ assert.equal(boundaryInk(8,16,8,false,3),48);
+ assert.equal(boundaryInk(8,43,3,false,3),0);
 });
 
 test('active scrolling draws isolated misses natively without joining strips across them',()=>{

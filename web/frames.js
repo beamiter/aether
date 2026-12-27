@@ -586,8 +586,11 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
     if (damagedCells < WARM_GLYPH_ATLAS_MIN_DAMAGE) return null;
-    const edit = activeEdit && scale === 1 && damage.length === 1 && !frame.selection &&
-      !frame.rows[damage[0].y].imageSlices?.length && defaultInkContext(g);
+    // Edits may cover different columns on consecutive rows. Only consider
+    // one substantial span per row, never scattered or image repairs.
+    const edit = activeEdit && scale === 1 && !frame.selection && damage.every(({y,first,last},i)=>
+      y === damage[0].y+i && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
+      !frame.rows[y].imageSlices?.length) && defaultInkContext(g);
     const allowMisses = defaultScroll || edit;
     return scale === 2 || (scale === 1 && allowMisses)
       ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,allowMisses,edit) : null;
