@@ -1,4 +1,6 @@
 import {plainTextRange, setPreText} from './preformatted-text.js';
+import {indexSourceText, literalRanges} from './file-preview-source.js';
+import {bindFilterInput} from './filter-input.js';
 
 const MAX_SOURCE = 1024 * 1024;
 const POLL_DELAY = 160;
@@ -40,23 +42,21 @@ function outcomeLabel(outcome) {
 
 // Offsets belong to one displayed source part. Never search generated
 // headings, interpreter labels, run output, or across a fence boundary.
-export function notebookMatches(parts, query, scope = 'all') {
+export function notebookMatches(parts, query, scope = 'all', {matchCase, wholeWord} = {}) {
   const hits = [];
-  const pattern = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   for (const [part, block] of parts.entries()) {
     const prose = block.kind === 'text';
     if (prose && (scope !== 'all' || !query)) continue;
     if (scope === 'runnable' && !block.interpreter) continue;
     // With no query the arrows visit each code cell once, including empty ones.
-    if (!pattern) {
+    if (!query) {
       hits.push({part});
       continue;
     }
     const text = prose ? block.text : block.source;
-    let match;
-    while ((match = pattern.exec(text))) {
+    for (const {start, end} of literalRanges(text, query, matchCase, wholeWord)) {
       if (hits.length === MATCH_LIMIT) return {hits, truncated: true};
-      hits.push({part, start: match.index, end: pattern.lastIndex});
+      hits.push({part, start, end});
     }
   }
   return {hits, truncated: false};
@@ -65,18 +65,24 @@ export function notebookMatches(parts, query, scope = 'all') {
 function notebookNavigation(document, root) {
   const get = id => document.getElementById('notebook-' + id);
   const query = get('query'), scope = get('scope'), count = get('matches');
+  const sensitive = get('match-case'), word = get('whole-word'), location = get('location');
   const previous = get('prev'), next = get('next');
   const win = document.defaultView, highlights = win?.CSS?.highlights;
   const highlight = 'notebook-current';
-  let blocks = [], entries = [], hits = [], index = -1, truncated = false, composing = false;
-  let term, filter;
+  let blocks = [], entries = [], hits = [], groups = [], index = -1, truncated = false;
+  let term, filter, matchCase, wholeWord;
+  const input = bindFilterInput(query, () => {
+    // A final native input can arrive after Close has retired its snapshot.
+    if (get('document').hidden) query.value = '';
+    else search();
+  }, () => { previous.disabled = next.disabled = true; });
 
   function clearMark() {
     if (index < 0) return;
     const {part, start} = hits[index];
     const entry = entries[part];
     if (start === undefined) delete entry.section.dataset.current;
-    else if (!highlights?.delete(highlight)) entry.pre.textContent = entry.text;
+    else if (!highlights?.delete(highlight)) setPreText(entry.pre, entry.text);
     index = -1;
   }
 
@@ -100,13 +106,20 @@ function notebookNavigation(document, root) {
     if (index >= 0) count.textContent = (index + 1) + ' / ' + hits.length + (truncated ? '+' : '');
     else if (query.value) count.textContent = 'No matches';
     else count.textContent = hits.length === 1 ? '1 cell' : hits.length + ' cells';
-    previous.disabled = next.disabled = composing || !hits.length;
+    previous.disabled = next.disabled = input.composing || !hits.length;
+    if (index < 0) {
+      location.textContent = '';
+      return;
+    }
+    const {part, start} = hits[index], entry = entries[part];
+    const label = entry.number ? 'Cell ' + entry.number : 'Text';
+    // Index only visited parts. The snapshot is immutable across queries.
+    if (start !== undefined) entry.lineAt ??= indexSourceText(entry.text).lineAt;
+    location.textContent = start === undefined ? label : label + ' · Line ' + entry.lineAt(start);
   }
 
-  function step(direction) {
-    if (composing || !hits.length) return;
-    const target = index < 0 ? (direction > 0 ? 0 : hits.length - 1) :
-      (index + direction + hits.length) % hits.length;
+  function visit(target) {
+    if (input.composing || query.value !== term || !hits[target]) return;
     if (hits[target].part !== hits[index]?.part) clearMark();
     index = target;
     const {part, start, end} = hits[index];
@@ -126,31 +139,36 @@ function notebookNavigation(document, root) {
     }
   }
 
+  function step(direction, byPart = false) {
+    const stops = byPart ? groups : hits;
+    if (!stops.length) return;
+    const current = byPart ? groups.findLastIndex(start => start <= index) : index;
+    const target = current < 0 ? (direction > 0 ? 0 : stops.length - 1) :
+      (current + direction + stops.length) % stops.length;
+    visit(byPart ? groups[target] : target);
+  }
+
   function search() {
-    if (composing) return;
-    if (term === query.value && filter === scope.value) return describe();
+    if (input.composing) return;
+    if (term === query.value && filter === scope.value &&
+        matchCase === sensitive.checked && wholeWord === word.checked) return describe();
     term = query.value;
     filter = scope.value;
+    matchCase = sensitive.checked;
+    wholeWord = word.checked;
     clearMark();
-    ({hits, truncated} = notebookMatches(blocks, term, filter));
+    ({hits, truncated} = notebookMatches(blocks, term, filter, {matchCase, wholeWord}));
+    groups = [];
+    hits.forEach(({part}, i) => { if (part !== hits[i - 1]?.part) groups.push(i); });
     if (query.value && hits.length) step(1);
     else describe();
   }
 
   previous.addEventListener('click', () => step(-1));
   next.addEventListener('click', () => step(1));
-  scope.addEventListener('change', search);
-  query.addEventListener('compositionstart', () => {
-    composing = true;
-    previous.disabled = next.disabled = true;
-  });
-  query.addEventListener('compositionend', () => {
-    composing = false;
-    search();
-  });
-  query.addEventListener('input', event => { if (!event.isComposing) search(); });
+  for (const control of [scope, sensitive, word]) control.addEventListener('change', search);
   function keydown(event) {
-    if (!root.open || get('document').hidden || composing || event.isComposing || event.keyCode === 229 ||
+    if (!root.open || get('document').hidden || input.composing || event.isComposing || event.keyCode === 229 ||
         event.defaultPrevented || event.altKey || event.metaKey) return;
     if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
       event.preventDefault();
@@ -162,6 +180,18 @@ function notebookNavigation(document, root) {
       // Enter must stay in Find even if the previous cell is still live.
       if (event.target !== query) query.focus({preventScroll: true});
       if (!event.repeat) step(event.shiftKey ? -1 : 1);
+    } else if (event.target === query && !event.shiftKey) {
+      if (event.ctrlKey && (event.key === 'Home' || event.key === 'End')) {
+        event.preventDefault();
+        visit(event.key === 'Home' ? 0 : hits.length - 1);
+      } else if (!event.ctrlKey && (event.key === 'PageUp' || event.key === 'PageDown')) {
+        event.preventDefault();
+        step(event.key === 'PageUp' ? -1 : 1, true);
+      } else if (!event.ctrlKey && event.key === 'Escape' && query.value) {
+        event.preventDefault();
+        query.value = '';
+        search();
+      }
     }
   }
   root.addEventListener('keydown', keydown);
@@ -174,7 +204,8 @@ function notebookNavigation(document, root) {
     entries = items;
     term = null;
     index = -1;
-    composing = false;
+    input.reset();
+    sensitive.checked = word.checked = false;
     query.value = '';
     scope.value = 'all';
     search();
@@ -269,7 +300,7 @@ export function installNotebook(document, invoke) {
         const label = part.info || part.interpreter || 'Read-only code';
         const title = element('h3', 'Cell ' + number + ' · ' + label);
         title.tabIndex = -1;
-        const entry = {text, section, title, pre};
+        const entry = {text, section, title, pre, number};
         entries.push(entry);
         cells.set(part.index, entry);
         section.append(title, entry.pre);

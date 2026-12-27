@@ -4754,9 +4754,22 @@ def exercise_notebook(driver, owned):
     wait_for(lambda: driver.execute("""
         return document.querySelector('[data-notebook-cell="3"] mark')?.textContent === 'PARTIAL_OUT';
     """), "notebook search did not jump to the original source")
+    driver.click("#notebook-match-case")
+    wait_for(lambda: driver.execute("""
+        return document.querySelector('#notebook-matches').textContent === 'No matches' &&
+            !document.querySelector('#notebook-parts mark');
+    """), "case-sensitive Find kept a stale notebook result")
+    driver.clear("#notebook-query")
+    driver.type("#notebook-query", "printf\ue00f")  # Page Down to the next matching cell.
+    wait_for(lambda: driver.execute("""
+        return document.querySelector('#notebook-location').textContent.startsWith('Cell 2 · Line ') &&
+            document.querySelector('[data-notebook-cell="3"] mark')?.textContent === 'printf';
+    """), "Page Down did not move to the next matching cell")
     driver.type("#notebook-query", "\ue007")
     assert driver.execute("""
         return document.activeElement.id === 'notebook-query' &&
+            document.querySelector('#notebook-matches').textContent === '4 / 5' &&
+            document.querySelector('[data-notebook-cell="3"] mark')?.textContent === 'printf' &&
             document.querySelector('#notebook-run-result').hidden;
     """)
     assert not ran.exists() and not late.exists()
@@ -4808,6 +4821,8 @@ def exercise_notebook(driver, owned):
         f"""return !document.querySelector('#notebook-document').hidden &&
              document.querySelector('#notebook-run-result').hidden &&
              document.querySelector('#notebook-query').value === '' &&
+             !document.querySelector('#notebook-match-case').checked &&
+             document.querySelector('#notebook-location').textContent === '' &&
              !document.querySelector('#notebook-parts mark') &&
              document.querySelector('#notebook-source-id').textContent.includes('{fingerprint}')"""),
         "notebook did not reopen with unchanged source and no run")

@@ -2091,8 +2091,16 @@ to read changes on disk.
 
 With focus in the notebook, press `Ctrl+F` to find literal text in the
 snapshot. Search all source, just code cells or just runnable cells.
-Use `F3` and `Shift+F3` to cycle through up to 4,096 matches. With a blank
-query these keys step through cells. Navigation never runs a cell.
+Choose **Case** to match case or **Word** to match whole words. Letters,
+numbers, combining marks and underscores count as word characters.
+The location shows the line within the matching text section or code cell.
+
+Use `F3` and `Shift+F3` to cycle through up to 4,096 matches. With focus
+in the search field, `Page Up` and `Page Down` jump to the first match
+in the previous or next matching section or cell. `Ctrl+Home` and
+`Ctrl+End` jump to the first and last matches. Press `Esc` to clear the
+query. With a blank query, navigation steps through cells in the chosen
+scope. Navigation never runs a cell.
 **Latest output** and **Back to cell** connect the latest run to its source.
 
 Each supported shell fence has **Run cell** and **Stop cell** controls.

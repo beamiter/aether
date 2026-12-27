@@ -394,8 +394,9 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --bin tauri-terminal-l
 ```
 
 Add `--notebook` to select an actual local `.jtnb.md` input through the
-WebKit file control and verify its exact SHA-256. The journey explicitly
-runs a shell fence, checks separate stdout and stderr and exit code 17,
+WebKit file control and verify its exact SHA-256. Before any cell runs,
+the journey tests case-sensitive Find and jumps between matching cells.
+It then runs a shell fence, checks separate stdout and stderr and exit code 17,
 then stops another fence after partial output arrives. It checks the
 stopped process group's child never writes its delayed marker and reopening
 the same selected file leaves every cell idle.

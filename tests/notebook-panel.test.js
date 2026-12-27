@@ -70,6 +70,20 @@ test('notebook search reports a limit only on seeing the first omitted result', 
   assert.deepEqual(more.hits.at(-1), {part: 0, start: 4095, end: 4096});
 });
 
+test('notebook literal search shares Unicode word and case rules with Files without crossing fences', () => {
+  const blocks = [
+    {kind:'text',text:'anX x_ 𐐀x X 𐐀.𐐨. x\u0301 x'},
+    {kind:'cell',source:'x\nX (x) foo.x2 文 中文 文档 x'},
+  ];
+  const find = (query, matchCase=false) => notebookMatches(blocks,query,'all',{matchCase,wholeWord:true})
+    .hits.map(({part,start,end}) => (blocks[part].text ?? blocks[part].source).slice(start,end));
+  assert.deepEqual(find('x'), ['X','x','x','X','x','x']);
+  assert.deepEqual(find('x',true), ['x','x','x','x']);
+  assert.deepEqual(find('𐐀.'), ['𐐀.','𐐨.']);
+  assert.deepEqual(find('文'), ['文']);
+  assert.deepEqual(find('xx'), []);
+});
+
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function panel(run = null, sourceParts = parts, browser = {}) {
   const requests = [], nodes = new Map();
@@ -168,6 +182,69 @@ test('notebook search navigates without running cells, retaining exact source an
   get('prev').fire('click');
   assert.equal(get('matches').textContent, '2 / 2');
   assert.deepEqual(requests, [{action: 'inspect'}]);
+});
+
+test('notebook find jumps between matching parts, reports local line numbers and keeps Enter in search', async () => {
+  const {get, key, requests} = await panel(null, [
+    {kind:'text',text:'Intro\nword'},
+    {kind:'cell',source:'word Word\nword\nwords',index:4,interpreter:'/bin/sh'},
+    {kind:'text',text:'none'},
+    {kind:'cell',source:'\n\nword',index:9},
+  ]);
+  const q=get('query'), status=()=>[get('matches').textContent,get('location').textContent];
+  q.value='word';q.fire('input');
+  assert.deepEqual(status(),['1 / 6','Text · Line 2']);
+  key('PageDown');
+  assert.deepEqual(status(),['2 / 6','Cell 1 · Line 1']);
+  key('F3');key('Enter');
+  assert.deepEqual(status(),['4 / 6','Cell 1 · Line 2']);
+  key('PageDown');
+  assert.deepEqual(status(),['6 / 6','Cell 2 · Line 3']);
+  key('PageUp');
+  assert.deepEqual(status(),['2 / 6','Cell 1 · Line 1']);
+  key('End');
+  assert.deepEqual(status(),['2 / 6','Cell 1 · Line 1']);
+  key('Home',{ctrlKey:true});key('PageUp');
+  assert.deepEqual(status(),['6 / 6','Cell 2 · Line 3']);
+  key('PageDown');
+  assert.deepEqual(status(),['1 / 6','Text · Line 2']);
+  get('match-case').checked=true;get('match-case').fire('change');
+  get('whole-word').checked=true;get('whole-word').fire('change');
+  assert.deepEqual(status(),['1 / 4','Text · Line 2']);
+  key('End',{ctrlKey:true});
+  assert.deepEqual(status(),['4 / 4','Cell 2 · Line 3']);
+  key('Escape');
+  assert.deepEqual(status(),['2 cells','']);
+  key('PageDown');
+  assert.deepEqual(status(),['1 / 2','Cell 1']);
+  assert.deepEqual(requests,[{action:'inspect'}]);
+});
+
+test('notebook find waits out empty WebKit composition ends and recovers after an IME blur', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {get, key, requests} = await panel();
+  const q=get('query'), count=()=>get('matches').textContent;
+  q.value='文';q.fire('input');key('Enter');
+  q.fire('compositionstart');q.value='zhong';
+  q.fire('compositionend',{data:''});
+  assert.equal(count(),'2 / 4');
+  q.value='文';q.fire('input',{isComposing:true});key('Enter');
+  get('next').fire('click');
+  assert.ok(get('prev').disabled);
+  q.fire('keyup',{key:'Enter'});
+  assert.equal(count(),'2 / 4');
+  q.value='echo';q.fire('input',{isComposing:true});
+  q.fire('blur');t.mock.timers.tick(200);
+  assert.equal(count(),'1 / 1');
+  assert.equal(get('prev').disabled,false);
+  q.fire('compositionstart');
+  q.value='Word';q.fire('blur');
+  get('close').fire('click');await settle();
+  t.mock.timers.tick(250);
+  q.value='late input';q.fire('input');
+  assert.equal(q.value,'');
+  assert.equal(get('location').textContent,'');
+  assert.deepEqual(requests.map(r=>r.action),['inspect','close']);
 });
 
 test('replacing a notebook retires controls, source matches and metadata from its old snapshot', async () => {

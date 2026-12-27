@@ -1915,17 +1915,22 @@
     <h2 id="notebook-title"></h2>
     <p class="note" id="notebook-source-id"></p>
     <div id="notebook-find" role="search" aria-label="Notebook source">
-      <input id="notebook-query" type="search" placeholder="Find in notebook…" aria-label="Find in notebook source" aria-controls="notebook-parts" title="Find source text (Ctrl+F) · Leave blank to step through cells" aria-keyshortcuts="Control+F" maxlength="512" autocomplete="off" spellcheck="false">
+      <input id="notebook-query" type="search" placeholder="Find in notebook…" aria-label="Find in notebook source" aria-controls="notebook-parts" title="Find source text (Ctrl+F) · Page Up / Down for matching sections · Leave blank to step through cells" aria-keyshortcuts="Control+F" maxlength="512" autocomplete="off" spellcheck="false">
       <select id="notebook-scope" aria-label="Search in" aria-controls="notebook-parts">
         <option value="all">All source</option>
         <option value="code">Code cells</option>
         <option value="runnable">Runnable cells</option>
       </select>
+      <div class="notebook-options">
+        <label title="Match case"><input id="notebook-match-case" type="checkbox" aria-label="Match case">Case</label>
+        <label title="Match whole words"><input id="notebook-whole-word" type="checkbox" aria-label="Whole word">Word</label>
+      </div>
       <div class="notebook-steps">
         <button id="notebook-prev" type="button" title="Previous match or cell (Shift+F3)" aria-label="Previous match or cell" aria-keyshortcuts="Shift+F3"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
         <button id="notebook-next" type="button" title="Next match or cell (F3)" aria-label="Next match or cell" aria-keyshortcuts="F3"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
         <output id="notebook-matches" aria-label="Notebook search results"></output>
       </div>
+      <output id="notebook-location" aria-label="Location in source"></output>
       <button id="notebook-show-output" type="button" aria-controls="notebook-run-result" hidden>Latest output</button>
     </div>
     <div id="notebook-parts"></div>

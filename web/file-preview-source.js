@@ -17,6 +17,29 @@ function lastCharacterStart(text) {
   return text.length - (/[\udc00-\udfff]/.test(text.at(-1)) && text.length > 1 ? 2 : 1);
 }
 
+// Yield offsets in the exact displayed text. Callers can stop at their
+// own result limit, including a single budget shared by many notebook cells.
+export function* literalRanges(text, query, matchCase = false, wholeWord = false) {
+  if (!query || query.length > text.length) return;
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // WebKit can split astral letters in Unicode lookbehind. Consume
+  // the leading delimiter in the forward direction and omit it from
+  // the hit. Test the boundary before matching a long literal.
+  const last = lastCharacterStart(query);
+  const left = wholeWord && WORD.test(String.fromCodePoint(query.codePointAt(0)));
+  const right = wholeWord && WORD.test(query.slice(last));
+  const prefix = left ? '(^|[^\\p{L}\\p{M}\\p{N}_])' : '';
+  const suffix = right ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
+  const pattern = new RegExp(prefix + literal + suffix, matchCase ? 'gu' : 'giu');
+  let match;
+  while ((match = pattern.exec(text))) {
+    const start = match.index + (left ? match[1].length : 0);
+    yield {start, end: pattern.lastIndex};
+    // The final punctuation may delimit the next hit, e.g. "x." in "x.x.".
+    if (left && !right) pattern.lastIndex = start + last;
+  }
+}
+
 export function sourceDocument(raw) {
   const text = raw.replaceAll('\r\n', '\n').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => {
     if (character === '\n' || character === '\t') return character;
@@ -79,25 +102,12 @@ export function indexSourceText(text) {
       if (!query || query.length > MAX_FIND_LENGTH || query.includes('\n')) {
         return {hits, truncated: false};
       }
-      const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // WebKit can split astral letters in Unicode lookbehind. Consume
-      // the leading delimiter in the forward direction and omit it from
-      // the hit. Test the boundary before matching a long literal.
-      const last = lastCharacterStart(query);
-      const left = wholeWord && WORD.test(String.fromCodePoint(query.codePointAt(0)));
-      const right = wholeWord && WORD.test(query.slice(last));
-      const prefix = left ? '(^|[^\\p{L}\\p{M}\\p{N}_])' : '';
-      const suffix = right ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
-      const pattern = new RegExp(prefix + literal + suffix, matchCase ? 'gu' : 'giu');
-      let line = 1, match;
-      while ((match = pattern.exec(text))) {
+      let line = 1;
+      for (const {start, end} of literalRanges(text, query, matchCase, wholeWord)) {
         if (hits.length === MATCH_LIMIT) return {hits, truncated: true};
-        const start = match.index + (left ? match[1].length : 0);
         // Adjacent hits are cheap. Skip directly across long runs of unmatched lines.
         if (starts[line] <= start) line = starts[line + 1] <= start ? lineAt(start) : line + 1;
-        hits.push({line, start, end: pattern.lastIndex});
-        // The final punctuation may delimit the next hit, e.g. "x." in "x.x.".
-        if (left && !right) pattern.lastIndex = start + last;
+        hits.push({line, start, end});
       }
       return {hits, truncated: false};
     }

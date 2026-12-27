@@ -1267,7 +1267,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #local-notebook {margin-top: 14px;}
 #local-notebook > summary {cursor: pointer; font-weight: 650;}
 #notebook-open-form {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px;}
-#notebook-find, .notebook-steps {display: flex; gap: 6px; align-items: center;}
+#notebook-find, .notebook-options, .notebook-steps {display: flex; gap: 6px; align-items: center;}
 #notebook-find {
   position: sticky;
   top: 0;
@@ -1278,11 +1278,15 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   background: var(--terminal-bg);
   border-bottom: 1px solid var(--border);
 }
-#notebook-query {flex: 1 1 12rem; min-width: 0;}
+#notebook-query {flex: 1 1 10rem; min-width: 0;}
 #notebook-find :is(button,input) {padding: 5px 7px;}
 #notebook-scope {padding-block: 5px; padding-inline-start: 7px;}
+.notebook-options label {display: flex; flex: none; align-items: center; gap: 4px; cursor: pointer;}
+.notebook-options input {margin: 0; accent-color: var(--accent);}
 .notebook-steps button {display: grid; place-items: center;}
-#notebook-matches {color: var(--muted); font-variant-numeric: tabular-nums;}
+#notebook-matches, #notebook-location {color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;}
+#notebook-location {font-size: .94rem;}
+#notebook-location:empty {display: none;}
 #notebook-parts {display: grid; grid-template-columns: minmax(0,1fr); gap: 12px;}
 #notebook-parts [data-current] {box-shadow: inset 3px 0 var(--accent);}
 #notebook-parts mark {background: var(--accent); color: var(--terminal-bg);}
