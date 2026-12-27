@@ -177,7 +177,7 @@ export function outputMatchView(document){
       if(mark&&box.width){
         field.style.setProperty('--command-hit-position',(box.left+parseFloat(style.paddingLeft))+'px '+top+'px');
         field.style.setProperty('--command-hit-size',box.width+'px '+lineHeight+'px');
-        field.dataset.searchHit='true';
+        if(field.dataset.searchHit!=='true')field.dataset.searchHit='true';
         if(!layout.end){
           field.addEventListener('focus',clear);
           layout.card=field.closest?.('details.command-block');

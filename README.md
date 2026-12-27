@@ -941,6 +941,9 @@ and keep the selected row visible without moving keyboard focus. When using
 an input method, search waits until you commit the text. **Reset search**
 clears the query and search options.
 
+After a broad search, rapid edits can share one scan. The previous results
+disappear as soon as the query changes. Press `Enter` to search immediately.
+
 Use `Ctrl+Shift+Alt+F` to search across non-private local jsh panes.
 Each result shows a snippet for the first match in that record.
 In the search field, use `Ctrl+P` and `Ctrl+N` to move one result at a

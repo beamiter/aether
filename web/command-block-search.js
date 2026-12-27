@@ -62,7 +62,7 @@ export function openBlockHit(document,card,hit,{focus=true,scroll=true,view,onRa
   const text=textarea?.value??target?.textContent;
   if(typeof text!=='string'||hit.end>text.length||!boundary(text,hit.start)||!boundary(text,hit.end)||
       text.slice(hit.start,hit.end)!==hit.text)return null;
-  card.open=true;
+  if(!card.open)card.open=true;
   const focusTarget=output?target:target.parentElement;
   if(focus)focusTarget?.focus();
   let range;
@@ -139,7 +139,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(!intentOwner||intentOwner!==getOwner()||form.hidden){
       intentOwner=null;input.value='';retire();return;
     }
-    if(!current(request))return changed();
+    if(!current(request))return changed('input');
   },()=>retire());
   const intents=new Map();
   const session=owner=>typeof owner?.session==='string'&&Number.isInteger(owner.epoch)?JSON.stringify([owner.session,owner.epoch]):owner;
@@ -185,19 +185,25 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   input.addEventListener('beforeinput',resume);
   const current=value=>!!value&&request===value&&getOwner()===value.owner&&!form.hidden&&
     signature(input.value,options())===value.signature;
+  function disable(button,disabled){
+    if(button&&button.disabled!==disabled)button.disabled=disabled;
+  }
   function navigation(value){
     const available=current(value)&&value.hits?.length>0;
-    if(previewButton)previewButton.disabled=!preview||!available;
-    previous.disabled=!available||value.index<=0;next.disabled=!available||value.index>=value.hits.length-1;
+    disable(previewButton,!preview||!available);
+    disable(previous,!available||value.index<=0);
+    disable(next,!available||value.index>=value.hits.length-1);
   }
   function mark(button,selected){
     if(button.dataset)button.dataset.selected=String(selected);
     button.setAttribute?.('aria-current',String(selected));
   }
   function choose(value,index){
-    if(value.index>=0)mark(value.buttons[value.index],false);
-    value.index=index;
-    mark(value.buttons[index],true);
+    if(value.index!==index){
+      if(value.index>=0)mark(value.buttons[value.index],false);
+      value.index=index;
+      mark(value.buttons[index],true);
+    }
     navigation(value);
     saveIntent();
   }
@@ -210,16 +216,24 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(row.top<top||row.height>results.clientHeight)results.scrollTop+=row.top-top;
     else if(row.bottom>top+results.clientHeight)results.scrollTop+=row.bottom-top-results.clientHeight;
   }
-  function cancelQueuedScan(){if(queuedScan){queuedScan.resolve(null);queuedScan=null;}}
+  function cancelQueuedScan(){
+    if(!queuedScan)return;
+    clearTimeout(queuedScan.timer);
+    queuedScan.resolve(null);queuedScan=null;
+  }
   function drainScan(){
     if(runningScan||!queuedScan)return;
     const job=queuedScan;queuedScan=null;runningScan=job;
     Promise.resolve().then(()=>current(job.value)?scan(job.value.owner,job.value.query,{...job.value.options}):null)
       .then(job.resolve,job.reject).finally(()=>{runningScan=null;drainScan();});
   }
-  function scheduleScan(value){
+  function scheduleScan(value,defer){
     cancelQueuedScan();
-    return new Promise((resolve,reject)=>{queuedScan={value,resolve,reject};drainScan();});
+    return new Promise((resolve,reject)=>{
+      queuedScan={value,resolve,reject};
+      if(defer&&!runningScan)queuedScan.timer=setTimeout(drainScan,24);
+      else drainScan();
+    });
   }
   let activeRange=null;
   function releaseRange(){
@@ -297,7 +311,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       await refresh();
     }catch(error){refreshFailed(owner,error);}
   }
-  async function search({preserveSelection=false,submitted=false}={}){
+  async function search({preserveSelection=false,submitted=false,defer=false}={}){
     const owner=enterOwner();if(form.hidden||!owner||composition.composing)return;
     saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
     const intent=intents.get(session(owner));
@@ -310,7 +324,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     status.textContent=query?'Searching completed commands…':'Loading completed commands…';
     try{
       if(!['all','command','output'].includes(opts.scope))throw Error('Choose a valid completed-command search scope.');
-      const response=await scheduleScan(value);
+      const response=await scheduleScan(value,defer);
       if(!current(value))return;
       const found=validateResult(response);
       Object.assign(value,found,{validated:true});saveIntent();
@@ -331,6 +345,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       }
       results.replaceChildren(...items);
       if(!preserveSelection)results.scrollTop=0;
+      if(found.hits.length>=100)value.renderedAt=performance.now();
       navigation(value);
       status.textContent=`${found.hits.length?`${found.hits.length} ${value.browse?'completed commands':'matches in retained commands or captured output'}.`:
         value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.'}${limits(value)}`;
@@ -346,10 +361,15 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   }
   function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
   function changed(source){
+    // Broad searches can rebuild 1,000 actions on every edit. Retire the
+    // stale results immediately, then merge rapid follow-up typing. The
+    // first key, small lists, explicit actions and refreshes stay immediate.
+    const defer=source==='input'&&input.value.length>0&&(
+      queuedScan?.timer!=null||request?.renderedAt!=null&&performance.now()-request.renderedAt<75);
     saveIntent();refreshFocus=null;
     const intent=intentOwner&&intents.get(session(intentOwner));
     if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
-    retire();return search();
+    retire();return search({defer});
   }
   function clearQuery(){composition.reset();input.value='';return changed();}
   function reset(){applyOptions(defaults());return clearQuery();}

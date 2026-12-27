@@ -840,6 +840,48 @@ test('clear retires the selected cards, undo merges newer rows, and late mutatio
   assert.deepEqual(calls,[[owner,'clear'],[owner,'undo-clear'],[owner,'clear']]);
 });
 
+test('repeated hits keep command controls stable and reset the navigation range at the selected record',async()=>{
+  const {get,document}=commandBlockDom();
+  const records=[4,3,2].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    output:{kind:'text',text:'x x'}}));
+  const hit=(index,start)=>({
+    record:{sequence:records[index].sequence,revision:records[index].revision},
+    surface:'output',text:'x',start,end:start+1,label:'fixture',bookmarked:false,
+  });
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:records}),
+    find:async()=>({hits:[hit(0,0),hit(0,2),hit(1,0)],scanIncomplete:false}),
+    recall:()=>assert.fail('search navigation wrote shell input'),returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.toggleSearch();await new Promise(setImmediate);
+  const list=get('#command-block-list'),matches=get('#command-block-matches');
+  const card=sequence=>list.children.find(item=>item.dataset.sequence===String(sequence));
+  for(const item of list.children){
+    const output=item.querySelector('textarea');
+    output.setSelectionRange=(start,end)=>{output.selection=[start,end];};
+  }
+  const comparison=get('#block-compare');
+  let labels=0;
+  const set=comparison.setAttribute.bind(comparison);
+  comparison.setAttribute=(key,value)=>{if(key==='aria-label')labels++;set(key,value);};
+  const select=index=>matches.children[index].children[0].click();
+  const extend=sequence=>card(sequence).querySelector('summary').events.click({shiftKey:true,preventDefault(){}});
+  const checked=()=>get('#command-record-export-options').children.map(label=>label.children[0].checked);
+  select(0);
+  assert.equal(card(4).dataset.current,'true');
+  assert.ok(labels>0);
+  labels=0;select(1);
+  assert.equal(labels,0);
+  assert.deepEqual(card(4).querySelector('textarea').selection,[2,3]);
+  select(2);
+  assert.ok(labels>0);
+  assert.equal(card(3).dataset.current,'true');
+  select(0);extend(3);
+  assert.deepEqual(checked(),[true,true,false]);
+  select(2);extend(2);
+  assert.deepEqual(checked(),[false,true,true]);
+});
+
 test('navigation follows exact visible records, wraps bookmarks and extends selections without writing input',async()=>{
   const {get,document,focused}=commandBlockDom();
   const records=[7,6,5,4].map((sequence,index)=>({...block,sequence:String(sequence),revision:String(index+1).repeat(64),

@@ -298,7 +298,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     },
     onRefresh:()=>refreshList(),
     onClose:closeSearch,
-    onSelection:record=>rememberCommandBlock(record),
+    onSelection:record=>rememberCommandBlock(record,{searchHit:true}),
     onBookmark:async(record,bookmarked)=>{
       const card=searchCard(record);
       if(!card||!await changeBookmark(card,null,getOwner(),bookmarked,true)){
@@ -650,7 +650,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     readingRecord=chat&&chatVisible&&!controls.hidden&&!panel.hidden&&list.clientHeight
       ? readingCommandAtViewport(visibleNavigationRows(),searchCard,list.getBoundingClientRect?.().top,previous)
       : null;
-    readingContext.hidden=!readingRecord;
+    if(readingContext.hidden!==!readingRecord)readingContext.hidden=!readingRecord;
     if(readingRecord){
       const command=readingRecord.record.command.replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim();
       const short=command.length>100?command.slice(0,99)+'…':command;
@@ -737,14 +737,18 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
   }
 
-  function rememberCommandBlock(record,{preserveRange=false}={}){
+  function rememberCommandBlock(record,{preserveRange=false,searchHit=false}={}){
     if(!canBrowseBlocks()||!visibleNavigationRows().some(row=>sameRecord(row,record))||!searchCard(record))return false;
+    const sameHitRecord=searchHit&&sameRecord(navigationAnchors.get(owner.session),record);
     const identity={sequence:record.sequence,revision:record.revision};
     navigationAnchors.delete(owner.session);
     navigationAnchors.set(owner.session,identity);
     if(navigationAnchors.size>32)navigationAnchors.delete(navigationAnchors.keys().next().value);
     if(!preserveRange)rangeStart=identity;
-    updateRecordControls();
+    // Consecutive matches in one command change the reading position and
+    // range anchor, but leave the record actions and timeline unchanged.
+    if(sameHitRecord)showLiveState();
+    else updateRecordControls();
     return true;
   }
 

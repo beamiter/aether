@@ -259,6 +259,60 @@ test('one active scan plus latest queued intent bounds burst input and option ch
  assert.equal(f.results.children.length,1);f.next.click();assert.deepEqual(f.textareas[1].selection,[0,5]);
 });
 
+test('rapid edits after a broad result retire all old actions and only scan the latest query',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let now=0;
+ t.mock.method(performance,'now',()=>now);
+ const broad=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:async(_owner,query)=>done(query==='x'?broad:[hit(1,query)])});
+ f.textareas[1].value='x'.repeat(500);
+ f.input.value='x';await f.input.events.input();
+ assert.equal(f.results.children.length,500);
+ const stale=f.results.children[0].children[0];
+ f.input.value='xy';const replaced=f.input.events.input();
+ assert.equal(f.results.children.length,0);
+ assert.equal(f.next.disabled,true);
+ stale.click();assert.equal(f.textareas[1].selection,undefined);
+ t.mock.timers.tick(12);
+ f.input.value='xyz';const last=f.input.events.input();
+ t.mock.timers.tick(23);await tick();
+ assert.equal(f.scans(),1);
+ t.mock.timers.tick(1);await Promise.all([replaced,last]);
+ assert.deepEqual(f.calls.map(([,query])=>query),['x','xyz']);
+ f.input.value='xy';await f.input.events.input();
+ assert.equal(f.scans(),3,'a short list needs no delay');
+ f.input.value='x';await f.input.events.input();
+ now+=100;
+ f.input.value='xy';await f.input.events.input();
+ assert.equal(f.scans(),5,'a new burst starts immediately');
+});
+
+test('submit, option changes, preedit and panel retirement supersede a queued broad search',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ t.mock.method(performance,'now',()=>0);
+ const hits=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:async()=>done(hits)});
+ const edit=query=>{f.input.value=query;return f.input.events.input();};
+ await f.search('x');
+ const typed=edit('xy');
+ await f.search('xy');await typed;
+ assert.equal(f.scans(),2);
+ const replaced=edit('xyz');
+ await f.get('#command-block-regex').events.change();await replaced;
+ assert.equal(f.scans(),3);
+ const preedit=edit('xyzz');
+ f.input.events.compositionstart();
+ t.mock.timers.tick(100);await preedit;
+ assert.equal(f.scans(),3);
+ f.input.value='中文';await f.input.events.compositionend({data:'中文'});
+ assert.equal(f.scans(),4);
+ const retired=edit('中文x');
+ f.controller.suspend();f.changeOwner();
+ t.mock.timers.tick(100);await retired;await tick();
+ assert.equal(f.scans(),4);
+ assert.equal(f.results.children.length,0);
+});
+
 test('IME preedit retires old hits and waits for a single committed search across refreshes',async()=>{
  const f=fixture(),events=f.input.events;
  await f.search();
