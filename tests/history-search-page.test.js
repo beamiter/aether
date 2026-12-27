@@ -28,8 +28,9 @@ function fixture(){
   const panel={...element(),open:true};
   const viewport={...element(),scrollLeft:0,scrollTop:0,clientWidth:96,clientHeight:96,clientLeft:0,clientTop:0,
     scrollHeight:96,scrollWidth:96,closest:()=>panel,getBoundingClientRect:()=>({left:0,top:0})};
-  const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),
+  const controls={form:element(),query:element(),find:element(),older:element(),newer:element(),useSelection:element(),
     cancel:element(),status:element(),enabled:()=>true};
+  controls.query.select=()=>controls.query.setSelectionRange(0,controls.query.value.length);
   const owner={session:'history',epoch:1,generation:1},copies=[],button=element();
   const snapshot={epoch:1,revision:'9',offset:0,total_rows:1,row_count:1,text:'A界A界'};
   const encode=foreground=>{
@@ -46,6 +47,7 @@ function fixture(){
     invoke:async(name,args)=>{
       if(name==='copy_projected_history'){
         copies.push(args.selection);
+        if(reply.verify)return reply.verify();
         return {owner,text:'界'};
       }
       const {search}=args;
@@ -54,12 +56,53 @@ function fixture(){
       return {id:search.id,epoch:1,kind:'match',position,found:2,complete:true,start,end:start+1,snapshot,...reply};
     }});
   controls.query.value='界';
-  return {owner,reply,encode,snapshot,output,overlay,copies,canvas,ui,viewport,panel,baked,
+  return {owner,reply,encode,snapshot,output,overlay,copies,canvas,ui,viewport,panel,baked,controls,
     fontsReady:()=>fontEvents.get('loadingdone').forEach(fn=>fn()),copy:()=>button.handlers.click(),
     status:()=>controls.status.textContent,draws:()=>draws,
     find:()=>controls.form.handlers.submit({preventDefault(){}}),
     older:()=>controls.older.handlers.click(),newer:()=>controls.newer.handlers.click()};
 }
+
+test('Use selection waits for the projected SSH receipt and cannot overwrite a later draft',async()=>{
+  const h=fixture(),{query,useSelection}=h.controls;
+  await h.find();
+  query.value='draft';query.handlers.input();
+  let resolve;
+  h.reply.verify=()=>new Promise(done=>resolve=done);
+  const first=useSelection.handlers.click();
+  await useSelection.handlers.click();
+  assert.equal(h.copies.length,1);
+  assert.deepEqual(h.copies[0],{search_id:1,position:1,revision:'9',start:3,end:4,expected:'界'});
+  query.value='new draft';query.handlers.input();
+  resolve({owner:h.owner,text:'界'});
+  await first;
+  assert.equal(query.value,'new draft');
+  const changed=useSelection.handlers.click();
+  resolve({owner:h.owner,text:'x'});await changed;
+  assert.match(h.status(),/selection changed/);
+  assert.equal(query.value,'new draft');
+  const late=useSelection.handlers.click();
+  h.ui.dismiss();
+  resolve({owner:h.owner,text:'界'});await late;
+  assert.equal(query.value,'new draft');
+  assert.equal(h.status(),'');
+  const fresh=useSelection.handlers.click();
+  resolve({owner:h.owner,text:'界'});await fresh;
+  assert.equal(query.value,'界');
+  assert.match(h.status(),/Press Enter/);
+});
+
+test('Ctrl+F from the history grid verifies a rectangular selection using its cell anchors',async()=>{
+  const h=fixture();
+  await h.find();
+  const pointer={button:0,pointerId:7,clientX:16,clientY:8,altKey:true,preventDefault(){}};
+  h.canvas.handlers.pointerdown(pointer);
+  h.canvas.handlers.pointerup(pointer);
+  await h.viewport.handlers.keydown({key:'F',ctrlKey:true,currentTarget:h.viewport,preventDefault(){}});
+  assert.deepEqual(h.copies[0],{rectangular:true,anchor:{row:'42',column:0},columns:6,
+    start_row:0,end_row:1,start_col:1,end_col:2,expected:'界',raw_rows:true,row_count:1});
+  assert.match(h.status(),/Press Enter/);
+});
 
 test('history navigation reuses a byte-identical page but moves the wide selection and copy receipt',async()=>{
   const h=fixture();

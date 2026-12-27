@@ -22,6 +22,8 @@ export function acceptHistory(value, epoch, rowLimit=1024) {
 // Maximum ordinary page size in LiveBridge::history.
 const HISTORY_PAGE_ROWS=128;
 const oldestOffset=(total,rows=HISTORY_PAGE_ROWS)=>Math.max(0,total-rows);
+const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode(text).length<=128&&
+  !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(text);
 
 // Dense matches often share a whole projected window. Retain at most one
 // encoded page (256 Ki UTF-16 units) with the active search. Large images
@@ -422,7 +424,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   const parkedPages=new Map();
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const queries=new Map();
-  let queryOwner=null,queryState=null,beforeComposition=null;
+  let queryOwner=null,queryState=null,beforeComposition=null,selectionIntent=null;
   const flags=()=>({match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false});
   function showQuery({query,options}){
     searchControls.query.value=query;
@@ -431,6 +433,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   }
   function bindQuery(owner){
     if(queryOwner===owner)return;
+    selectionIntent=null;
     const before=queryOwner&&shellKey(queryOwner),key=owner&&shellKey(owner);
     queryOwner=owner;
     if(before===key)return;
@@ -445,7 +448,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     showQuery(queryState?.shown??{query:'',options:{match_case:true,regex:false}});
     searchControls.status.textContent='';
   }
-  const grid=visual?historyGrid(visual,output,updateCopy):null;
+  const grid=visual?historyGrid(visual,output,updateSelection):null;
   const format=owner=>grid&&enableProjection?.(owner)?{frameVersion:CHANNEL_RENDITION_VERSION,compactOffsets:true}:{};
   const sameSource=(a,b)=>a?.row===b?.row&&a?.column===b?.column;
   const sameShell=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
@@ -457,25 +460,30 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     return grid?.hasRectangle() || output.selectionEnd>output.selectionStart;
   }
 
-  function updateCopy(){
+  function updateSelection(){
+    const owner=getOwner(),available=owner&&hasSelection();
+    if(searchControls?.useSelection)
+      searchControls.useSelection.disabled=!available||!!activeSearch?.busy||!!group&&group.owner!==owner;
     if(!copyControls)return;
-    copyControls.button.disabled=!(getOwner()&&hasSelection());
+    copyControls.button.disabled=!available;
     if(copyControls.replace)copyControls.replace.disabled=copyControls.button.disabled;
   }
 
-  const copySelection=()=>readSelection(true);
-  async function readSelection(write){
+  async function readSelection(purpose){
+    const write=purpose==='copy';
     const owner=getOwner(),current=group;
     const {selectionStart:start,selectionEnd:end}=output;
     const rectangle=grid?.selectedRectangle();
     const text=rectangle?grid.rectangleText():output.value.slice(start,end);
     if(!owner||!text)return;
+    if(purpose==='find'&&!validQuery(text))
+      throw Error('Select a single line of up to 128 UTF-8 bytes without control characters.');
     const projection=current?.projection;
     const id=++copyId;
     const isCurrent=()=>copyId===id&&getOwner()===owner&&group===current&&current?.projection===projection;
     try{
       const page=current?.owner===owner&&projection;
-      if(page&&copyControls.verify?.(owner)){
+      if(page&&copyControls?.verify?.(owner)){
         const search=current.search;
         const cells=rectangle?{
           selection:{start_row:rectangle.top,start_col:rectangle.left,end_row:rectangle.bottom+1,
@@ -527,7 +535,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     grid?.show(null);
     label.textContent=message;
     if(copyControls)copyControls.status.textContent='';
-    updateCopy();
+    updateSelection();
   }
 
   function updateSearchControls(){
@@ -544,9 +552,11 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
       activeSearch.complete&&activeSearch.position>=activeSearch.found;
     if(searchControls.newer)searchControls.newer.disabled=!enabled||!activeSearch?.hasHit||activeSearch.busy||activeSearch.position<=1;
     searchControls.cancel.disabled=!enabled||!activeSearch?.busy;
+    updateSelection();
   }
 
   function stopSearch(message=''){
+    selectionIntent=null;
     activeSearch=null;
     grid?.stopFollowing();
     if(searchControls)searchControls.status.textContent=message;
@@ -559,7 +569,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     if(restart){
       direction='older';
       const query=searchControls.query.value;
-      if(!query||query.length>128||new TextEncoder().encode(query).length>128||/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(query)){
+      if(!validQuery(query)){
         stopSearch('Enter a history query of 1–128 UTF-8 bytes without control characters.');
         return;
       }
@@ -575,6 +585,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     const document=output.ownerDocument;
     const panel=searchControls.form.closest?.('details');
     const focusAtStart=document?.activeElement;
+    selectionIntent=null;
     current.busy=true;
     if(group)group={...group,desired:group.offset,pending:null,promise:null};
     updateSearchControls();
@@ -635,7 +646,6 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           output.focus({preventScroll:panel?.classList.contains('history-in-place')??false});
         }
         output.setSelectionRange(start,end);
-        updateCopy();
         const lineHeight=parseFloat(globalThis.getComputedStyle?.(output)?.lineHeight);
         if(Number.isFinite(lineHeight)&&output.clientHeight){
           let line=0;
@@ -646,7 +656,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
         label.textContent=`History snapshot ${page.revision}. Select or copy the matching text.`;
         current.position=position;current.found=found;current.complete=result.complete??current.complete;
         searchControls.status.textContent=`Match selected in retained history. Match ${position} of ${found}${current.complete?'':'+'}.`;
-        nativeMatch={id:current.id,position};
+        nativeMatch={id:current.id,position,start,end};
         group={owner,offset:page.offset,total:page.total_rows,rows:snapshot.row_count??HISTORY_PAGE_ROWS,desired:page.offset,pending:null,promise:null,projection,search:nativeMatch};
         remember();
         current.hasHit=true;
@@ -742,7 +752,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           grid?.show(projection,{center:centerSelection&&selected?output.selectionStart:null,scrollTop,
             column:sameLayout?bookmark.scrollColumn:null});
           if(sameRectangleRows)grid.restoreRectangle(rectangle);
-          updateCopy();
+          updateSelection();
           const end=snapshot.total_rows-snapshot.offset,start=Math.max(1,end-rows+1);
           label.textContent=`Snapshot ${snapshot.revision}: ${end>0?`archived rows ${start}–${end}`:'no archived rows'} of ${snapshot.total_rows}; ${snapshot.offset} newer rows skipped. Select text and copy normally. Refresh for new output.`;
         }catch(e){
@@ -761,15 +771,18 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     return current.promise;
   }
   older.addEventListener('click',()=>load(20));newer.addEventListener('click',()=>load(-20));refresh.addEventListener('click',()=>load(0));
+  if(copyControls||searchControls?.useSelection){
+    output.addEventListener('select',updateSelection);
+    output.addEventListener('selectionchange',updateSelection);
+    updateSelection();
+  }
   if(copyControls){
-    copyControls.button.addEventListener('click',copySelection);
-    output.addEventListener('select',updateCopy);
+    copyControls.button.addEventListener('click',()=>readSelection('copy'));
     output.addEventListener('keydown',event=>{
       if((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='c'&&hasSelection()){
-        event.preventDefault();void copySelection();
+        event.preventDefault();void readSelection('copy');
       }
     });
-    updateCopy();
   }
   if(searchControls){
     searchControls.form.addEventListener('submit',event=>{event.preventDefault();return find(true);});
@@ -777,6 +790,37 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     searchControls.newer?.addEventListener('click',()=>find(false,'newer'));
     searchControls.cancel.addEventListener('click',()=>stopSearch('Search canceled.'));
     const edited=()=>{queryState?.recall.edit();stopSearch();};
+    function focusQuery(){
+      searchControls.query.focus();
+      searchControls.query.select();
+    }
+    async function useSelection(){
+      const owner=getOwner(),panel=searchControls.form.closest?.('details');
+      if(selectionIntent||!owner||owner!==queryOwner||group&&group.owner!==owner||
+          !searchControls.enabled(owner)||searchControls.form.hidden||
+          panel&&!panel.open||beforeComposition!==null||activeSearch?.busy||!hasSelection())return;
+      // An SSH receipt can arrive after a query edit, navigation or focus change.
+      // Only the original request can fill the draft. Never submit it implicitly.
+      const document=output.ownerDocument,focus=document?.activeElement;
+      const intent={};
+      selectionIntent=intent;
+      const current=()=>selectionIntent===intent&&getOwner()===owner&&
+        (!document||document.hasFocus()&&document.activeElement===focus)&&(!panel||panel.open)&&
+        !searchControls.form.hidden&&searchControls.enabled(owner);
+      try{
+        const query=await readSelection('find');
+        if(!query||!current())return;
+        showQuery({query,options:{...flags(),regex:false}});
+        queryState.recall.edit();
+        stopSearch('Press Enter to search for the selected text.');
+        focusQuery();
+      }catch(error){
+        if(current())searchControls.status.textContent=String(error?.message??error);
+      }finally{
+        if(selectionIntent===intent)selectionIntent=null;
+      }
+    }
+    searchControls.useSelection?.addEventListener('click',useSelection);
     // A composition may span multiple key events, including a pane switch.
     // Keep the committed draft for recall and leave candidate keys to the IME.
     searchControls.query.addEventListener('compositionstart',()=>{
@@ -794,8 +838,21 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     searchControls.regex?.addEventListener('change',edited);
     const navigateKey=event=>{
       const panel=searchControls.form.closest?.('details');
-      if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||event.metaKey||
+      if(event.defaultPrevented||beforeComposition!==null||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||
           searchControls.form.hidden||panel&&!panel.open)return;
+      if(event.ctrlKey){
+        if(event.shiftKey||event.key.toLowerCase()!=='f')return;
+        event.preventDefault();
+        if(event.repeat)return;
+        // A match selected automatically is not a new query. Keep its regex,
+        // options and cursor intact when returning to the search field.
+        const fromPage=event.currentTarget===output||visual&&event.currentTarget===visual.viewport;
+        const hit=group?.search;
+        const onHit=hit&&!grid?.hasRectangle()&&output.selectionStart===hit.start&&output.selectionEnd===hit.end;
+        if(fromPage&&!activeSearch?.busy&&hasSelection()&&!onHit)return useSelection();
+        focusQuery();
+        return;
+      }
       if(event.target===searchControls.query&&!event.shiftKey&&['ArrowUp','ArrowDown'].includes(event.key)){
         if(!queryState||getOwner()!==queryOwner)return;
         const row=queryState.recall.step(event.key==='ArrowUp',searchControls.query.value,flags());
@@ -821,7 +878,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
   }
   return {
     hasSelection,
-    selectionText:()=>readSelection(false),
+    selectionText:()=>readSelection('text'),
     park(){
       const owner=getOwner(),page=group?.projection;
       if(owner&&group?.owner===owner&&page?.sources.length){

@@ -287,12 +287,14 @@ test('retired same-epoch history failure does not surface an old error or consum
 
 function searchSetup(){
  const element=()=>({value:'',textContent:'',handlers:{},focus(){},
-  setSelectionRange(start,end){this.selection=[start,end];},addEventListener(n,f){this.handlers[n]=f;}});
+  setSelectionRange(start,end){this.selection=[start,end];this.selectionStart=start;this.selectionEnd=end;},addEventListener(n,f){this.handlers[n]=f;}});
  let owner={session:'owner',epoch:1,generation:1};
  const requests=[];
- const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),cancel:element(),status:element(),enabled:()=>true};
+ const controls={matchCase:{...element(),checked:true},regex:{...element(),checked:false},form:element(),query:element(),find:element(),older:element(),newer:element(),cancel:element(),status:element(),useSelection:element(),enabled:()=>true};
  const output=element(), older=element();
  const document={activeElement:controls.query,body:element(),hasFocus:()=>true};
+ controls.query.focus=()=>{document.activeElement=controls.query;};
+ controls.query.select=()=>controls.query.setSelectionRange(0,controls.query.value.length);
  const panel={open:true,classList:{contains:name=>name==='history-in-place'}};
  controls.form.closest=()=>panel;
  output.ownerDocument=document;
@@ -309,6 +311,87 @@ function searchSetup(){
   rotate:()=>{owner={...owner,generation:owner.generation+1};history.updateSearchControls();},
   find:query=>{controls.query.value=query;return controls.form.handlers.submit({preventDefault(){}});}};
 }
+test('Ctrl+F keeps the matched pattern, then turns a manual selection into an editable literal',async()=>{
+ const h=searchSetup(),{output,controls:c,requests}=h;
+ const focus=(currentTarget,extra={})=>currentTarget.handlers.keydown({
+  ctrlKey:true,key:'f',currentTarget,preventDefault(){this.defaultPrevented=true;},...extra});
+ c.regex.checked=true;c.matchCase.checked=false;
+ const text='Error 42: [a+b]🐍',pattern='error [0-9]+';
+ const first=h.find(pattern);
+ requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,text),start:0,end:8});
+ await first;
+ assert.equal(c.useSelection.disabled,false);
+ await focus(output);
+ assert.equal(h.document.activeElement,c.query);
+ assert.deepEqual(c.query.selection,[0,pattern.length]);
+ assert.equal(c.query.value,pattern);
+ assert.equal(c.regex.checked,true);
+ assert.equal(c.older.disabled,false,'returning to the match keeps the cursor');
+
+ output.focus();
+ output.setSelectionRange(10,text.length);
+ for(const extra of [{shiftKey:true},{altKey:true},{isComposing:true},{keyCode:229},{defaultPrevented:true}]){
+  await focus(output,{...extra,preventDefault(){assert.fail('reserved key consumed');}});
+ }
+ assert.equal(h.document.activeElement,output);
+ await focus(output,{repeat:true});
+ await focus(c.form);
+ assert.equal(c.query.value,pattern);
+ output.focus();
+ await focus(output);
+ assert.equal(h.document.activeElement,c.query);
+ assert.equal(c.query.value,'[a+b]🐍');
+ assert.deepEqual(c.query.selection,[0,c.query.value.length]);
+ assert.equal(c.regex.checked,false);
+ assert.equal(c.matchCase.checked,false);
+ assert.equal(c.older.disabled,true);
+ assert.equal(output.value,text);
+ assert.equal(requests.length,1,'no automatic search');
+ const run=c.form.handlers.keydown({key:'Enter',target:c.query,preventDefault(){}});
+ assert.deepEqual(requests[1].args.search,{id:2,restart:true,query:'[a+b]🐍',regex:false,match_case:false});
+ requests[1].resolve({kind:'end',id:2,epoch:1});await run;
+});
+
+test('Use selection preserves the draft on invalid text and accepts exactly 128 UTF-8 bytes',async()=>{
+ const h=searchSetup(),{output,controls:c}=h;
+ c.query.value='draft';c.regex.checked=true;
+ const choose=async text=>{
+  output.value=text;
+  output.setSelectionRange(0,text.length);
+  output.handlers.select();
+  await c.useSelection.handlers.click();
+ };
+ assert.equal(c.useSelection.disabled,true);
+ for(const text of ['a\nb','\t','\udc00','🐍'.repeat(32)+'1']){
+  await choose(text);
+  assert.match(c.status.textContent,/single line.*128 UTF-8 bytes/);
+  assert.equal(c.query.value,'draft');
+  assert.equal(c.regex.checked,true);
+ }
+ await choose('🐍'.repeat(32));
+ assert.equal(c.query.value,output.value);
+ assert.equal(c.regex.checked,false);
+ assert.match(c.status.textContent,/Press Enter/);
+ output.setSelectionRange(0,0);
+ output.handlers.selectionchange();
+ assert.equal(c.useSelection.disabled,true);
+ assert.equal(h.requests.length,0);
+});
+
+test('Use selection cannot import a previous pane’s snapshot while its replacement is loading',async()=>{
+ const h=searchSetup(),{output,controls:c}=h;
+ const first=h.find('log');
+ h.requests[0].resolve({kind:'match',id:1,epoch:1,snapshot:page(1,'log: pane A'),start:0,end:3});
+ await first;
+ output.setSelectionRange(5,11);
+ h.switchTo('other');
+ assert.equal(c.useSelection.disabled,true);
+ await c.useSelection.handlers.click();
+ await output.handlers.keydown({ctrlKey:true,key:'f',currentTarget:output,preventDefault(){}});
+ assert.equal(c.query.value,'');
+ assert.equal(h.requests.length,1);
+});
+
 test('native search sends one bounded step at a time and selects a validated UTF-16 range',async()=>{
  const h=searchSetup(),pending=h.find('中');
  assert.equal(h.requests[0].name,'search_local_history');

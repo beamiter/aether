@@ -1154,13 +1154,16 @@
   <button id="history-replace" type="button" aria-haspopup="dialog" aria-controls="selection-replace" disabled>Replace in selection…</button>
   </div>
   <form id="history-find-form" hidden>
-    <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" aria-keyshortcuts="ArrowUp ArrowDown" title="Recall a search and its options with ↑ or ↓"></label>
+    <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F ArrowUp ArrowDown" title="Ctrl+F to edit the query. Recall a search and its options with ↑ or ↓"></label>
     <label><input id="history-find-case" type="checkbox" checked> Match case</label>
     <label><input id="history-find-regex" type="checkbox"> Regular expression</label>
-    <button id="history-find" type="submit">Find</button>
-    <button id="history-find-older" type="button" disabled>Older match</button>
-    <button id="history-find-newer" type="button" disabled>Newer match</button>
-    <button id="history-find-cancel" type="button" disabled>Cancel</button>
+    <button id="history-find-selection" type="button" title="Use selected history text as a literal query (Ctrl+F in the history text)" disabled>Use selection</button>
+    <div class="terminal-controls">
+      <button id="history-find" type="submit">Find</button>
+      <button id="history-find-older" type="button" disabled>Older match</button>
+      <button id="history-find-newer" type="button" disabled>Newer match</button>
+      <button id="history-find-cancel" type="button" disabled>Cancel</button>
+    </div>
   </form>
   <p id="history-find-status" role="status"></p>
   <p id="history-label">Bounded snapshot, select and copy manually.</p>

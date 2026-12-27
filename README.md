@@ -485,6 +485,13 @@ Open **History** to read the active shell's archive. The history
 viewport displays retained styles and images at the current terminal width.
 Select cells in the viewport or use the text field to copy its snapshot.
 **Find in terminal history** searches the active shell and selects the match.
+To look up text you see in the archive, select one line or part of a line
+and press `Ctrl+F` or click **Use selection**. The text fills the search
+field as a literal, keeping **Match case**. Press Enter to search. If the
+current match is still selected, `Ctrl+F` returns to the original query
+and keeps its regular expression and navigation position. **Use selection**
+can still turn that match into a new literal query.
+
 SSH search and verified archive selection require a current `aether-terminal-host`
 relay. New SSH sessions on that helper retain up to 10,000 rows within the
 engine's byte budget. Older helpers continue to provide text snapshots.

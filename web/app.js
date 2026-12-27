@@ -1620,6 +1620,7 @@ const history=installHistory({older:document.querySelector('#history-older'),new
  enableProjection:historyProjection,
  searchControls:{form:document.querySelector('#history-find-form'),query:document.querySelector('#history-find-query'),
   matchCase:document.querySelector('#history-find-case'),regex:document.querySelector('#history-find-regex'),
+  useSelection:document.querySelector('#history-find-selection'),
   find:document.querySelector('#history-find'),older:document.querySelector('#history-find-older'),newer:document.querySelector('#history-find-newer'),
   cancel:document.querySelector('#history-find-cancel'),status:document.querySelector('#history-find-status'),
   enabled:attachment=>!restoringLocalLayout&&!recovery&&(attachment.session!==sshSession||attachment===sshHistoryOwner)}});
