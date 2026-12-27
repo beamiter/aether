@@ -3,6 +3,11 @@
 #command-history-form {display: flex; align-items: end;}
 #command-history-form label {min-width: 0; flex-direction: column; align-items: stretch;}
 #command-history-form label:first-child {flex-basis: 100%;}
+#command-history-help {flex-basis: 100%; min-width: 0; color: var(--muted); font-size: .94em; overflow-wrap: anywhere;}
+#command-history-help summary {width: fit-content; color: var(--accent); cursor: pointer;}
+#command-history-help p {margin: 6px 0;}
+#command-history-help code {color: var(--ui-text); user-select: text;}
+#command-history-query[aria-invalid="true"] {border-color: var(--warning);}
 #command-history-query, #command-history-cwd, #command-history-outcome {
   min-width: 0;
   max-width: 100%;
@@ -34,6 +39,8 @@
   background: var(--success);
 }
 #command-history-results .failed::before {background: var(--failure);}
+#command-history-results .interrupted::before {background: var(--warning);}
+#command-history-results .suspended::before {background: var(--muted);}
 #command-history-results button[aria-current="true"],
 #workflow-results button[aria-current="true"],
 #terminal-sidebar #sidebar-workflow-list button[aria-current="true"] {

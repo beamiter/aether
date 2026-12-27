@@ -1,4 +1,5 @@
 import {commandOutcome} from './command-outcome.js';
+import {pageIndex} from './list-page.js';
 // History records stay owned by the native catalog. Only its opaque row ID is
 // sent back for insertion, and the original attachment/prompt must still match.
 function matchRank(text, needle) {
@@ -17,6 +18,69 @@ export function fuzzyHistoryMatch(text, query) {
   return matchRank(text.toLocaleLowerCase(), query.toLocaleLowerCase()) > 0;
 }
 
+const outcomeLabels = {success:'Succeeded', failure:'Failed', interrupted:'Interrupted', suspended:'Suspended'};
+const outcomeOrder = ['all', ...Object.keys(outcomeLabels)];
+const outcomes = new Map([
+  ['success','success'], ['succeeded','success'], ['成功','success'],
+  ['failure','failure'], ['failed','failure'], ['失败','failure'],
+  ['interrupted','interrupted'], ['中断','interrupted'],
+  ['suspended','suspended'], ['挂起','suspended'],
+]);
+const fields = new Map([
+  ['cmd','cmd'], ['命令','cmd'], ['dir','dir'], ['目录','dir'],
+  ['exit','exit'], ['退出码','exit'], ['is','is'], ['状态','is'],
+]);
+const quoteEnds = new Map([['"','"'], ["'","'"], ['“','”'], ['「','」'], ['『','』']]);
+
+// Parse once per edit. Only recognized field prefixes have special meaning,
+// so plain commands keep their whitespace, flags and fuzzy ranking.
+function historyQuery(text) {
+  if (text.length > 4096) return {error: 'Search is limited to 4,096 characters.'};
+  const tests = [], words = [], tokens = /\S+/gu;
+  if (text.startsWith('-- ')) return {needle: text.slice(3).toLocaleLowerCase(), tests};
+  let match;
+  while ((match = tokens.exec(text))) {
+    const token = match[0], prefix = /^(-?)([^:：]+)[:：]/u.exec(token);
+    const field = prefix && fields.get(prefix[2].toLowerCase());
+    if (!field) {
+      words.push(token);
+      continue;
+    }
+    if (tests.length >= 16) return {error: 'Use at most 16 command history filters.'};
+    const exclude = Boolean(prefix[1]);
+    let value = token.slice(prefix[0].length);
+    const close = quoteEnds.get(value[0]);
+    if (close) {
+      const start = tokens.lastIndex - value.length + 1, end = text.indexOf(close, start);
+      if (end < 0 || end + 1 < text.length && !/\s/u.test(text[end + 1]))
+        return {error: 'Use paired quotes around a filter value, e.g. dir:"/work/Client A".'};
+      value = text.slice(start, end);
+      tokens.lastIndex = end + 1;
+    }
+    if (!value.trim()) return {error: 'Enter a value for the ' + field + ' filter.'};
+    if (field === 'cmd') {
+      const needle = value.toLocaleLowerCase();
+      tests.push(row => row.commandSearch.includes(needle) !== exclude);
+    } else if (field === 'dir') {
+      // Linux paths differing only by case are distinct.
+      tests.push(row => (row.cwd ?? '').includes(value) !== exclude);
+    } else {
+      const choices = value.toLowerCase().split(/[,，、]/u);
+      if (field === 'exit') {
+        if (choices.some(code => !/^[+-]?\d{1,10}$/.test(code) || Number(code) < -2147483648 || Number(code) > 2147483647))
+          return {error: 'Use signed integer exit codes, e.g. exit:1,2,-9.'};
+        const codes = new Set(choices.map(Number));
+        tests.push(row => codes.has(row.exitCode) !== exclude);
+      } else {
+        const kinds = new Set(choices.map(choice => outcomes.get(choice)));
+        if (kinds.has(undefined)) return {error: 'Use is:succeeded, failed, interrupted or suspended.'};
+        tests.push(row => kinds.has(row.outcome) !== exclude);
+      }
+    }
+  }
+  return {needle: (tests.length ? words.join(' ') : text).toLocaleLowerCase(), tests};
+}
+
 // Both recall surfaces use native buttons. Leave normal text editing, select
 // controls, IME candidate selection and focused button activation to WebKit.
 function eligibleKey(event) {
@@ -28,7 +92,7 @@ export function recallKey(event) {
   return eligibleKey(event) && !event.altKey;
 }
 
-export function moveRecallFocus(event, input, buttons, selected) {
+export function moveRecallFocus(event, input, buttons, selected, page) {
   const index = buttons.indexOf(event.target);
   if (!buttons.length || (index < 0 && event.target !== input)) return;
   const from = index < 0 ? Math.max(0, buttons.indexOf(selected)) : index;
@@ -36,8 +100,8 @@ export function moveRecallFocus(event, input, buttons, selected) {
   switch ((event.ctrlKey ? 'ctrl+' : '') + event.key.toLowerCase()) {
     case 'ctrl+home': next = 0; break;
     case 'ctrl+end': next = buttons.length - 1; break;
-    case 'pageup': next = Math.max(0, from - 6); break;
-    case 'pagedown': next = from + 6; break;
+    case 'pageup': next = page?.(from, -1) ?? Math.max(0, from - 6); break;
+    case 'pagedown': next = page?.(from, 1) ?? from + 6; break;
     case 'ctrl+p': next = index < 0 ? buttons.length - 1 : index - 1; break;
     case 'arrowup':
       if (index < 0) return;
@@ -125,13 +189,17 @@ export function installCommandHistory(document, {context, invoke, insert, return
     const cached = view.matches;
     if (cached && cached.text === text && cached.directory === directory &&
         cached.result === result && cached.unique === view.unique) return cached.rows;
-    const needle = text.toLocaleLowerCase();
+    const {needle, tests, error} = historyQuery(text);
+    view.page = 0;
+    view.matches = {text, directory, result, unique: view.unique, rows: [], error};
+    if (error) return view.matches.rows;
     // Keep at most one ordering of the bounded native catalog (2,000 row
     // references). Paging and busy-state transitions need no new search.
     const seen = new Map(), ranked = [[], [], []];
     for (const row of view.rows) {
       if (directory && row.cwd !== directory) continue;
-      if (result !== 'all' && result !== commandOutcome(row.exitCode)) continue;
+      if (result !== 'all' && result !== row.outcome) continue;
+      if (!tests.every(test => test(row))) continue;
       // The newest success must not hide an older failure in Failed mode.
       if (view.unique) {
         if (!seen.has(row.command)) seen.set(row.command, new Set());
@@ -144,10 +212,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
       if (rank < 3) rank = Math.max(rank, matchRank(row.directorySearch, needle));
       if (rank) ranked[3 - rank].push(row);
     }
-    const rows = ranked[0].concat(ranked[1], ranked[2]);
-    view.matches = {text, directory, result, unique: view.unique, rows};
-    view.page = 0;
-    return rows;
+    view.matches.rows = ranked[0].concat(ranked[1], ranked[2]);
+    return view.matches.rows;
   }
 
   function select(view, entry) {
@@ -171,11 +237,11 @@ export function installCommandHistory(document, {context, invoke, insert, return
     button.addEventListener('click', () => recall(view, entry));
     const metadata = document.createElement('span');
     metadata.id = 'command-history-meta-' + row.id;
-    const kind = commandOutcome(row.exitCode);
+    const kind = row.outcome;
     metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
     const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
     metadata.textContent = [
-      ({success:'Succeeded',failure:'Failed',interrupted:'Interrupted',suspended:'Suspended'})[kind] + ' · exit ' + row.exitCode,
+      outcomeLabels[kind] + ' · exit ' + row.exitCode,
       time && Number.isFinite(time.getTime()) ? date.format(time) : '',
       row.cwd ? preview(row.cwd, 512) : '',
     ].filter(Boolean).join(' · ');
@@ -200,6 +266,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
     here.setAttribute('aria-pressed', String(Boolean(view.cwd && cwd.value === view.cwd)));
     unique.setAttribute('aria-pressed', String(view.unique));
     results.setAttribute('aria-busy', String(busy));
+    query.setAttribute('aria-invalid', String(Boolean(view.matches?.error)));
     // Reuse only continuously visible rows from this catalog. Native row
     // IDs can repeat after a reload, so compare the record objects themselves.
     if (view.loading || rows.length !== view.entries.length ||
@@ -218,6 +285,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
     else if (!busy) view.selected?.button.scrollIntoView?.({block: 'nearest'});
     if (view.composing) status.textContent = 'Finish typing to update command history.';
     else if (view.loading) status.textContent = 'Loading command history…';
+    else if (view.matches?.error) status.textContent = view.matches.error;
     else if (view.error) status.textContent = view.error;
     else if (!busy) status.textContent = [
       count + ' matching commands.',
@@ -285,7 +353,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
         view.matches = null;
         view.catalogId = response.catalogId;
         view.rows = response.rows.map(row => ({
-          ...row, commandSearch: row.command.toLocaleLowerCase(), directorySearch: (row.cwd ?? '').toLocaleLowerCase(),
+          ...row, outcome: commandOutcome(row.exitCode),
+          commandSearch: row.command.toLocaleLowerCase(), directorySearch: (row.cwd ?? '').toLocaleLowerCase(),
         }));
         view.diagnostics = response.diagnostics;
         directories(view);
@@ -314,7 +383,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
   function changeFilter(action) {
     if (!active || !current(active)) return;
     if (action === 'd' && active.cwd) cwd.value = cwd.value === active.cwd ? '' : active.cwd;
-    if (action === 'o') outcome.value = {all: 'success', success: 'failure', failure: 'all'}[outcome.value];
+    if (action === 'o') outcome.value = outcomeOrder[(outcomeOrder.indexOf(outcome.value) + 1) % outcomeOrder.length];
     if (action === 'u') active.unique = !active.unique;
     if (action === 'reset') {
       active.page = 0;
@@ -389,7 +458,15 @@ export function installCommandHistory(document, {context, invoke, insert, return
       return;
     }
     if (active.inserting) return;
-    moveRecallFocus(event, query, active.entries.map(entry => entry.button), active.selected?.button);
+    if (event.ctrlKey && key === 'f') {
+      event.preventDefault();
+      if (!event.repeat) { query.focus(); query.select(); }
+      return;
+    }
+    moveRecallFocus(event, query, active.entries.map(entry => entry.button), active.selected?.button,
+      (from, step) => results.clientHeight > 0
+        ? pageIndex(active.entries, from, step, results.clientHeight, entry => entry.item)
+        : undefined);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Enter' && heldEnter.has(event.code) && (!dialog.open || event.repeat)) {

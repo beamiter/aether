@@ -13,7 +13,8 @@ function element() {
     setAttribute(name, value) { this.attributes[name] = value; },
     replaceChildren(...children) { this.children = children; this.options = [...children]; },
     append(...children) { this.children.push(...children); this.options.push(...children); },
-    focus() {}, showModal() { this.open = true; }, close() { this.open = false; },
+    focus() {}, select() { this.selection = [0, this.value.length]; },
+    showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
 function setup(invoke, {cwd = '/project', insert} = {}) {
@@ -124,6 +125,133 @@ const repeated = [
 const history = (rows = repeated) => ({catalogId: 'native', rows, diagnostics: []});
 const visible = h => h.control('results').children.map(item => item.children[1].id);
 const ctrl = {ctrlKey: true};
+function search(h, text) {
+  const field = h.control('query');
+  field.value = text;
+  field.handlers.input();
+  return visible(h).map(id => Number(id.split('-').at(-1)));
+}
+
+test('history combines bilingual field filters with the complete command and directory before grouping', async () => {
+  let reads = 0;
+  const run = {...row, command:'Git push origin', cwd:'/work/项目 甲'};
+  const h = setup(async () => {
+    reads++;
+    return history([
+      run, {...run, id:8, exitCode:1}, {...run, id:9, exitCode:130},
+      {...run, id:10, exitCode:-9, cwd:'/Work/项目 甲'},
+      {...run, id:11, exitCode:2, command:'git pull origin'},
+      {...run, id:12, exitCode:148, cwd:null},
+      {...run, id:13, exitCode:2, command:'G-it PUSH origin'},
+    ]);
+  }, {cwd: run.cwd});
+  h.picker.open('命令：“git push” 目录：「项目 甲」 状态：失败，中断');
+  await tick();
+  assert.deepEqual(visible(h), [8,9,10].map(id => 'command-history-meta-' + id));
+  assert.deepEqual(search(h, 'cmd:"git push" -exit:0 dir:"/work/项目 甲"'), [8,9]);
+  assert.deepEqual(search(h, "DIR:'项目 甲' exit:2,-9 -cmd:pull"), [10,13]);
+  assert.deepEqual(search(h, 'orgn 命令：git 退出码：1，2、-9'), [8,10,11]);
+  assert.deepEqual(search(h, 'is:suspended -dir:work'), [12]);
+  assert.deepEqual(search(h, '状态：挂起，成功 -目录：项目'), [12]);
+  assert.deepEqual(search(h, 'cmd:git dir:项目 is:failed,interrupted'), [8,9,10,11]);
+  h.key('d', ctrl);
+  h.key('u', ctrl);
+  assert.deepEqual(search(h, 'is:interrupted,failed'), [8,11,13]);
+  assert.deepEqual(search(h, 'is:interrupted,failed -exit:1'), [9,11,13]);
+  assert.equal(reads, 1);
+  assert.equal(h.insertions.length, 0);
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.deepEqual(h.insertions.map(item => item.selection), [{catalogId:'native',recordId:9}]);
+});
+
+test('history preserves plain fuzzy queries and provides a literal escape for filter-like commands', async () => {
+  const h = setup(async () => history([
+    {...row,command:'echo  exit:1',cwd:null},
+    {...row,id:8,command:'echo test --flag image:latest',exitCode:1,cwd:'/project/build'},
+    {...row,id:9,command:'echo "cmd:abc"'},
+    {...row,id:10,command:'echo /work/Client A',cwd:'/scratch'},
+    {...row,id:11,command:'x'.repeat(1500)+' CAFÉ',cwd:'/'+'y'.repeat(600)+'/work/Client A'},
+  ]));
+  h.picker.open();
+  await tick();
+  assert.deepEqual(search(h, 'image:latest'), [8]);
+  assert.deepEqual(search(h, 'echo "cmd:abc"'), [9]);
+  assert.deepEqual(search(h, 'exit:1'), [8]);
+  assert.deepEqual(search(h, '-- echo  exit:1'), [7]);
+  assert.deepEqual(search(h, 'cmd:/work'), [10]);
+  assert.deepEqual(search(h, 'cmd:café dir:"/work/Client A"'), [11]);
+  assert.deepEqual(search(h, 'dir:/project cmd:build'), []);
+});
+
+test('malformed or excessive filters clear results and cannot submit a previously highlighted row', async () => {
+  const h = setup(async () => history());
+  h.picker.open();
+  await tick();
+  const stale = h.control('results').children[0].children[0];
+  const submit = h.control('form button[type="submit"]');
+  for (const text of ['cmd:', 'dir:"/work', '目录：“项目”a', 'cmd:"  "', 'exit:1,', 'exit:0.1',
+      'exit:2147483648', 'exit:-2147483649', '状态：失败，未知', 'is:toString', 'x'.repeat(4097),
+      'exit:0 '.repeat(17)]) {
+    assert.deepEqual(search(h, text), [], text);
+    assert.equal(submit.disabled, true, text);
+    assert.equal(h.control('query').attributes['aria-invalid'], 'true');
+    assert.doesNotMatch(h.control('status').textContent, /matching commands/);
+    h.control('form').handlers.submit({preventDefault() {}});
+    await stale.handlers.click();
+  }
+  assert.equal(h.insertions.length, 0);
+  assert.deepEqual(search(h, 'exit:0 '.repeat(16)), [7,8,11]);
+  assert.equal(submit.disabled, false);
+  assert.equal(h.control('query').attributes['aria-invalid'], 'false');
+});
+
+test('history cycles interrupted and suspended outcomes and respects composing field filters', async () => {
+  const h = setup(async () => history([row, {...row,id:8,exitCode:143}, {...row,id:9,exitCode:150}]));
+  h.picker.open();
+  await tick();
+  for (const [kind, count] of [['success',1],['failure',0],['interrupted',1],['suspended',1],['all',3]]) {
+    h.key('o', ctrl);
+    assert.equal(h.control('outcome').value, kind);
+    assert.equal(visible(h).length, count);
+  }
+  const query = h.control('query');
+  query.handlers.compositionstart();
+  assert.deepEqual(search(h, '状态：中'), [7,8,9]);
+  assert.equal(h.key('f', ctrl), false);
+  assert.equal(h.key('o', ctrl), false);
+  assert.equal(h.control('query').attributes['aria-invalid'], 'false');
+  query.value = '状态：中断';
+  query.handlers.compositionend({data:'断'});
+  assert.deepEqual(visible(h), ['command-history-meta-8']);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('history pages by visible height and Ctrl+F selects the filter without losing a chosen row', async () => {
+  const h = setup(async () => history(pageRows(7)));
+  h.picker.open('cmd:echo');
+  await tick();
+  const results = h.control('results'), query = h.control('query');
+  results.clientHeight = 120;
+  results.children.forEach((item, index) => { item.offsetTop = [0,30,90,130,360,390,410][index]; });
+  assert(h.key('PageDown'));
+  assert.equal(h.focused().textContent, 'echo 3');
+  assert(h.key('PageDown'));
+  assert.equal(h.focused().textContent, 'echo 4');
+  assert(h.key('PageDown'));
+  assert.equal(h.focused().textContent, 'echo 5', 'an oversized row still allows progress');
+  assert(h.key('PageUp'));
+  assert.equal(h.focused().textContent, 'echo 4');
+  assert.equal(h.key('f', {...ctrl, isComposing:true}), false);
+  assert.equal(h.key('f', {...ctrl, keyCode:229}), false);
+  h.key('f', {...ctrl, repeat:true});
+  assert.equal(h.focused().textContent, 'echo 4');
+  assert(h.key('f', ctrl));
+  assert.equal(h.focused(), query);
+  assert.deepEqual(query.selection, [0,8]);
+  assert(h.key('ArrowDown'));
+  assert.equal(h.focused().textContent, 'echo 4');
+  assert.equal(h.insertions.length, 0);
+});
 
 test('history filters by exact directory and outcome before grouping by command plus cwd', async () => {
   const h = setup(async () => history());

@@ -179,9 +179,16 @@
 <dialog id="command-history" aria-labelledby="command-history-title">
   <h2 id="command-history-title">Command history</h2>
   <form id="command-history-form">
-    <label>Find command or directory <input id="command-history-query" type="search" maxlength="4096" autocomplete="off" spellcheck="false"></label>
+    <label>Find command or directory <input id="command-history-query" type="search" maxlength="4096" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F" placeholder='Try cmd:git dir:"Client A" -exit:0'></label>
+    <details id="command-history-help">
+      <summary>Search filters</summary>
+      <p>Combine fuzzy text with up to 16 filters. Quote values with spaces. Prefix a filter with <code>-</code> to exclude it. Start with <code>-- </code> to search the entire query as text.</p>
+      <p><code>cmd:"git push" dir:Client -exit:0</code> matches command and directory fragments. Directory filters are case-sensitive.</p>
+      <p><code>exit:1,2,-9</code> matches any listed exit code. Use <code>is:failed,interrupted</code> to match either outcome.</p>
+      <p lang="zh-CN"><code>命令：git 目录：“项目 甲” 状态：失败，中断</code>　也可用 <code>退出码：1，2</code> 筛选。</p>
+    </details>
     <label>Directory <select id="command-history-cwd"><option value="">All directories</option></select></label>
-    <label>Outcome <select id="command-history-outcome" aria-keyshortcuts="Control+O" title="Cycle outcomes (Ctrl+O)"><option value="all">All outcomes</option><option value="success">Succeeded</option><option value="failure">Failed</option></select></label>
+    <label>Outcome <select id="command-history-outcome" aria-keyshortcuts="Control+O" title="Cycle outcomes (Ctrl+O)"><option value="all">All outcomes</option><option value="success">Succeeded</option><option value="failure">Failed</option><option value="interrupted">Interrupted</option><option value="suspended">Suspended</option></select></label>
     <button id="command-history-here" type="button" aria-pressed="false" aria-keyshortcuts="Control+D" title="This directory (Ctrl+D)">This directory</button>
     <button id="command-history-unique" type="button" aria-pressed="false" aria-keyshortcuts="Control+U" title="Unique commands (Ctrl+U)">Unique</button>
     <button id="command-history-reset" type="button">Reset</button>

@@ -129,6 +129,19 @@ def exercise_commands(driver):
     check(driver, """
         document.activeElement === document.querySelector('#command-history-results li:last-child button')
     """, "Ctrl+End did not reach the last command")
+    driver.type("#command-history-results button:focus", "\ue009f\ue000")
+    check(driver, "document.activeElement.id === 'command-history-query'", "Ctrl+F did not return to search")
+    driver.type("#command-history-query", "cmd:result-3 exit:0 -is:failed")
+    check(driver, """
+        document.querySelectorAll('#command-history-results button').length === 1 &&
+        document.querySelector('#command-history-results button').textContent.includes('result-3')
+    """, "structured filters did not find the expected jsh command")
+    driver.type("#command-history-query", " exit:bad")
+    check(driver, """
+        document.querySelector('#command-history-query').getAttribute('aria-invalid') === 'true' &&
+        !document.querySelector('#command-history-results button') &&
+        document.querySelector('#command-history-form button[type=submit]').disabled
+    """, "an invalid exit code left a stale command available for insertion")
     driver.click("#command-history-close")
     palette(driver, ":missing-workflow")
     check(driver, """
