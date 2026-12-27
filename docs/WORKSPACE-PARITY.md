@@ -204,9 +204,17 @@ Unified 时间线上单击跳转，拖动选择连续范围。选两条有文本
 
 切换本地标签时，每个仍保留的 PTY 各自保留任务，未发出的编辑不会跟随。需要跨重启续接时，选择 **Saved tasks → Save for later**。本机 `$XDG_STATE_HOME/aether/shell-agent` 最多保存 8 个任务，包含消息、模型说明和原提案。保存后开始空任务。恢复时只允许移入空任务，成功后会取走对应文件。旧批准、未发送草稿和终端输出附件不会转移。旧提案可以复制或要求改写，不能直接执行。
 
+### 项目工作集
+
+在 **Project working set** 选择本地主机或已验证的远程工作区，填写主机上的绝对路径，点击 **Review project working set**。每次最多返回 64 项，列表不完整时会保留提示。按 `Ctrl+F` 可组合搜索标题、类型、状态和路径，再按类型和状态筛选。筛选只查当前快照。
+
+在筛选框按 ↓ 或 Enter 定位首项，按 ↑ 定位末项。使用上下键或 `Ctrl+N`、`Ctrl+P` 移动，按 Page Up、Page Down 翻页，按 Tab 进入操作按钮。展开 **Activity identity** 可查看会话标识和运行实例。**View terminal screen** 只读取一次屏幕，按 Esc 返回，筛掉该项也会关闭预览。
+
+先在原窗口释放终端，再点击 **Continue terminal here** 进入 **Agent Workspace** 接管。点击 **Detach terminal** 可释放输入权。切换主机或提交新的项目路径也会释放输入权，取消输入法组字会保留当前连接。
+
 ### 远程主机
 
-按 `Ctrl+Shift+S`，或从 **Settings → Remote hosts**、侧栏 **＋ → Remote hosts** 打开。用空格组合搜索名称、地址、用户名、端口或会话名。上下键选中连接按钮，Enter 打开选中的主机，Esc 返回。选择 **Quick SSH** 可手动输入地址。主机名、用户名和端口分别填写，端口留空时使用 OpenSSH 的配置。
+按 `Ctrl+Shift+S`，或从 **Settings → Remote hosts**、侧栏 **＋ → Remote hosts** 打开。用空格组合搜索名称、地址、用户名、端口或会话名。用上下键或 `Ctrl+N`、`Ctrl+P` 移动，按 Page Up、Page Down 按可见高度翻页，按 `Ctrl+Home`、`Ctrl+End` 定位首末可用主机。按 Enter 打开选中的主机，需要确认时松开再按一次，Esc 返回。选择 **Quick SSH** 可手动输入地址。主机名、用户名和端口分别填写，端口留空时使用 OpenSSH 的配置。
 
 | 方式 | 使用条件和行为 |
 | --- | --- |
@@ -220,6 +228,10 @@ Unified 时间线上单击跳转，拖动选择连续范围。选两条有文本
 配置文件为 `$XDG_CONFIG_HOME/aether/remote-hosts.toml`，默认位于 `~/.config/aether/`。可以拷入其他终端的 `[[remote_hosts]]` 表。未写 `connection` 时按远程 Shell 处理。允许连接前 128 项，最多显示 256 项以便清理。保存冲突时先保留要修改的内容，返回列表点 **Reload** 再核对。安全模式禁用主机列表。
 
 在快捷键配置中写入 `"F7" = "connect_remote_1"` 可选择第一个主机。索引按配置文件顺序，从 `connect_remote_1` 到 `connect_remote_9`，与搜索排序无关。删除条目会改变后续索引。选择器动作名称为 `remote:hosts`，也接受 `show_remote_picker`。
+
+在 **Remote Workspace (read-only)** 中，如果连接、查询或读取后没有收到回执，点击 **Retry status** 可核对当前状态，不会重复执行原操作。点击 **Disconnect Workspace** 后立即清空已显示的证据。若断开未得到确认，可再次点击核对原连接。
+
+在 **Files** 筛选框按 ↑ 或 ↓ 可回到列表并保留已有选择。没有选中项时，↑ 选中末项，↓ 选中首项。切换项目或自动跟随终端换目录后，请重新选择目标。上传文件和新建名称只对原目录有效，更换目录后需重新选择文件或填写名称。
 
 ## 本地 ASCII 伙伴
 
