@@ -11,6 +11,81 @@ const count=(n,max)=>Number.isInteger(n)&&n>=0&&n<=max;
 const snippet=(text,max)=>typeof text==='string'&&text.length<=max&&!/[\ud800-\udfff]/u.test(text);
 const inline=text=>text.replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/gu,' ');
 
+const fields=new Map([['cmd','cmd'],['命令','cmd'],['pane','pane'],['窗格','pane'],
+  ['is','is'],['状态','is'],['exit','exit'],['退出码','exit'],['time','time'],['耗时','time']]);
+const outcomes=new Map([
+  ['success','success'],['succeeded','success'],['成功','success'],
+  ['failure','failure'],['failed','failure'],['失败','failure'],
+  ['interrupted','interrupted'],['中断','interrupted'],
+  ['suspended','suspended'],['挂起','suspended'],['unknown','unknown'],['未知','unknown'],
+]);
+const quoteEnds=new Map([['"','"'],["'","'"],['“','”'],['「','」'],['『','』']]);
+const units={ms:1,毫秒:1,s:1000,秒:1000,m:60000,分:60000,分钟:60000,h:3600000,小时:3600000};
+
+function durationTest(value){
+  const match=/^(<=|>=|<|>|=)?(\d{1,10})(?:\.(\d{1,3}))?(ms|s|m|h|毫秒|秒|分|分钟|小时)$/u.exec(value);
+  if(!match)return null;
+  const [,op='=',whole,fraction='',unit]=match;
+  // Compare the original millisecond count, not the rounded display label.
+  const ms=Number(whole)*units[unit]+Number(fraction.padEnd(3,'0'))*units[unit]/1000;
+  if(!count(ms,0xffffffff))return null;
+  return row=>{
+    const n=row.durationMs;
+    if(n===null)return false;
+    if(op==='>=')return n>=ms;
+    if(op==='<=')return n<=ms;
+    if(op==='>')return n>ms;
+    if(op==='<')return n<ms;
+    return n===ms;
+  };
+}
+
+// This field only narrows the native result set. Never reinterpret the main
+// search (including regexes), search hidden IDs or fetch additional panes.
+function resultFilter(text){
+  if(text.length>512)return {error:'Filter results with up to 512 characters.'};
+  const tests=[],tokens=/\S+/gu;
+  let token;
+  while((token=tokens.exec(text))){
+    if(tests.length===16)return {error:'Use at most 16 result filters.'};
+    // Preserve literal long options like --release in a command label.
+    const exclude=token[0].startsWith('-')&&!token[0].startsWith('--');
+    let value=token[0].slice(exclude?1:0);
+    const prefix=/^([^:：]+)[:：]/u.exec(value),field=prefix&&fields.get(prefix[1].toLowerCase());
+    if(field)value=value.slice(prefix[0].length);
+    const close=quoteEnds.get(value[0]);
+    if(close){
+      const start=tokens.lastIndex-value.length+1,end=text.indexOf(close,start);
+      if(end<0||end+1<text.length&&!/\s/u.test(text[end+1]))
+        return {error:'Use paired quotes, e.g. cmd:"cargo test".'};
+      value=text.slice(start,end);
+      tokens.lastIndex=end+1;
+    }
+    if(!value.trim())return {error:'Enter a filter value, e.g. pane:Build or exit:1.'};
+    value=value.toLowerCase();
+    let test;
+    if(field==='is'){
+      const kinds=new Set(value.split(/[,，、]/u).map(name=>outcomes.get(name)));
+      if(kinds.has(undefined))return {error:'Try is:success, failed, interrupted, suspended or unknown.'};
+      test=row=>kinds.has(commandOutcome(row.exit));
+    }else if(field==='exit'){
+      const values=value.split(/[,，、]/u);
+      if(values.some(code=>!/^[+-]?\d{1,10}$/.test(code)||Number(code)<-2147483648||Number(code)>2147483647))
+        return {error:'Use signed integer exit codes, e.g. exit:1,2,-9.'};
+      const codes=new Set(values.map(Number));
+      test=row=>codes.has(row.exit);
+    }else if(field==='time'){
+      test=durationTest(value);
+      if(!test)return {error:'Try time:>=1.5s or 耗时：>500毫秒.'};
+    }else{
+      const term=value;
+      test=row=>field!=='pane'&&row.command.includes(term)||field!=='cmd'&&row.title.includes(term);
+    }
+    tests.push(row=>test(row)!==exclude);
+  }
+  return {matches:row=>tests.every(test=>test(row))};
+}
+
 export function workspaceResults(value,panes){
   if(!Array.isArray(value?.hits)||value.hits.length>200||!count(value.scannedPanes,panes.length)||
      !count(value.unavailableOutputs,panes.length*64)||typeof value.scanLimited!=='boolean'||typeof value.capped!=='boolean'||
@@ -28,7 +103,8 @@ export function workspaceResults(value,panes){
       throw Error('Invalid workspace command match.');
     }
     seen.add(id);
-    return {pane,hit,before:item.before,after:item.after,exit:item.exit,elapsed:commandDuration(item.durationMs)};
+    return {pane,hit,before:item.before,after:item.after,exit:item.exit,elapsed:commandDuration(item.durationMs),
+      durationMs:item.durationMs,command:inline(hit.label).toLowerCase(),title:inline(pane.label).toLowerCase()};
   });
 }
 
@@ -37,16 +113,20 @@ export function workspaceResults(value,panes){
 export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,report}){
   const get=id=>document.querySelector('#workspace-block-'+id);
   const dialog=get('search'),query=get('query'),scope=get('scope'),list=get('results'),status=get('status');
-  const panePicker=get('pane');
+  const panePicker=get('pane'),refine=get('filter');
   const paneNav=get('pane-navigation'),panePosition=get('pane-position');
   const previousPane=get('pane-previous'),nextPane=get('pane-next');
   const controls=options.map(name=>[name,get(name)]);
   const action=document.querySelector('#block-workspace');
   let generation=0,timer=null,queued=null,running=false,rows=[],index=-1,enterHeld=false;
-  let request=null,firstRows=[];
+  let request=null,firstRows=[],filterText='';
   const input=bindFilterInput(query,()=>{
     if(!request||!matchesFields(request))schedule(120);
   },reset);
+  const filterInput=bindFilterInput(refine,()=>{
+    filterText=refine.value;
+    render();
+  },hideRows);
   const element=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -106,14 +186,27 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     generation++;
     clearTimeout(timer);
     request=queued=null;
+    status.textContent='';
+    list.setAttribute('aria-busy','false');
+    hideRows();
+  }
+  function hideRows(){
+    if(request?.source)status.textContent='';
     rows=[];index=-1;firstRows=[];
     paneNav.hidden=true;
     previousPane.disabled=nextPane.disabled=true;
     panePosition.textContent='';
-    status.textContent='';
     list.replaceChildren();
-    list.setAttribute('aria-busy','false');
     query.removeAttribute('aria-activedescendant');
+    refine.removeAttribute('aria-activedescendant');
+  }
+  function currentRows(){
+    if(!valid(request)||!request.source)return false;
+    // A native scan can finish while GTK is composing a result filter.
+    // Keep its data but never show or open a row for an uncommitted edit.
+    if(!filterInput.composing&&filterText===refine.value)return true;
+    hideRows();
+    return false;
   }
   function revealSelection(){
     const row=rows[index];
@@ -129,20 +222,22 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(!rows.length)return;
     rows[index]?.node.setAttribute('aria-selected','false');
     index=(next+rows.length)%rows.length;
-    const {node,group}=rows[index];
+    const {node,group,pane,hit}=rows[index];
+    request.anchor={session:pane.session,epoch:pane.epoch,...hit.record};
     node.setAttribute('aria-selected','true');
     query.setAttribute('aria-activedescendant',node.id);
+    refine.setAttribute('aria-activedescendant',node.id);
     if(firstRows.length>1)panePosition.textContent=(group+1)+' / '+firstRows.length;
     revealSelection();
   }
   function stepPane(step){
-    if(firstRows.length<2||!valid(request))return;
+    if(firstRows.length<2||!currentRows())return;
     const group=(rows[index].group+step+firstRows.length)%firstRows.length;
-    query.focus({preventScroll:true});
+    if(document.activeElement!==refine)query.focus({preventScroll:true});
     choose(firstRows[group]);
   }
   function jump(row){
-    if(!rows.includes(row)||!valid(request))return;
+    if(!rows.includes(row)||!currentRows())return;
     reset();
     dialog.close();
     const token=generation;
@@ -175,21 +270,20 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     line.append(before,row.match,element('span',null,row.after));
     node.append(line);
     row.node=node;
-    node.addEventListener('click',()=>jump(row));
+    node.addEventListener('click',()=>{if(row.node===node)jump(row);});
     return node;
   }
-  async function drain(){
-    if(running||!queued)return;
-    const job=queued,{panes,term,settings}=job;
-    queued=null;running=true;
-    try{
-      // A debounced query may have waited behind a previous native search.
-      if(!valid(job))return;
-      const results=await scan(panes.map(({session,epoch})=>({session,epoch})),term,settings);
-      if(!valid(job))return;
-      rows=workspaceResults(results,panes);
-      // Each result points to its requested pane object. Identical titles
-      // remain distinct, and panes with no returned hits take no slot.
+  function render(){
+    if(!currentRows())return;
+    const {source,summary,anchor}=request;
+    const filter=resultFilter(filterText);
+    refine.setAttribute('aria-invalid',String(!!filter.error));
+    const next=filter.error?[]:source.filter(filter.matches);
+    if(rows.length!==next.length||next.some((row,i)=>rows[i]!==row)){
+      hideRows();
+      rows=next;
+      // Group only visible results. Identical titles stay distinct and
+      // panes with no visible commands take no navigation slot.
       const groups=new Map();
       rows.forEach((row,i)=>{
         if(!groups.has(row.pane)){
@@ -200,16 +294,31 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       });
       paneNav.hidden=previousPane.disabled=nextPane.disabled=firstRows.length<2;
       list.replaceChildren(...rows.map(build));
+      const retained=anchor?rows.findIndex(({pane,hit})=>samePane(pane,anchor)&&
+        hit.record.sequence===anchor.sequence&&hit.record.revision===anchor.revision):-1;
+      choose(Math.max(0,retained));
+    }
+    const n=source.length;
+    const found=filterText.trim()?rows.length+' of '+n+' returned '+(n===1?'command':'commands'):
+      n?n+(n===1?' command':' commands'):'No matching commands';
+    status.textContent=filter.error??found+summary;
+  }
+  async function drain(){
+    if(running||!queued)return;
+    const job=queued,{panes,term,settings}=job;
+    queued=null;running=true;
+    try{
+      // A debounced query may have waited behind a previous native search.
+      if(!valid(job))return;
+      const results=await scan(panes.map(({session,epoch})=>({session,epoch})),term,settings);
+      if(!valid(job))return;
+      job.source=workspaceResults(results,panes);
       const n=results.scannedPanes;
-      const found=rows.length?rows.length+(rows.length===1?' command':' commands'):'No matching commands';
-      status.textContent=found+(n===1?' in 1 pane.':' across '+n+' panes.')+
+      job.summary=(n===1?' in 1 pane.':' across '+n+' panes.')+
         (results.capped?' Result limit reached. Narrow the search.':'')+
         (results.scanLimited?' Scan limit reached. Some records were skipped.':'')+
         (results.unavailableOutputs?' Unavailable outputs · '+results.unavailableOutputs:'');
-      const saved=job.anchor;
-      const retained=saved?rows.findIndex(({pane,hit})=>samePane(pane,saved)&&
-        hit.record.sequence===saved.sequence&&hit.record.revision===saved.revision):-1;
-      choose(Math.max(0,retained));
+      render();
     }catch(error){
       if(valid(job))status.textContent=String(error?.message??error);
     }finally{
@@ -222,8 +331,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     // Refresh may add commands ahead of the selection. Remember only its
     // identity, never an old title, command, output snippet or DOM node.
     if(request&&!matchesFields(request))return reset();
-    const row=rows[index];
-    schedule(0,row?{session:row.pane.session,epoch:row.pane.epoch,...row.hit.record}:request?.anchor);
+    schedule(0,request?.anchor);
   }
   function schedule(delay=0,anchor=null){
     reset();
@@ -252,7 +360,9 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   function open(term=''){
     if(dialog.open)return;
     choices=target=null;
-    input.reset();
+    input.reset();filterInput.reset();
+    refine.value=filterText='';
+    refine.removeAttribute('aria-invalid');
     query.value=term;
     scope.value='all';
     for(const [,button] of controls)button.setAttribute('aria-pressed','false');
@@ -277,10 +387,12 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     query.focus();schedule();
   });
   get('close').addEventListener('click',()=>dialog.close());
-  dialog.addEventListener('cancel',event=>{if(input.composing)event.preventDefault();});
+  dialog.addEventListener('cancel',event=>{if(input.composing||filterInput.composing)event.preventDefault();});
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
-    input.reset();
+    input.reset();filterInput.reset();
+    refine.value=filterText='';
+    refine.removeAttribute('aria-invalid');
     choices=target=null;
     panePicker.replaceChildren();
     query.value='';
@@ -289,16 +401,27 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   });
   document.addEventListener('aether-tab-privacy-changed',()=>{if(dialog.open)schedule();});
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||input.composing||event.isComposing||event.keyCode===229||event.altKey||event.metaKey)return;
+    if(event.defaultPrevented||input.composing||filterInput.composing||event.isComposing||event.keyCode===229||
+        event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+    const inField=event.target===query||event.target===refine;
     if(event.ctrlKey){
-      if(event.target!==query||event.shiftKey)return;
+      if(event.shiftKey)return;
       const key=event.key.toLowerCase();
+      if(key==='f'||key==='l'){
+        event.preventDefault();
+        if(!event.repeat){
+          const field=key==='f'?query:refine;
+          field.focus();field.select();
+        }
+        return;
+      }
+      if(!inField)return;
       if(key==='arrowdown'||key==='arrowup'){
         event.preventDefault();
         stepPane(key==='arrowdown'?1:-1);
       }else if(['n','p','home','end'].includes(key)){
         event.preventDefault();
-        if(!rows.length||!valid(request))return;
+        if(!rows.length||!currentRows())return;
         if(key==='home'||key==='end')choose(key==='home'?0:rows.length-1);
         else choose(index+(key==='n'?1:-1));
       }
@@ -306,11 +429,11 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     }
     if(event.key==='Escape'){event.preventDefault();dialog.close();return;}
     if(event.key==='F5'){event.preventDefault();if(!event.repeat)refresh();return;}
-    if(event.target!==query)return;
+    if(!inField)return;
     const delta={ArrowDown:1,ArrowUp:-1,PageDown:1,PageUp:-1}[event.key];
     if(delta){
       event.preventDefault();
-      if(!rows.length||!valid(request))return;
+      if(!rows.length||!currentRows())return;
       choose(event.key.startsWith('Page')?pageIndex(rows,index,delta,list.clientHeight,row=>row.node):index+delta);
     }else if(event.key==='Enter'){
       event.preventDefault();

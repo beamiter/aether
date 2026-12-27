@@ -40,7 +40,8 @@ function harness({ResizeObserver}={}){
       setAttribute(key,value){this.attributes[key]=value;},getAttribute(key){return this.attributes[key];},
       removeAttribute(key){delete this.attributes[key];},addEventListener(key,fn){this.events[key]=fn;},
       append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
-      focus(){document.activeElement=this;},scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
+      focus(){document.activeElement=this;},select(){this.selection=[0,this.value.length];},
+      scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
       click(){this.events.click();}};
   }
   const document={...node(),defaultView:{...node(),ResizeObserver},createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
@@ -299,6 +300,226 @@ const numbered=(pane,sequence)=>({...hit(),target:{session:pane.session,epoch:pa
   record:{sequence:String(sequence),revision:'b'.repeat(64)}});
 const selected=h=>h.control('results').children.findIndex(row=>row.getAttribute('aria-selected')==='true');
 
+function refine(h,value){
+  const field=h.control('filter');
+  field.value=value;field.events.input();
+  return h.control('results').children.map(row=>row.children[0].children[1].textContent);
+}
+
+test('local workspace filters combine bilingual labels, outcomes and exits without altering the native search',async()=>{
+  const h=harness();
+  const live=[{...panes[0],label:'Build A'},{...panes[1],label:'服务器 二'}];
+  h.change(live);
+  h.search.open('cmd:.*');
+  h.control('regex').click();
+  h.scans[0].resolve(reply());await tick();
+  assert.equal(h.scans[1].query,'cmd:.*');
+  assert.equal(h.scans[1].settings.regex,true);
+  const hits=[
+    {...numbered(live[0],1),label:'Cargo test --release',exit:0},
+    {...numbered(live[0],2),label:'cargo build --release',exit:101},
+    {...numbered(live[1],3),label:'cargo test --release',exit:130},
+    {...numbered(live[1],4),label:'日志 回放',exit:148},
+    {...numbered(live[1],5),label:'日志 同步',exit:null},
+    {...numbered(live[1],6),label:'日志 上传',exit:-9},
+  ];
+  h.scans[1].resolve({...reply(hits),capped:true,scanLimited:true,unavailableOutputs:3});await tick();
+  for(const [filter,ids] of [
+    ['pane:"build a" cmd:"cargo test" is:success',[1]],
+    ['命令：「日志 回放」 状态：挂起 窗格：『服务器 二』',[4]],
+    ['“服务器 二” -状态：成功、失败 -cmd:日志',[3]],
+    ['is:failure,interrupted exit:101,130,-9',[2,3,6]],
+    ['-pane:Build 退出码：148，-9',[4,6]],
+    ['命令：日志 -退出码：148、-9 状态：未知',[5]],
+    ['is:succeeded,suspended',[1,4]],['is:failed',[2,6]],
+    ['--release',[1,2,3]],['cmd:build',[2]],['build',[1,2]],
+    ['aaaabbbb',[]],['b'.repeat(64),[]],['cmd:ok',[]],
+  ])assert.deepEqual(refine(h,filter),ids.map(n=>'#'+n),filter);
+  assert.match(h.control('status').textContent,/0 of 6 returned commands across 2 panes.*Result limit.*Scan limit.*outputs · 3/);
+  assert.equal(refine(h,'').length,6);
+  assert.equal(h.scans.length,2);
+  assert.deepEqual(h.jumps,[]);
+});
+
+test('elapsed-time filters use exact integer milliseconds and never treat unavailable times as zero',async()=>{
+  const h=harness();
+  h.search.open();
+  const hits=[0,1500,1501,60000,3600000,null,4294967295].map((durationMs,i)=>({...numbered(panes[0],i+1),durationMs}));
+  h.scans[0].resolve(reply(hits));await tick();
+  for(const [filter,ids] of [
+    ['time:0ms',[1]],['耗时：1.5秒',[2]],['time:>1.5s time:<1m',[3]],
+    ['time:>=1500ms 耗时：<=1分钟',[2,3,4]],['time:=1H',[5]],
+    ['-time:>=0ms',[6]],['耗时：4294967295毫秒',[7]],['time:<0.001s',[1]],
+  ])assert.deepEqual(refine(h,filter),ids.map(n=>'#'+n),filter);
+  assert.equal(h.scans.length,1);
+});
+
+test('invalid or oversized result filters retire even clickable old rows and recover without a new scan',async()=>{
+  const h=harness(),filter=h.control('filter');
+  h.search.open();
+  h.scans[0].resolve(reply());await tick();
+  const retired=h.control('results').children[0];
+  for(const value of ['is:', '状态：失败、假','-exit:2147483648','exit:-2147483649','exit:1,',
+      'cmd:"oops','pane:“a”b','命令：「」','time:10','time:0.1ms','time:4294967296ms',
+      'time:>NaNs','time:<-1s','x'.repeat(513),'ok '.repeat(17)]){
+    assert.deepEqual(refine(h,value),[],value);
+    assert.equal(filter.getAttribute('aria-invalid'),'true');
+    assert.equal(filter.getAttribute('aria-activedescendant'),undefined);
+    assert.ok(h.control('pane-navigation').hidden);
+    h.key('Enter',{target:filter});retired.click();
+  }
+  assert.equal(refine(h,'exit:0').length,2);
+  assert.equal(filter.getAttribute('aria-invalid'),'false');
+  retired.click();await tick();
+  assert.equal(h.jumps.length,0);
+  assert.equal(h.scans.length,1);
+});
+
+test('navigation in both search fields follows visible pane groups and preserves the selected revision on refresh',async()=>{
+  const h=harness(),field=h.control('filter'),query=h.control('query');
+  const live=[...panes,{session:'c',epoch:7,label:'First'}];
+  const hits=[numbered(live[0],1),{...numbered(live[1],2),exit:1},numbered(live[2],3)];
+  h.change(live);h.search.open('ok');
+  h.scans[0].resolve({...reply(hits),scannedPanes:3});await tick();
+  h.key('End',{ctrlKey:true});
+  for(const extra of [{repeat:true},{shiftKey:true},{metaKey:true},{altKey:true},{isComposing:true},{keyCode:229},
+      {getModifierState:()=>true},{defaultPrevented:true}])h.key('l',{ctrlKey:true,...extra});
+  assert.equal(h.document.activeElement,query);
+  assert.ok(h.key('L',{ctrlKey:true,target:h.control('scope')}).defaultPrevented);
+  assert.equal(h.document.activeElement,field);
+  assert.deepEqual(refine(h,'is:success'),['#1','#3']);
+  assert.equal(selected(h),1);
+  assert.equal(field.getAttribute('aria-activedescendant'),'workspace-match-1');
+  assert.equal(h.control('pane-position').textContent,'2 / 2');
+  h.key('ArrowDown',{ctrlKey:true,target:field});
+  assert.equal(h.document.activeElement,field);
+  assert.equal(selected(h),0);
+  h.key('ArrowDown',{target:field});
+  h.key('F5',{target:field});
+  h.scans[1].resolve({...reply([numbered(live[0],4),...hits]),scannedPanes:3});await tick();
+  assert.equal(selected(h),2);
+  assert.equal(field.value,'is:success');
+  h.key('f',{ctrlKey:true,target:field});
+  assert.equal(h.document.activeElement,query);
+  assert.deepEqual(query.selection,[0,2]);
+  h.key('l',{ctrlKey:true});
+  assert.deepEqual(field.selection,[0,10]);
+  h.key('Enter',{target:field,repeat:true});
+  h.key('Enter',{target:field});await tick();
+  assert.equal(h.jumps.length,1);
+  assert.equal(h.jumps[0].pane,live[2]);
+  assert.equal(h.jumps[0].hit.record.sequence,'3');
+  assert.equal(field.value,'');
+});
+
+test('a scan completing during result-filter preedit waits for the GTK commit and clears private rows',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(),field=h.control('filter'),list=h.control('results');
+  h.search.open('ok');
+  field.events.compositionstart();field.value='zhong';
+  h.scans[0].resolve(reply());await tick();
+  assert.equal(list.children.length,0);
+  field.events.compositionend({data:''});
+  field.value='窗格：Second';field.events.input({isComposing:false});
+  h.key('Enter',{target:field});h.key('F5',{target:field});
+  assert.equal(list.children.length,0);
+  t.mock.timers.tick(180);
+  assert.equal(list.children.length,1);
+  assert.equal(h.scans.length,1);
+  const retired=list.children[0];
+  field.events.compositionstart();
+  assert.equal(list.children.length,0);
+  h.change([panes[0]]);
+  h.document.events['aether-tab-privacy-changed']();
+  assert.deepEqual(h.scans[1].targets,[hit().target]);
+  h.scans[1].resolve(onePane(0));await tick();
+  field.events.compositionend({data:'Second'});
+  assert.equal(list.children.length,0);
+  assert.equal(refine(h,'').length,1);
+  retired.click();await tick();
+  assert.equal(h.jumps.length,0);
+  h.change([]);
+  assert.deepEqual(refine(h,'exit:0'),[]);
+  assert.match(h.control('status').textContent,/pane list changed/);
+});
+
+test('filter edits during main preedit only commit the final search to still-public panes',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const scoped of [false,true]){
+    const h=harness(),query=h.control('query'),field=h.control('filter'),list=h.control('results');
+    const pane=h.control('pane');
+    h.search.open('old');
+    h.scans[0].resolve(reply());await tick();
+    refine(h,'pane:Second');
+    const retired=list.children[0];
+    if(scoped)selectPane(h,'2');
+    else h.key('F5');
+    query.events.compositionstart();
+    query.value='zhong';query.events.input({isComposing:true});
+    // GTK may end an empty preedit on blur before sending the final input.
+    query.events.compositionend({data:''});query.events.blur();
+    field.focus();
+    assert.deepEqual(refine(h,'exit:0'),[]);
+    h.change([panes[0]]);
+    h.document.events['aether-tab-privacy-changed']();
+    assert.ok(pane.children.every(choice=>!choice.textContent.includes('Second')));
+    assert.equal(pane.value,scoped?'missing':'');
+    retired.click();h.key('Enter',{target:field});
+    query.value='中文';query.events.input({isComposing:false});
+    t.mock.timers.tick(180);
+    t.mock.timers.tick(120);
+    assert.equal(h.scans.length,2,'the previous read is still pending');
+    h.scans[1].resolve(scoped?onePane(1):reply());await tick();
+    assert.equal(list.children.length,0);
+    assert.equal(field.getAttribute('aria-activedescendant'),undefined);
+    assert.equal(query.getAttribute('aria-activedescendant'),undefined);
+    if(scoped){
+      assert.equal(h.scans.length,2,'do not automatically widen a missing target');
+      assert.match(h.control('status').textContent,/Pane unavailable/);
+      selectPane(h,'1');
+    }
+    assert.equal(h.scans.length,3);
+    assert.equal(h.scans[2].query,'中文');
+    assert.deepEqual(h.scans[2].targets,[hit().target]);
+    assert.equal(Object.values(h.scans[2].settings).includes('exit:0'),false);
+    h.scans[2].resolve(onePane(0));await tick();
+    assert.equal(list.children.length,1);
+    assert.equal(list.children[0].children[0].children[0].textContent,'First');
+    retired.click();await tick();
+    assert.deepEqual(h.jumps,[]);
+  }
+});
+
+test('overlapping filter and main IME edits cannot revive a prior match after either field commits',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(),query=h.control('query'),field=h.control('filter'),list=h.control('results');
+  h.search.open('old');
+  h.scans[0].resolve(reply());await tick();
+  const stale=list.children[1];
+  field.value='窗';field.events.input({isComposing:true});field.events.blur();
+  query.events.compositionstart();
+  query.value='新';query.events.input({isComposing:true});
+  query.events.compositionend({data:'新'});
+  t.mock.timers.tick(120);
+  assert.deepEqual(h.scans.map(scan=>scan.query),['old','新']);
+  const fresh=numbered(panes[1],7);
+  h.scans[1].resolve(reply([hit(),fresh]));await tick();
+  assert.equal(list.children.length,0);
+  field.value='窗格：Second';field.events.input({isComposing:false});
+  stale.click();h.key('Enter');await tick();
+  assert.equal(list.children.length,0);
+  t.mock.timers.tick(60);
+  assert.equal(list.children.length,1);
+  assert.equal(list.children[0].children[0].children[0].textContent,'Second');
+  stale.click();await tick();
+  assert.deepEqual(h.jumps,[]);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps.length,1);
+  assert.equal(h.jumps[0].pane,panes[1]);
+  assert.deepEqual(h.jumps[0].hit.record,fresh.record);
+  assert.equal(h.scans.length,2);
+});
+
 test('pane navigation wraps among matching PTYs, skipping empty panes and distinguishing identical titles',async()=>{
   const h=harness(),position=h.control('pane-position');
   const live=['a','b','c','d'].map((session,i)=>({session,epoch:i+1,label:'Build'}));
@@ -404,6 +625,7 @@ test('delayed GTK input and a missing compositionend each scan only the final te
 test('an uncommitted field change cannot publish or open a stale command',async()=>{
   for(const change of [
     h=>h.control('query').value='replacing',
+    h=>h.control('filter').value='not committed',
     h=>h.control('scope').value='output',
     h=>h.control('pane').value='2',
     h=>h.control('failed').setAttribute('aria-pressed','true'),

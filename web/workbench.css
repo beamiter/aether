@@ -916,6 +916,8 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #workspace-block-filters button {font-size: .92rem; color: var(--muted); background: transparent; padding: 4px 8px; border-color: transparent;}
 #workspace-block-filters button:hover {border-color: var(--border-strong);}
 #workspace-block-filters button[aria-pressed="true"] {background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);}
+#workspace-block-filter {flex: 1 1 16rem; min-width: 0; padding-block: 4px; font-size: .94rem;}
+#workspace-block-filter[aria-invalid="true"] {border-color: var(--warning);}
 #workspace-block-status {font-size: .94rem; color: var(--muted); margin-block: 10px 6px;}
 #workspace-block-results {
   padding: 0;

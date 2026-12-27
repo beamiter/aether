@@ -594,6 +594,18 @@ preview text to show the current match in history.
 Workspace search returns one match per record, up to 200 hits. Choosing a
 match rechecks its pane and revision before selecting text.
 
+Use `Ctrl+L` to narrow those returned hits without running another search.
+For example, `pane:Build cmd:"cargo test" is:failed time:>=1.5s` finds slow
+failures in panes whose names contain Build. Plain terms match pane and
+command labels ignoring case. Command labels cover up to 160 UTF-8 bytes of
+the first nonblank line. Use the main search (`Ctrl+F`) for the rest of the
+command or its output, or to narrow a search that reached the result limit.
+
+Combine up to 16 filters. Quote phrases and prefix a filter with `-` to
+exclude it. Try `exit:1,2,-9`, `is:interrupted,suspended` or `-is:unknown`.
+Durations support `ms`, `s`, `m` and `h` with `<`, `<=`, `=`, `>=` or `>`.
+Press `Ctrl+↑` or `Ctrl+↓` to move between panes with matching results.
+
 Open the command palette with `Ctrl+Shift+P` and type `查找文本` (Find),
 `跨块搜索` (cross-block search), `命令历史` (command history) or `快速提取`
 (Quick Select). Press `Enter` to run the highlighted command. Use `左右分屏`

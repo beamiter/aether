@@ -550,7 +550,20 @@ def exercise_unified(driver, owned, original):
         document.querySelector('#workspace-block-results mark')?.textContent === 'first-only' &&
         document.querySelector('#workspace-block-results li').textContent.includes('🧪文')
     """, "the output of the parked shell was not searchable")
-    driver.type("#workspace-block-query", ENTER)
+    driver.keys("\ue009", "l")
+    check(driver, "document.activeElement.id === 'workspace-block-filter'", "Ctrl+L missed the result filter")
+    driver.type("#workspace-block-filter", "exit:1")
+    check(driver, """
+        !document.querySelector('#workspace-block-results li') &&
+        document.querySelector('#workspace-block-query').value === 'first-only'
+    """, "the local result filter should hide successful commands without replacing the search")
+    driver.keys("\ue009", "l")
+    driver.type("#workspace-block-filter", "cmd:printf exit:0")
+    check(driver, """
+        document.querySelector('#workspace-block-results mark')?.textContent === 'first-only' &&
+        !document.querySelector('#workspace-block-results').textContent.includes('private-sample')
+    """, "the filtered output from the public pane was not restored")
+    driver.type("#workspace-block-filter", ENTER)
     check(driver, """
         !document.querySelector('#workspace-block-search').open &&
         document.querySelector('#active-pane').dataset.presentation === 'unified' &&
