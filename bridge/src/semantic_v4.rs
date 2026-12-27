@@ -1206,8 +1206,6 @@ fn try_scalar_packed_row<'a>(
     let row = &frame.rows()[index];
     let columns = row.cells.len();
     if columns < 2
-        || row.cells[0].flags.wide()
-        || row.cells[0].flags.wide_continuation()
         || !frame.underline_color_runs(index).is_empty()
         || (frame.has_annotations()
             && (frame.row_clusters(index).next().is_some()
@@ -1247,16 +1245,17 @@ fn try_scalar_packed_row<'a>(
     let limit = (columns / 4).clamp(1, starts.len()).min(samples - 1);
     let mut count = 1;
     let mut head = &row.cells[0];
+    let mut has_wide = head.flags.wide() || head.flags.wide_continuation();
     for (column, cell) in row.cells.iter().enumerate() {
         if !cell.hyperlink_id.is_none() {
             return Ok(None);
         }
-        // A run head is always narrow. Identical flags prove the same width.
+        // Width does not change the pen. Record it separately to avoid
+        // visiting individual column widths for entirely narrow rows.
         let same_flags = if cell.flags == head.flags {
             true
-        } else if cell.flags.wide() || cell.flags.wide_continuation() {
-            return Ok(None);
         } else {
+            has_wide |= cell.flags.wide() || cell.flags.wide_continuation();
             pen(cell.flags) == pen(head.flags)
         };
         if cell.foreground != head.foreground || cell.background != head.background || !same_flags {
@@ -1283,7 +1282,9 @@ fn try_scalar_packed_row<'a>(
         ))
     };
     let mut styles = Vec::with_capacity(count);
-    let mut runs = Vec::with_capacity(count);
+    // Wide rows have more runs than pens. Use pack_row's normal growth
+    // policy so a non-power-of-two pen count cannot over-reserve the tail.
+    let mut runs = Vec::with_capacity(if has_wide { 0 } else { count });
     styles.push(style_at(0));
     let (mut start, mut style) = (0, 0);
     let mut text_bytes = projection.text_bytes;
@@ -1293,19 +1294,33 @@ fn try_scalar_packed_row<'a>(
         if next == Some(styles[style]) {
             continue;
         }
-        let run = if end == start + 1 {
-            let ch = row.cells[start].character;
-            text_bytes += ch.len_utf8();
-            wire::PackedRun::Cell(style as u16, EncodedText::Scalar(ch), 1)
-        } else {
-            let mut text = String::with_capacity(end - start);
-            for cell in &row.cells[start..end] {
-                text.push(cell.character);
+        let mut narrow_start = start;
+        if has_wide {
+            for column in start..end {
+                let cell = &row.cells[column];
+                let width = cell_width(cell.flags, column, columns);
+                if width == 1 {
+                    continue;
+                }
+                if narrow_start < column {
+                    text_bytes +=
+                        push_narrow(&mut runs, style as u16, &row.cells[narrow_start..column]);
+                }
+                // Keep the continuation's own style and one scalar blank,
+                // exactly as in Projection::cells.
+                let ch = if width == 0 { ' ' } else { cell.character };
+                text_bytes += ch.len_utf8();
+                runs.push(wire::PackedRun::Cell(
+                    style as u16,
+                    EncodedText::Scalar(ch),
+                    width,
+                ));
+                narrow_start = column + 1;
             }
-            text_bytes += text.len();
-            wire::PackedRun::Scalars(style as u16, text)
-        };
-        runs.push(run);
+        }
+        if narrow_start < end {
+            text_bytes += push_narrow(&mut runs, style as u16, &row.cells[narrow_start..end]);
+        }
         if let Some(next) = next {
             style = styles.iter().position(|&s| s == next).unwrap_or_else(|| {
                 styles.push(next);
@@ -1325,6 +1340,28 @@ fn try_scalar_packed_row<'a>(
         runs,
         image_slices: Vec::new(),
     })))
+}
+
+fn push_narrow(
+    runs: &mut Vec<wire::PackedRun<EncodedText<'_>>>,
+    style: u16,
+    cells: &[jterm_engine::grid::TerminalCell],
+) -> usize {
+    if let [cell] = cells {
+        runs.push(wire::PackedRun::Cell(
+            style,
+            EncodedText::Scalar(cell.character),
+            1,
+        ));
+        return cell.character.len_utf8();
+    }
+    let mut text = String::with_capacity(cells.len());
+    for cell in cells {
+        text.push(cell.character);
+    }
+    let len = text.len();
+    runs.push(wire::PackedRun::Scalars(style, text));
+    len
 }
 
 fn packed_style(cell: &EncodedCell<'_>) -> wire::PackedStyle<RgbColor> {
@@ -2035,7 +2072,7 @@ mod tests {
             }
         }
         for text in [
-            "中",
+            "中\u{301}",
             "e\u{301}",
             "\x1b[31mB\x1b[32mC\x1b[33mD\x1b[34mE\x1b[35mF",
             "\x1b[4;58;2;17;34;51mB",
@@ -2059,7 +2096,11 @@ mod tests {
     #[test]
     fn scalar_runs_match_general_projection_for_short_rows_aliases_and_utf8() {
         for (columns, text, admitted) in [
-            (16, "中", false),
+            (2, "中", true),
+            (16, "中", true),
+            (16, "A中é雪🙂Z", true),
+            (120, "\x1b[32;1m完成\x1b[m 项目 alpha 通过测试", true),
+            (24, "\x1b[38;5;196mAB\x1b[38;2;255;0;0m界cd", true),
             (
                 16,
                 "\x1b[31mA\x1b[32mB\x1b[33mC\x1b[34mD\x1b[35mE\x1b[36mF",
@@ -2119,6 +2160,46 @@ mod tests {
     }
 
     #[test]
+    fn wide_runs_keep_independent_tail_paint_and_clipped_edge_widths() {
+        let base = sample(1, Screen::Primary, false);
+        let lead = base.rows()[0].cells[0];
+        let mut tail = base.rows()[0].cells[1];
+        tail.character = '雪'; // A continuation always projects a single blank.
+        let mut cells = [TerminalCell::default(); 16];
+        cells[0] = tail;
+        cells[2] = lead;
+        cells[3] = tail;
+        cells[15] = lead; // A wide head without room for its tail is narrow.
+        let frame = CellFrame::new(
+            base.stamp(),
+            cells.len(),
+            Arc::from([Row {
+                cells: Arc::from(cells),
+                wrapped: false,
+            }]),
+            base.cursor(),
+            Limits {
+                max_rows: 1,
+                max_cols: 16,
+                max_cells: 16,
+            },
+        )
+        .unwrap();
+        let mut direct = Projection::default();
+        let mut reference = Projection::default();
+        let packed = try_scalar_packed_row(&frame, 0, &mut direct)
+            .unwrap()
+            .unwrap();
+        let old = pack_row(wire_row(&frame, 0, &mut reference).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&packed).unwrap(),
+            serde_json::to_vec(&old).unwrap()
+        );
+        assert_eq!(direct.text_bytes, reference.text_bytes);
+        assert_eq!(direct.text_bytes, 20);
+    }
+
+    #[test]
     fn scrolling_ansi_lines_pack_directly_and_preserve_the_legacy_delta() {
         let mut terminal = jterm_engine::terminal::Terminal::new(8, 100).unwrap();
         for number in 0..8 {
@@ -2129,7 +2210,7 @@ mod tests {
         let base = terminal.frame().unwrap();
         terminal
             .feed(
-                "\x1b[32mOK\x1b[m loaded file résumé.txt\r\n\x1b[1mwarn\x1b[m compiler output\r\n"
+                "\x1b[32mOK\x1b[m loaded file résumé.txt\r\n\x1b[1m警告\x1b[m compiler output 🦀\r\n"
                     .as_bytes(),
             )
             .unwrap();
