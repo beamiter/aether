@@ -1020,8 +1020,9 @@ Install `aether-terminal-host` on that host's PATH. Aether starts
 chosen directory open until **Close SSH project**. Browse directories, preview
 UTF-8 text up to 256 KiB, and transfer files up to 512 MiB with a current
 helper. The progress control shows bytes transferred and lets you cancel
-before the file is published. Each transfer has a 15-minute limit. Downloads
-go into the configured Downloads folder. Uploads and streamed downloads
+before the final save begins. Aether checks for cancellation after each
+chunk, including between progress updates. Each transfer has a 15-minute
+limit. Downloads go into the configured Downloads folder. Uploads and streamed downloads
 preserve existing destinations. The browser skips symlinks. A preview labels
 the host, path and SHA-256.
 Downloading a previewed file requires the same bytes. Preview again to select
