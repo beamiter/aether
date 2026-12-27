@@ -412,6 +412,13 @@ until you close the search or leave Git review. `F7` and `Shift+F7` jump
 between change blocks. Very long lines scroll horizontally even with
 **Wrap** on.
 
+Press `Ctrl+G` to browse changes in the open diff. Enter `42` or `+42` for a
+new line, `-42` for an old line, or `#2` for the second change block. Type
+text to find the first matching heading or edited line in each block.
+Use the arrows or Page Up and Page Down to select, Enter to jump, or Esc
+to return without moving. This uses only the displayed rows. A line in a
+gap or beyond the preview limit stays unavailable.
+
 Press `F6` or choose **Side-by-side changes** to align deletions on the
 left and additions on the right. Unchanged lines appear once. Switching
 views keeps the current search match and uses the same loaded diff.
@@ -449,7 +456,10 @@ emoji. Hyperlinks, images and colored underlines use the general path.
 For rows with many different colors, such as truecolor gradients, Rust
 can write simple cells straight to the v9 binary buffer. It retains
 the original text budget even when only a changed span is sent. The JSON
-writer checks each fragment against the frame's byte limit.
+writer checks each fragment against the frame's byte limit. It writes
+single-digit widths and palette indices directly. Copying ignores untouched
+padding, including erased backgrounds, and retains written spaces, links
+and decorated blanks.
 
 For one-row scrolls at 1×, the default opaque terminal can shift its
 canvas directly and paint over the exposed row. Other surfaces keep the
@@ -459,7 +469,10 @@ wide and narrow characters together. Across consecutive full rows, the
 default canvas can draw unfamiliar glyphs directly and reuse the cached
 plain text around them. Each row needs at least three cache hits per miss,
 with at most 16 misses across the update. Small surfaces and styled runs
-keep the full-line fallback.
+keep the full-line fallback. At 1×, one continuous edit of 16–511 cells
+on the active text grid can also reuse the cache. Even when every glyph
+is cached, the renderer checks both surface sizes to keep text
+antialiasing consistent in WebKit.
 
 The local desktop receives frames and shell status through a Tauri Channel.
 Rust advances the PTY independently and keeps one delivery in flight until
