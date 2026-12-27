@@ -74,6 +74,27 @@ def run(binary, output):
             driver.command("POST", "/window/rect", {"width": width, "height": height})
             time.sleep(0.35)
 
+        def stable_center(selector):
+            # A fresh prompt or a resize can move the toolbar after the
+            # new tab has already accepted input. Wait for two consistent
+            # hit tests before sending a single click.
+            previous = None
+
+            def ready():
+                nonlocal previous
+                point = driver.execute("""
+                    const button = document.querySelector(arguments[0]);
+                    if (!button || button.disabled) return null;
+                    const rect = button.getBoundingClientRect();
+                    const x = Math.floor(rect.x + rect.width/2), y = Math.floor(rect.y + rect.height/2);
+                    return button.contains(document.elementFromPoint(x,y)) ? [x,y] : null;
+                """, [selector])
+                stable = point == previous
+                previous = point
+                return point if stable else None
+
+            return wait(ready, f"stable click target {selector}")
+
         def window():
             return subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^Aether$"], text=True).splitlines()[-1]
 
@@ -209,6 +230,7 @@ def run(binary, output):
         assert index.read_bytes() == index_before and source.read_bytes() == original_file
         click("#git-dismiss")
         for count in range(2, 6):
+            stable_center("#new-local-tab")
             click("#new-local-tab")
             check(f"document.querySelector('#workspace-group-tab-list').childElementCount==={count} && !document.querySelector('#input').disabled")
         check("document.querySelectorAll('#workspace-group-tab-list button[data-directory]').length===5")
@@ -236,12 +258,16 @@ def run(binary, output):
         target = "#workspace-group-tab-list button:not([aria-current])"
         # WebKitWebDriver maps a middle release to a primary click on X11.
         # Send a real button-2 pair inside the isolated display instead.
-        x, y = driver.execute("""
-            const rect = document.querySelector(arguments[0]).getBoundingClientRect();
-            return [Math.floor(rect.x + rect.width/2), Math.floor(rect.y + rect.height/2)];
-        """, [target])
-        subprocess.run(["xdotool", "mousemove", "--window", window(), str(x), str(y), "click", "2"], check=True)
+        x, y = stable_center(target)
+        background = driver.execute("return document.querySelector(arguments[0]).dataset.groupId", [target])
+        subprocess.run(["xdotool", "mousemove", "--window", window(), str(x), str(y)], check=True)
+        check(f"document.querySelector('{target}').matches(':hover:enabled')")
+        subprocess.run(["xdotool", "click", "2"], check=True)
         check("document.querySelector('#workspace-group-tab-list').childElementCount===3")
+        assert driver.execute("""
+            return !Array.from(document.querySelectorAll('#workspace-group-tab-list button'))
+              .some(button => button.dataset.groupId === arguments[0]);
+        """, [background])
         assert driver.execute("return document.querySelector('#workspace-group-tab-list [aria-current]').dataset.groupId") == active
         print("Git review, keyboard input, tab picker, active and background close, privacy checks passed")
 
