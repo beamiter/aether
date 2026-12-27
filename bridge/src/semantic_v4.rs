@@ -1323,7 +1323,7 @@ fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
     let mut count = 1;
     let mut head = &row.cells[0];
     let mut heads = clusters().fuse().peekable();
-    let mut has_isolated = false;
+    let mut isolated_end = 0;
     let mut previous_isolated = true; // The first cell starts a run.
     let mut run_count = 0;
     let narrow_flags = |mut flags: jterm_engine::grid::StyleFlags| {
@@ -1338,7 +1338,9 @@ fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
         let isolated = heads.next_if(|&(at, _)| at == column).is_some()
             || cell.flags.wide()
             || cell.flags.wide_continuation();
-        has_isolated |= isolated;
+        if isolated {
+            isolated_end = column + 1;
+        }
         let changed = cell.foreground != head.foreground
             || cell.background != head.background
             || (narrow_flags(cell.flags) != narrow_flags(head.flags)
@@ -1375,34 +1377,34 @@ fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
             continue;
         }
         let mut narrow_start = start;
-        if has_isolated {
-            for column in start..end {
-                let cell = &row.cells[column];
-                let width = cell_width(cell.flags, column, columns);
-                let cluster = heads.next_if(|&(at, _)| at == column);
-                if width == 1 && cluster.is_none() {
-                    continue;
-                }
-                if narrow_start < column {
-                    text_bytes +=
-                        push_narrow(&mut runs, style as u16, &row.cells[narrow_start..column]);
-                }
-                // Keep the continuation's own style and one scalar blank,
-                // exactly as in Projection::cells.
-                let text = if width == 0 {
-                    EncodedText::Scalar(' ')
-                } else if let Some((_, text)) = cluster {
-                    if text.len() > wire::MAX_CLUSTER_BYTES {
-                        return Err("terminal frame exceeds text limit".into());
-                    }
-                    EncodedText::Cluster(text)
-                } else {
-                    EncodedText::Scalar(cell.character)
-                };
-                text_bytes += text.len();
-                runs.push(wire::PackedRun::Cell(style as u16, text, width));
-                narrow_start = column + 1;
+        // Trailing narrow text and padding cannot contain any isolated run.
+        // Keep their paint boundaries, but skip a second per-column probe.
+        for column in start..end.min(isolated_end) {
+            let cell = &row.cells[column];
+            let width = cell_width(cell.flags, column, columns);
+            let cluster = heads.next_if(|&(at, _)| at == column);
+            if width == 1 && cluster.is_none() {
+                continue;
             }
+            if narrow_start < column {
+                text_bytes +=
+                    push_narrow(&mut runs, style as u16, &row.cells[narrow_start..column]);
+            }
+            // Keep the continuation's own style and one scalar blank,
+            // exactly as in Projection::cells.
+            let text = if width == 0 {
+                EncodedText::Scalar(' ')
+            } else if let Some((_, text)) = cluster {
+                if text.len() > wire::MAX_CLUSTER_BYTES {
+                    return Err("terminal frame exceeds text limit".into());
+                }
+                EncodedText::Cluster(text)
+            } else {
+                EncodedText::Scalar(cell.character)
+            };
+            text_bytes += text.len();
+            runs.push(wire::PackedRun::Cell(style as u16, text, width));
+            narrow_start = column + 1;
         }
         if narrow_start < end {
             text_bytes += push_narrow(&mut runs, style as u16, &row.cells[narrow_start..end]);
@@ -2235,6 +2237,14 @@ mod tests {
             (120, "中\u{301}", true),
             (120, "e\u{301}", true),
             (120, "before中\u{301}e\u{301}👩‍🔧🧑🏻after", true),
+            // After the final isolated cell, keep scalar runs on both sides
+            // of real and aliased paint changes, including a colored blank.
+            (
+                256,
+                "X中\x1b[32mé\x1b[38;5;196mY\x1b[38;2;255;0;0mZ\x1b[m ",
+                true,
+            ),
+            (256, "X中e\u{301}é\x1b[32mA\x1b[31m B\x1b[44m \x1b[m", true),
             (120, "\x1b[31me\u{301}\x1b[32m👩‍🔧\x1b[m e\u{301}👩‍🔧", true),
             (
                 120,
