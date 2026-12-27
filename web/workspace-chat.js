@@ -1,3 +1,5 @@
+import {bindFilterInput} from './filter-input.js';
+import {literalRanges} from './file-preview-source.js';
 import {commandFailed} from './command-outcome.js';
 import {installSendShortcut, notifyWorkspaceChange, registerWorkspaceView} from './workspace-views.js';
 
@@ -18,6 +20,7 @@ const validTurns=turns=>Array.isArray(turns)&&turns.length<=100&&turns.length%2=
   turns.every((turn,i)=>turn?.role===(i%2?'assistant':'user')&&bounded(turn.text,262144));
 const equalTurns=(a,b)=>a?.length===b.length&&b.every((turn,i)=>a[i].role===turn.role&&a[i].text===turn.text);
 const saveDelay=900;
+const matchLimit=4096;
 
 // Keep the complete original message, including the fences, for display and
 // copying. Only closed, line-oriented fences expose a separate code action.
@@ -113,6 +116,9 @@ export function installWorkspaceChat(document,invoke){
   const find=byId('chat-find'),findBar=byId('chat-find-bar'),query=byId('chat-find-query');
   const findPrev=byId('chat-find-prev'),findNext=byId('chat-find-next'),findCount=byId('chat-find-count');
 
+  const matchCase=byId('chat-find-case'),wholeWord=byId('chat-find-word');
+  const findInput=bindFilterInput(query,commitFind,findControls);
+
   function showSharedContext(context,expanded=false){
     savedContext.hidden=!context;
     savedContext.open=!!context&&expanded;
@@ -122,7 +128,7 @@ export function installWorkspaceChat(document,invoke){
     ].filter(Boolean).join('\n'):'';
   }
   let request=0,active=null,busy=false,detaching=false,cursor=null,catalogLoaded=false,composing=false;
-  let messages=[],matches=[],matchIndex=0,finding=false;
+  let messages=[],matches=[],matchIndex=0,limited=false,term='',copyTicket=0;
 
   function canReview(view){
     const job=view?.job;
@@ -275,6 +281,7 @@ export function installWorkspaceChat(document,invoke){
   async function copyText(text,what,current){
     const view=active;
     if(!view||!current())return;
+    const ticket=++copyTicket,previous=status.textContent;
     if(!text||text.includes('\0')||encoder.encode(text).length>1024*1024){
       status.textContent='This text cannot be copied to the clipboard.';
       return;
@@ -282,7 +289,7 @@ export function installWorkspaceChat(document,invoke){
     let result=what+' copied.';
     try{await invoke('copy_terminal_text',{text});}
     catch{result='Could not copy to the clipboard.';}
-    if(active===view&&current())status.textContent=result;
+    if(active===view&&ticket===copyTicket&&current()&&status.textContent===previous)status.textContent=result;
   }
 
   function messageButton(message,label,range){
@@ -295,68 +302,89 @@ export function installWorkspaceChat(document,invoke){
     return button;
   }
 
-  // Highlight the first occurrence per message. Splitting only at fence and
-  // match boundaries keeps even a long repeated response small in the DOM.
+  // Keep one mark per matching message, nested within any code fence.
+  // Copy always uses the untouched message offsets.
   function paint(message,hit){
-    const {body,text,ranges}=message;
     if(message.hit===hit)return;
     message.hit=hit;
+    message.mark=null;
+    const {body,text,ranges}=message;
     const children=[];
-    function segment(start,end){
+    function segment(start,end,code=false){
       if(start>=end)return;
-      const value=text.slice(start,end);
-      if(ranges.some(range=>start>=range.start&&end<=range.end))children.push(node('code',value));
-      else children.push(value);
+      const parts=[];
+      if(hit&&start<hit.end&&end>hit.start){
+        if(start<hit.start)parts.push(text.slice(start,hit.start));
+        const mark=node('mark',text.slice(Math.max(start,hit.start),Math.min(end,hit.end)));
+        message.mark??=mark;
+        parts.push(mark);
+        if(end>hit.end)parts.push(text.slice(hit.end,end));
+      }else parts.push(text.slice(start,end));
+      if(code){
+        const block=node('code');
+        block.append(...parts);
+        children.push(block);
+      }else children.push(...parts);
     }
-    const points=[0,...ranges.flatMap(range=>[range.start,range.end]),text.length];
-    if(hit){
-      points.push(hit.start,hit.end);
-      points.sort((a,b)=>a-b);
+    let start=0;
+    for(const range of ranges){
+      segment(start,range.start);
+      segment(range.start,range.end,true);
+      start=range.end;
     }
-    for(let i=1;i<points.length;i++){
-      const start=points[i-1],end=points[i];
-      if(start===end)continue;
-      if(hit&&start>=hit.start&&end<=hit.end){
-        const mark=node('mark',text.slice(start,end));
-        hit.mark??=mark;
-        children.push(mark);
-      }else segment(start,end);
-    }
+    segment(start,text.length);
     body.replaceChildren(...children);
   }
 
-  function showMatch(step=0){
-    if(matches.length){
-      matches[matchIndex].article.classList.remove('chat-match-current');
-      matchIndex=(matchIndex+matches.length+step)%matches.length;
-      const {article,hit}=matches[matchIndex];
-      article.classList.add('chat-match-current');
-      if(thread.clientHeight){
-        const mark=hit.mark.getBoundingClientRect(),box=thread.getBoundingClientRect();
-        thread.scrollTop+=mark.top-box.top-(thread.clientHeight-mark.height)/2;
-      }
-    }
-    findPrev.disabled=findNext.disabled=matches.length<2;
-    findCount.textContent=matches.length?(matchIndex+1)+' / '+matches.length:
-      query.value.trim()?'No matches':'';
+  function findControls(){
+    findPrev.disabled=findNext.disabled=findInput.composing||matches.length<2;
+    matchCase.disabled=wholeWord.disabled=findInput.composing;
   }
 
-  function searchPage(){
-    const value=query.value.slice(0,256).trim();
-    const pattern=value?new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'iu'):null;
+  function showMatch(index){
+    if(matches.length){
+      matches[matchIndex].message.article.classList.remove('chat-match-current');
+      matchIndex=(index+matches.length)%matches.length;
+      const hit=matches[matchIndex],{message}=hit;
+      paint(message,hit);
+      message.article.classList.add('chat-match-current');
+      if(thread.clientHeight){
+        const mark=message.mark.getBoundingClientRect(),box=thread.getBoundingClientRect();
+        thread.scrollTop+=mark.top-box.top-Math.max(0,(thread.clientHeight-mark.height)/2);
+      }
+    }
+    findControls();
+    findCount.textContent=matches.length?(matchIndex+1)+' / '+matches.length+(limited?'+':''):
+      term?'No matches':'';
+  }
+
+  function searchPage(selected=0){
     matches=[];
+    limited=false;
     matchIndex=0;
     for(const message of messages){
       if(message.hit)message.article.classList.remove('chat-match-current');
-      const match=pattern?.exec(message.text);
-      const hit=match?{start:match.index,end:match.index+match[0].length}:null;
-      if(hit)matches.push(message);
-      paint(message,hit);
+      const first=matches.length;
+      if(term&&!limited){
+        for(const {start,end} of literalRanges(message.text,term,matchCase.checked,wholeWord.checked)){
+          if(matches.length===matchLimit){limited=true;break;}
+          matches.push({message,start,end});
+        }
+      }
+      paint(message,matches[first]??null);
     }
-    showMatch();
+    showMatch(selected);
   }
 
-  function renderTurns(turns){
+  function commitFind(){
+    if(findBar.hidden)return;
+    const value=query.value.slice(0,256);
+    if(value===term){findControls();return;}
+    term=value;
+    searchPage();
+  }
+
+  function renderTurns(turns,selected=0){
     messages=turns.map(turn=>{
       const article=node('article'),heading=node('div'),body=node('pre');
       const message={article,body,text:turn.text,ranges:codeRanges(turn.text)};
@@ -372,7 +400,7 @@ export function installWorkspaceChat(document,invoke){
       return message;
     });
     history.replaceChildren(...messages.map(message=>message.article));
-    searchPage();
+    searchPage(selected);
   }
 
   async function historyPage(view,before){
@@ -494,7 +522,10 @@ export function installWorkspaceChat(document,invoke){
     view.job=chat.job;
     if(changed&&!view.pages.length){
       view.next=undefined;
-      renderTurns(chat.turns);
+      // A streaming answer can finish while an earlier match is in view.
+      // Keep its ordinal only when the preceding transcript is intact.
+      const appended=matchIndex&&previous&&equalTurns(previous.turns,chat.turns.slice(0,previous.turns.length));
+      renderTurns(chat.turns,appended?matchIndex:0);
     }
     if(replaceDraft&&draft.value!==chat.draft)draft.value=chat.draft;
     renderJob(view);
@@ -744,8 +775,9 @@ export function installWorkspaceChat(document,invoke){
     query.select();
   }
   function closeFind(){
-    finding=false;
-    query.value='';
+    findInput.reset();
+    term=query.value='';
+    matchCase.checked=wholeWord.checked=false;
     if(findBar.hidden)return;
     findBar.hidden=true;
     find.setAttribute('aria-expanded','false');
@@ -754,24 +786,30 @@ export function installWorkspaceChat(document,invoke){
   function dismissFind(){closeFind();find.focus();}
   findBar.hidden=true;
   find.addEventListener('click',()=>findBar.hidden?openFind():dismissFind());
-  findPrev.addEventListener('click',()=>showMatch(-1));
-  findNext.addEventListener('click',()=>showMatch(1));
+  findPrev.addEventListener('click',()=>{if(!findPrev.disabled)showMatch(matchIndex-1);});
+  findNext.addEventListener('click',()=>{if(!findNext.disabled)showMatch(matchIndex+1);});
   byId('chat-find-close').addEventListener('click',dismissFind);
-  query.addEventListener('compositionstart',()=>{finding=true;});
-  query.addEventListener('compositionend',()=>{finding=false;searchPage();});
-  query.addEventListener('input',event=>{if(!finding&&!event.isComposing)searchPage();});
+  for(const field of [matchCase,wholeWord])field.addEventListener('change',()=>{
+    if(!findInput.composing)searchPage();
+  });
   panel.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||finding||composing||event.keyCode===229||
+    if(event.defaultPrevented||event.isComposing||findInput.composing||composing||event.keyCode===229||
        event.altKey||event.metaKey)return;
-    if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='f'){
+    const {key,ctrlKey,shiftKey,target}=event;
+    if(ctrlKey&&!shiftKey&&key.toLowerCase()==='f'){
       event.preventDefault();
       if(!event.repeat)openFind();
-    }else if(!findBar.hidden&&!event.ctrlKey&&event.key==='Escape'){
+    }else if(!ctrlKey&&!findBar.hidden&&key==='Escape'){
       event.preventDefault();
       dismissFind();
-    }else if(event.target===query&&!event.ctrlKey&&event.key==='Enter'){
+    }else if(!ctrlKey&&(key==='F3'||key==='Enter'&&target===query)){
       event.preventDefault();
-      if(!event.repeat)showMatch(event.shiftKey?-1:1);
+      if(event.repeat)return;
+      if(findBar.hidden||!term)openFind();
+      else showMatch(matchIndex+(shiftKey?-1:1));
+    }else if(ctrlKey&&!shiftKey&&target===query&&(key==='Home'||key==='End')){
+      event.preventDefault();
+      showMatch(key==='Home'?0:matches.length-1);
     }
   });
   function copyPrevious(key,label){

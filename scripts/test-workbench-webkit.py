@@ -2093,6 +2093,12 @@ def exercise_block_question(driver, fixture):
             driver.type("#chat-find-query", ENTER)
             check(driver, "document.querySelector('#chat-find-count').textContent === '2 / 2'",
                   "Enter did not move to the next saved response")
+            driver.type("#chat-find-query", "\ue033")
+            check(driver, "document.querySelector('#chat-find-count').textContent === '1 / 2'",
+                  "F3 did not wrap to the first match")
+            driver.type("#chat-find-query", "\ue009\ue010\ue000")
+            check(driver, "document.querySelector('#chat-find-count').textContent === '2 / 2'",
+                  "Ctrl+End did not reach the final match")
             driver.type("#chat-find-query", "\ue00c")
         driver.click("#chat-detach")
         check(driver, "document.querySelector('#chat-view').hidden", "the block conversation did not detach")

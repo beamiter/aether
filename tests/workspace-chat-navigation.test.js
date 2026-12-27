@@ -638,7 +638,9 @@ test('copy preserves message and fenced code verbatim, including CRLF, without r
   const search=h.get('chat-find-query');
   search.value='literal';search.fire('input');
   assert.equal(body.textContent,text);
-  assert.equal(body.children.some(item=>item.tag==='mark'),true);
+  const blocks=body.children.filter(item=>item.tag==='code');
+  assert.equal(blocks.length,2);
+  assert.equal(blocks[0].children.some(item=>item.tag==='mark'),true);
   for(const button of heading.children.slice(1))await button.click();
   assert.deepEqual(h.copies,[text,code,'second\n']);
   assert.equal(h.status(),'Code copied.');
@@ -680,4 +682,128 @@ test('only an exact remembered id on the first catalog page is preselected, with
   assert.equal(reads,1);
   assert.deepEqual(h.actions.map(action=>action.operation),['list','list','list']);
   assert.equal(h.api.current(),undefined);
+});
+
+test('find walks repeated occurrences, including code in a single intact fence, without changing copies',async t=>{
+  const answer='Outer match\n~~~sh\nmatch MATCH match\r\n~~~\nend';
+  const h=await fixture(t,()=>assert.fail(),{turns:[{role:'user',text:'Q'},{role:'assistant',text:answer}]});
+  const query=h.get('chat-find-query'),count=h.get('chat-find-count');
+  const [heading,body]=h.get('chat-history').children[1].children;
+  const key=(key,opts={})=>h.get('chat-view').fire('keydown',{target:query,key,...opts});
+  key('F3');
+  assert.equal(h.document.activeElement,query);
+  query.value='match';query.fire('input');
+  assert.equal(count.textContent,'1 / 4');
+  key('Enter');key('F3');
+  assert.equal(count.textContent,'3 / 4');
+  const blocks=body.children.filter(el=>el.tag==='code');
+  assert.equal(blocks.length,1);
+  assert.equal(blocks[0].textContent,'match MATCH match\r\n');
+  assert.equal(blocks[0].children.find(el=>el.tag==='mark').textContent,'MATCH');
+  key('F3',{target:h.draft,shiftKey:true});
+  assert.equal(count.textContent,'2 / 4');
+  key('End',{ctrlKey:true});
+  assert.equal(count.textContent,'4 / 4');
+  key('Home',{target:h.draft,ctrlKey:true});
+  assert.equal(count.textContent,'4 / 4');
+  key('Home',{ctrlKey:true});
+  assert.equal(count.textContent,'1 / 4');
+  key('F3',{shiftKey:true});
+  assert.equal(count.textContent,'4 / 4');
+  assert.equal(body.textContent,answer);
+  await heading.children[2].click();
+  assert.deepEqual(h.copies,['match MATCH match\r\n']);
+  assert.equal(h.actions.length,1);
+});
+
+test('find handles Unicode boundaries, case, literal whitespace and a page-wide match limit',async t=>{
+  const h=await fixture(t,()=>assert.fail(),{turns:[
+    {role:'user',text:'  É é é_ É\u0301 xé 𐐀É É𐐀'},
+    {role:'assistant',text:'É\n'+'x'.repeat(4097)},
+  ]});
+  const query=h.get('chat-find-query'),count=h.get('chat-find-count');
+  const word=h.get('chat-find-word'),matchCase=h.get('chat-find-case');
+  h.get('chat-find').click();
+  query.value='É';query.fire('input');
+  assert.equal(count.textContent,'1 / 8');
+  word.checked=true;word.fire('change');
+  assert.equal(count.textContent,'1 / 3');
+  matchCase.checked=true;matchCase.fire('change');
+  assert.equal(count.textContent,'1 / 2');
+  query.value='  É';query.fire('input');
+  assert.equal(count.textContent,'1 / 1');
+  word.checked=false;word.fire('change');
+  query.value='x';query.fire('input');
+  assert.equal(count.textContent,'1 / 4096+');
+  h.get('chat-find-prev').click();
+  assert.equal(count.textContent,'4096 / 4096+');
+  assert.ok(h.get('chat-history').children.every(el=>el.children[1].children.length<=3));
+  h.get('chat-find-close').click();
+  assert.equal(matchCase.checked,false);
+  assert.equal(count.textContent,'');
+});
+
+test('preedit freezes search actions across page changes until the actual GTK commit',async t=>{
+  const initial=turns('term');
+  const h=await fixture(t,({before})=>({kind:'history',identity,
+    turns:before?turns('term 中文 中文'):initial,next_before:before?null:'4',
+  }),{turns:initial,has_older:true});
+  const query=h.get('chat-find-query'),count=h.get('chat-find-count');
+  const next=h.get('chat-find-next');
+  h.get('chat-find').click();
+  query.value='term';query.fire('input');next.click();
+  query.fire('compositionstart');
+  query.value='zh';query.fire('input',{isComposing:true});
+  assert.equal(next.disabled,true);
+  next.fire('click');
+  assert.equal(count.textContent,'2 / 2');
+  query.value='';query.fire('compositionend',{data:''});
+  await h.get('chat-older').click();
+  assert.equal(count.textContent,'1 / 2');
+  query.value='中文';query.fire('input',{isComposing:true});
+  assert.equal(count.textContent,'1 / 2');
+  query.fire('keyup');
+  assert.equal(count.textContent,'1 / 4');
+  assert.equal(next.disabled,false);
+  query.value='im';query.fire('input',{isComposing:true});
+  assert.equal(next.disabled,true);
+  query.fire('blur');
+  h.get('chat-find-close').click();
+  assert.equal(h.timers.size,0);
+  assert.equal(count.textContent,'');
+  assert.deepEqual(h.actions.map(action=>action.operation),['create','history','history']);
+});
+
+test('an older clipboard result cannot overwrite newer copies or draft feedback',async t=>{
+  const copies=[];
+  const h=await fixture(t,()=>assert.fail(),{turns:turns('Hi')},{copy:()=>new Promise((resolve,reject)=>copies.push({resolve,reject}))});
+  const [user,answer]=h.get('chat-history').children.map(el=>el.children[0].children[1]);
+  const first=user.click(), secondCopy=answer.click();
+  copies[1].resolve();await secondCopy;
+  copies[0].reject(Error('old clipboard failure'));await first;
+  assert.equal(h.status(),'Message copied.');
+  const third=user.click();
+  h.edit('new text');
+  copies[2].resolve();await third;
+  assert.equal(h.status(),'Draft has unsaved edits.');
+  assert.deepEqual(h.copies,['Hi','Answer to Hi','Hi']);
+});
+
+test('find retains the occurrence across cancelled preedit and appended turns, but resets on replacement',async t=>{
+  const initial=turns('match');
+  const pages=[[...initial,...turns('match again')],turns('new match')];
+  const h=await fixture(t,()=>reply({turns:pages.shift()}),{turns:initial});
+  h.get('chat-find').click();
+  const query=h.get('chat-find-query'),count=h.get('chat-find-count');
+  query.value='match';query.fire('input');h.get('chat-find-next').click();
+  query.fire('compositionstart');
+  query.value='matchx';query.fire('input',{isComposing:true});
+  query.value='match';query.fire('compositionend',{data:''});
+  query.fire('keyup');
+  assert.equal(count.textContent,'2 / 2');
+  assert.equal(h.get('chat-find-next').disabled,false);
+  await h.get('chat-reload').click();
+  assert.equal(count.textContent,'2 / 4');
+  await h.get('chat-reload').click();
+  assert.equal(count.textContent,'1 / 2');
 });

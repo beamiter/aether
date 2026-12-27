@@ -1510,9 +1510,11 @@
         </div>
         <div id="chat-find-bar" role="search" aria-label="Find saved messages on this page" hidden>
           <input id="chat-find-query" type="search" maxlength="256" placeholder="Find on this page" aria-label="Find saved messages on this page" aria-controls="chat-history" autocomplete="off" spellcheck="false">
+          <label title="Match case"><input id="chat-find-case" type="checkbox" aria-label="Match case">Aa</label>
+          <label><input id="chat-find-word" type="checkbox">Whole word</label>
           <span id="chat-find-count" role="status"></span>
-          <button id="chat-find-prev" type="button" title="Previous message (Shift+Enter)" aria-label="Previous matching message" disabled>↑</button>
-          <button id="chat-find-next" type="button" title="Next message (Enter)" aria-label="Next matching message" disabled>↓</button>
+          <button id="chat-find-prev" type="button" title="Previous match (Shift+Enter / Shift+F3)" aria-label="Previous match" disabled>↑</button>
+          <button id="chat-find-next" type="button" title="Next match (Enter / F3)" aria-label="Next match" disabled>↓</button>
           <button id="chat-find-close" type="button" title="Close search (Esc)" aria-label="Close message search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
         </div>
         <details id="chat-context" hidden>

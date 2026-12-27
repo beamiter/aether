@@ -1272,8 +1272,12 @@ draft and active conversation attached until you detach or switch.
 
 Use **Copy message** to copy a saved turn or **Copy code** for individual
 fenced snippets (up to eight per message). In a conversation, `Ctrl+F`
-searches the current history page. Enter and Shift+Enter move between
-matching messages, and Escape closes the search. After a failed, interrupted
+searches up to 4,096 individual matches on the current page, including
+repeats within a message. Use **Aa** for case-sensitive matches and **Whole
+word** to skip partial words. F3 and Shift+F3 move between matches. In Find,
+Enter and Shift+Enter also move between matches. `Ctrl+Home` and `Ctrl+End`
+jump to the first and last match, and Escape closes Find.
+After a failed, interrupted
 or cancelled request, **Review retry** brings the question back to the
 composer without replacing a different draft. Review it and send explicitly.
 One-time command attachments are omitted on retry.

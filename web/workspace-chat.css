@@ -53,8 +53,9 @@
 #chat-reload, #chat-find, #chat-find-close {display: flex; padding-inline: 8px;}
 #chat-find-bar {font-size: .9rem; gap: 4px;}
 #chat-find-query {min-width: 6rem; flex: 1 1 9rem; padding: 5px 8px; font-size: inherit;}
+#chat-find-bar label {display: inline-flex; align-items: center; gap: 3px; cursor: pointer; white-space: nowrap;}
 #chat-find-bar button {padding: 4px 8px; min-height: 28px;}
-#chat-find-count {font-variant-numeric: tabular-nums;}
+#chat-find-count {font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end;}
 #chat-pages {font-size: .9rem;}
 #chat-page, #chat-job-status {flex: 1;}
 #chat-main :is(#chat-provider,#chat-context) {color: var(--warning);}
@@ -190,6 +191,9 @@
   #chat-feedback {flex-basis: 100%;}
   #chat-main button {padding: 5px 7px;}
   #chat-page {flex-basis: 100%; order: -1;}
+  #chat-find-bar {display: grid; grid-template-columns: auto 1fr auto auto auto;}
+  #chat-find-query {grid-column: 1 / 3; min-width: 0;}
+  #chat-find-count {grid-area: 1 / 3 / 2 / -1;}
 }
 @media (height < 600px) {
   #chat-draft {height: 3.5rem;}
