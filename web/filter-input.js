@@ -19,7 +19,7 @@ export function bindFilterInput(field, onInput, onStart) {
   function finish() {
     if (!composing) return;
     reset();
-    onInput();
+    return onInput();
   }
   function defer() {
     if (!composing || timer !== null) return;
@@ -27,13 +27,16 @@ export function bindFilterInput(field, onInput, onStart) {
   }
   field.addEventListener('compositionstart', begin);
   field.addEventListener('input', event => {
-    if (event?.isComposing) begin();
-    else if (!composing) onInput();
+    if (event?.isComposing) {
+      // A final insert after an empty end can still be marked as composing.
+      // Only a new compositionstart should cancel a pending fallback.
+      if (!composing) begin();
+    } else if (!composing) return onInput();
   });
   field.addEventListener('compositionend', event => event?.data === '' ? defer() : finish());
   field.addEventListener('blur', defer);
   field.addEventListener('keyup', event => {
-    if (timer !== null && !event.isComposing) finish();
+    if (timer !== null && !event.isComposing) return finish();
   });
   return {reset, get composing() { return composing; }};
 }

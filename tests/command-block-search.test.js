@@ -323,6 +323,119 @@ test('GTK deleteCompositionText followed by insertFromComposition searches only 
  assert.equal(f.scans(),4);
 });
 
+test('blur recovers a missing compositionend and scans the settled query only once',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture(),events=f.input.events;
+ await f.search('log ');
+ events.compositionstart();
+ f.input.value='log u4e2d';
+ events.input({isComposing:true});
+ events.blur();
+ t.mock.timers.tick(100);
+ f.input.value='log 中';
+ await events.input({isComposing:false});
+ t.mock.timers.tick(79);
+ assert.equal(f.scans(),1);
+ assert.equal(f.results.children.length,0);
+ t.mock.timers.tick(1);
+ await tick();
+ assert.equal(f.results.children.length,2);
+ await events.compositionend({data:'中'});
+ await events.input({isComposing:false});
+ assert.deepEqual(f.calls.map(row=>row[1]),['log ','log 中']);
+ assert.equal(f.press(f.input,{key:'ArrowDown'}),true);
+});
+
+test('GTK insertFromComposition keeps the fallback if the second compositionend is missing',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture(),events=f.input.events;
+ await f.search('log ');
+ events.compositionstart();
+ events.compositionend({data:''});
+ f.input.value='log 中';
+ events.input({isComposing:true,inputType:'insertFromComposition'});
+ events.input({isComposing:true,inputType:''});
+ await events.keyup({isComposing:false});
+ t.mock.timers.tick(180);
+ await tick();
+ assert.deepEqual(f.calls.map(row=>row[1]),['log ','log 中']);
+});
+
+test('a blur timer cannot save preedit when the owner changed before the panel updated',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const owner={session:'first',epoch:7,generation:1},f=fixture({owner});
+ await f.search('saved');
+ f.input.events.compositionstart();
+ f.input.value='uncommitted';
+ f.input.events.blur();
+ f.changeOwner({session:'other',epoch:8,generation:1});
+ t.mock.timers.tick(180);
+ await tick();
+ assert.equal(f.scans(),1);
+ assert.equal(f.input.value,'');
+ f.controller.setAvailable(true);
+ f.controller.suspend();
+ f.changeOwner(owner);
+ f.controller.setAvailable(true);
+ assert.equal(f.input.value,'saved');
+});
+
+test('reset and pane changes discard a blurred preedit before its fallback can run',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const owner={session:'first',epoch:7,generation:1},f=fixture({owner}),events=f.input.events;
+ function blurPreedit(){
+  events.compositionstart();
+  f.input.value='uncommitted';
+  events.input({isComposing:true});
+  events.blur();
+ }
+ await f.search('initial');
+ blurPreedit();
+ await f.controller.reset();
+ t.mock.timers.tick(180);
+ await tick();
+ assert.equal(f.input.value,'');
+ await f.search('saved');
+ blurPreedit();
+ f.controller.suspend();
+ f.changeOwner({session:'second',epoch:8,generation:1});
+ f.controller.setAvailable(true);
+ assert.equal(f.input.value,'');
+ events.compositionstart();
+ f.input.value='second preedit';
+ t.mock.timers.tick(180);
+ await tick();
+ assert.equal(f.results.children.length,0);
+ f.controller.suspend();
+ f.changeOwner({...owner,generation:2});
+ f.controller.setAvailable(true);
+ assert.equal(f.input.value,'saved');
+ assert.deepEqual(f.calls.map(row=>row[1]),['initial','','saved']);
+});
+
+test('reopening Tools or editing after a suspended refresh preserves the first keystroke',async()=>{
+ const f=fixture();
+ await f.search('before');
+ f.controller.suspend();
+ f.form.events.focusin();
+ assert.equal(f.input.value,'before');
+ f.input.value='n';
+ await f.input.events.input();
+ f.controller.suspend();
+ f.input.events.beforeinput();
+ f.input.value='ne';
+ await f.input.events.input();
+ f.controller.suspend();
+ f.form.events.compositionstart();
+ f.input.events.compositionstart();
+ f.input.events.beforeinput();
+ f.input.value='neu4e2d';
+ f.input.events.input({isComposing:true});
+ f.input.value='ne中';
+ await f.input.events.compositionend({data:'中'});
+ assert.deepEqual(f.calls.map(row=>row[1]),['before','n','ne','ne中']);
+});
+
 test('leaving a pane during composition restores its last committed query',async()=>{
  const owner={session:'first',epoch:7,generation:1};
  const f=fixture({owner});
@@ -361,6 +474,50 @@ test('keyboard navigation reveals the hit and updates only the active pair in a 
  assert.deepEqual(writes,[[499,'true'],[499,'false'],[0,'true']]);
  assert.equal(f.focus(),f.input);
  assert.equal(f.scans(),1);
+});
+
+test('editing a search starts the list at the top and clears only the range it selected',async()=>{
+ const output={textContent:'ab.c abxc',firstChild:{length:9},scrollIntoView(){}};
+ const card={querySelector:selector=>selector==='textarea'?null:output};
+ let available=true;
+ const f=fixture({cardFor:()=>card,scan:async(_owner,query,options)=>{
+  if(!available||query!=='ab.c')return done([]);
+  return done(options.regex?[hit(1,'ab.c'),hit(1,'abxc',5)]:[hit(1,'ab.c')]);
+ }});
+ let selected;
+ const selection={
+  get rangeCount(){return selected?1:0;},
+  getRangeAt(){return selected;},addRange(range){selected=range;},removeAllRanges(){selected=null;},
+ };
+ f.document.getSelection=()=>selection;
+ const regex=f.get('#command-block-regex');
+ regex.checked=true;
+ await f.search('ab.c');
+ f.press(f.input,{key:'ArrowUp'});
+ assert.deepEqual([selected.start,selected.end],[5,9]);
+ f.results.scrollTop=72;
+ f.controller.invalidateForRefresh();
+ await f.controller.refresh();
+ assert.deepEqual([selected.start,selected.end],[5,9]);
+ assert.equal(f.results.scrollTop,72);
+ regex.checked=false;
+ await regex.events.change();
+ assert.equal(f.results.scrollTop,0);
+ assert.equal(selected,null);
+ assert.equal(f.results.children.length,1);
+ f.press(f.input);
+ assert.deepEqual([selected.start,selected.end],[0,4]);
+ available=false;
+ await f.controller.refresh();
+ assert.equal(selected,null);
+ available=true;
+ await f.search('ab.c');
+ f.press(f.input);
+ const manual={start:0,end:4};
+ selection.addRange(manual);
+ f.input.value='new query';
+ await f.input.events.input();
+ assert.equal(selected,manual);
 });
 
 test('F3 reveals the selected line inside a long output while the query keeps focus',async()=>{

@@ -63,8 +63,13 @@ def exercise(driver,owned,args):
     def toggle(name,enabled):
         selector=selectors[name]
         def checked():return driver.execute("return document.querySelector(arguments[0]).checked",[selector])
-        if checked()!=enabled:driver.click(selector)
-        wait(lambda:checked()==enabled,'search option '+name)
+        # Selecting output scrolls the cards, and option changes reflow the
+        # search panel. Send Space directly to the native checkbox.
+        assert checked()==expected_options[name] and enabled!=expected_options[name],name
+        driver.type(selector,'\ue00d')
+        wait(lambda:checked()==enabled,f'{args.backend} search option {name}={enabled}')
+        change=driver.execute("return JSON.parse(document.documentElement.dataset.fixtureSearchChange||'null')")
+        assert change==dict(trusted=True,selector=selector,checked=enabled),change
         expected_options[name]=enabled
     def scope(value):
         # Native select-element keys preserve the real input/change path.
@@ -101,6 +106,11 @@ def exercise(driver,owned,args):
           const selectors=arguments[0],root=document.documentElement;
           const query=document.querySelector('#command-block-query');
           query.addEventListener('input',()=>delete root.dataset.fixtureSearchSubmit);
+          query.form.addEventListener('change',event=>{
+            if(event.target.type==='checkbox')root.dataset.fixtureSearchChange=JSON.stringify({
+              trusted:event.isTrusted,selector:'#'+event.target.id,checked:event.target.checked
+            });
+          },true);
           query.form.addEventListener('submit',event=>{
             const options={};
             for(const [name,selector] of Object.entries(selectors)){
@@ -168,11 +178,16 @@ def exercise(driver,owned,args):
         driver.click('#command-block-refresh');wait(lambda:len(state()['hits'])==1,'refresh preserved exact search')
         assert intent()==wanted,intent()
         toggle('case',False);scope('command')
-        driver.clear('#command-block-query');driver.type('#command-block-query','unsent 草稿')
+        draft={'query':'unsent 草稿','case':False,'scope':'command'}
+        driver.clear('#command-block-query');driver.type('#command-block-query',draft['query'])
+        # GTK may still be committing the last character. Wait for the live
+        # scan without submitting the draft to the recall history.
+        wait(lambda:intent()==draft and state()['status'].startswith('No matches ') and
+             driver.execute("return document.activeElement.id==='command-block-query'"),'committed search draft')
         recall(True)
         wait(lambda:intent()==wanted and len(state()['hits'])==1,'Alt+Up restored the submitted search and options')
         recall(False)
-        wait(lambda:intent()=={'query':'unsent 草稿','case':False,'scope':'command'},'Alt+Down restored the draft')
+        wait(lambda:intent()==draft,'Alt+Down restored the draft')
         evidence['checks'].append('Alt_arrows_recall_exact_options_keep_unsubmitted_draft')
         driver.click('#command-block-search-reset');wait(lambda:len(state()['hits'])>=4,'empty-query completed-command browse')
         assert intent()=={'query':'','case':False,'scope':'all'},intent()

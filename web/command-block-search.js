@@ -2,6 +2,7 @@ import {surfaceLimit} from './command-block-limits.js';
 import {outputMatchView} from './command-output-lines.js';
 import {freezeBlockMatches,installBlockPreview} from './command-match-preview.js';
 import {searchRecall} from './search-recall.js';
+import {bindFilterInput} from './filter-input.js';
 
 const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
 const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
@@ -54,7 +55,7 @@ function repeatedLocations(hits,recordFor){
 
 // A result can outlive a refresh or an attachment. The caller resolves the
 // exact retained revision and this second check verifies the DOM projection.
-export function openBlockHit(document,card,hit,{focus=true,scroll=true,view}={}){
+export function openBlockHit(document,card,hit,{focus=true,scroll=true,view,onRange}={}){
   const output=hit.surface==='output';
   const textarea=output?card?.querySelector('textarea'):null;
   const target=textarea??card?.querySelector(output?'.command-block-annotated-output':'summary code');
@@ -69,6 +70,7 @@ export function openBlockHit(document,card,hit,{focus=true,scroll=true,view}={})
   else{
     range=selectStyledRange(document,target,hit.start,hit.end);
     if(!range)return null;
+    onRange?.(range);
   }
   if(scroll){
     target.scrollIntoView({block:'nearest'});
@@ -129,12 +131,16 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
     failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
   let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;
-  let composing=false,compositionTimer=null;
-  function resetComposition(){
-    clearTimeout(compositionTimer);
-    compositionTimer=null;
-    composing=false;
-  }
+  // Retire hits during preedit. WebKit can deliver the final input event
+  // after compositionend, when the same query is already being scanned.
+  const composition=bindFilterInput(input,()=>{
+    // A delayed blur can arrive after the pane changed but before its
+    // controls caught up. Keep both panes' saved queries untouched.
+    if(!intentOwner||intentOwner!==getOwner()||form.hidden){
+      intentOwner=null;input.value='';retire();return;
+    }
+    if(!current(request))return changed();
+  },()=>retire());
   const intents=new Map();
   const session=owner=>typeof owner?.session==='string'&&Number.isInteger(owner.epoch)?JSON.stringify([owner.session,owner.epoch]):owner;
   const options=()=>({matchCase:!!controls.matchCase?.checked,regex:!!controls.regex?.checked,wholeWord:!!controls.wholeWord?.checked,
@@ -144,7 +150,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function applyOptions(value){for(const [key,control] of Object.entries(controls))if(control){if(key==='scope')control.value=value.scope;else control.checked=value[key];}}
   applyOptions(defaults());
   function saveIntent(){
-    if(composing)return;
+    if(composition.composing)return;
     const owner=intentOwner??request?.owner;if(!owner)return;
     const prior=intents.get(session(owner));
     const selected=request?.owner===owner&&request.index>=0?request.hits?.[request.index]:null;
@@ -160,7 +166,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   function enterOwner(){
     const owner=getOwner();if(!owner)return null;
     if(intentOwner!==owner){
-      saveIntent();resetComposition();
+      saveIntent();composition.reset();
       const saved=intents.get(session(owner));intentOwner=owner;
       const restored=saved?.invalid?saved.valid:saved;
       input.value=restored?.query??'';applyOptions(restored?.options??defaults());
@@ -168,6 +174,15 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     }
     return owner;
   }
+  // Go Live can suspend search without hiding the form inside Tools.
+  // Reattach before editing, including after a refresh failed with the
+  // field still focused. Restoring a draft after input loses the first key.
+  function resume(){
+    if(!intentOwner&&!form.hidden)enterOwner();
+  }
+  form.addEventListener('focusin',resume);
+  form.addEventListener('compositionstart',resume,true);
+  input.addEventListener('beforeinput',resume);
   const current=value=>!!value&&request===value&&getOwner()===value.owner&&!form.hidden&&
     signature(input.value,options())===value.signature;
   function navigation(value){
@@ -206,14 +221,24 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     cancelQueuedScan();
     return new Promise((resolve,reject)=>{queuedScan={value,resolve,reject};drainScan();});
   }
-  function retire(message=''){
+  let activeRange=null;
+  function releaseRange(){
+    if(!activeRange)return;
+    // Chromium can keep the highlighted command or Unified output when a
+    // checkbox takes focus. Leave a subsequent manual selection untouched.
+    const selection=document.getSelection();
+    if(selection?.rangeCount===1&&selection.getRangeAt(0)===activeRange)selection.removeAllRanges();
+    activeRange=null;
+  }
+  function retire(message='',preserveSelection=false){
+    if(!preserveSelection)releaseRange();
     request=null;view.clear();cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
   }
   function invalidateForRefresh(){
     if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
-    saveIntent();refreshingCards=true;retire('Refreshing completed commands…');
+    saveIntent();refreshingCards=true;retire('Refreshing completed commands…',true);
   }
-  function suspend(){preview?.close();saveIntent();resetComposition();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function suspend(){preview?.close();saveIntent();composition.reset();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
   function forget(owner){
     if(intentOwner&&session(intentOwner)===session(owner)){
       suspend();input.value='';applyOptions(defaults());
@@ -239,7 +264,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     const hit=value.hits[index];
     choose(value,index);
     if(scroll)revealResult(value.buttons[index]);
-    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll,view});
+    releaseRange();
+    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll,view,onRange:range=>{activeRange=range;}});
     if(!target){view.clear();status.textContent='Refresh blocks to open this result, then search again.';return false;}
     intents.get(session(value.owner))?.recall.remember(value.query,value.options);
     value.focusTarget=target;
@@ -272,14 +298,14 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     }catch(error){refreshFailed(owner,error);}
   }
   async function search({preserveSelection=false,submitted=false}={}){
-    const owner=enterOwner();if(form.hidden||!owner||composing)return;
+    const owner=enterOwner();if(form.hidden||!owner||composition.composing)return;
     saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
     const intent=intents.get(session(owner));
     const wanted=preserveSelection?intent?.selected:null;
     const priorFocus=preserveSelection?(request?.focusTarget??refreshFocus):null;
     refreshFocus=null;
     if(!preserveSelection&&intent){intent.selected=null;intent.rank=null;}
-    retire();const opts=options(),query=input.value;
+    retire('',preserveSelection);const opts=options(),query=input.value;
     const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],index:-1,browse:!query};request=value;
     status.textContent=query?'Searching completed commands…':'Loading completed commands…';
     try{
@@ -304,10 +330,12 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         items.push(item);
       }
       results.replaceChildren(...items);
+      if(!preserveSelection)results.scrollTop=0;
       navigation(value);
       status.textContent=`${found.hits.length?`${found.hits.length} ${value.browse?'completed commands':'matches in retained commands or captured output'}.`:
         value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.'}${limits(value)}`;
       const retained=wanted?found.hits.findIndex(hit=>hitKey(hit)===wanted):-1;
+      if(retained<0)releaseRange();
       const index=retained>=0?retained:wanted&&Number.isInteger(intent.rank)?Math.min(intent.rank,found.hits.length-1):-1;
       if(index>=0){
         if(retained>=0&&priorFocus?.isConnected!==false)value.focusTarget=priorFocus;
@@ -323,42 +351,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
     retire();return search();
   }
-  function clearQuery(){resetComposition();input.value='';return changed();}
+  function clearQuery(){composition.reset();input.value='';return changed();}
   function reset(){applyOptions(defaults());return clearQuery();}
   form.addEventListener('submit',event=>{event.preventDefault();return search({submitted:true});});
-  // Never send IME preedit text to the matcher or save it as a pane's
-  // draft. WebKit can deliver a final input before or after compositionend.
-  function beginComposition(){
-    if(composing)return;
-    composing=true;
-    retire();
-  }
-  function commitComposition(){
-    if(!composing)return;
-    resetComposition();
-    return changed();
-  }
-  input.addEventListener('compositionstart',()=>{
-    clearTimeout(compositionTimer);
-    compositionTimer=null;
-    beginComposition();
-  });
-  input.addEventListener('compositionend',event=>{
-    if(!composing)return;
-    // GTK can end the deleted preedit with empty data, then deliver a
-    // second compositionend with the committed character before keyup.
-    // A canceled pointer composition may have no corresponding keyup.
-    if(event?.data!=='')return commitComposition();
-    clearTimeout(compositionTimer);
-    compositionTimer=setTimeout(commitComposition,180);
-  });
-  input.addEventListener('keyup',event=>{
-    if(compositionTimer!==null&&!event.isComposing)return commitComposition();
-  });
-  input.addEventListener('input',event=>{
-    if(event?.isComposing)return beginComposition();
-    if(!composing&&!current(request))return changed();
-  });
   for(const control of Object.values(controls))control?.addEventListener('change',changed);
   document.querySelector('#command-block-query-clear').addEventListener('click',clearQuery);
   document.querySelector('#command-block-search-reset')?.addEventListener('click',reset);
@@ -368,7 +363,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     (form.contains(target)||results.contains(target)||target===request.focusTarget);
   panel.addEventListener('keydown',event=>{
     const value=request;
-    if(event.defaultPrevented||event.metaKey||composing||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    if(event.defaultPrevented||event.metaKey||composition.composing||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
     if(event.altKey){
       if(!event.ctrlKey&&!event.shiftKey&&event.target===input&&intentOwner===getOwner()&&
         ['ArrowUp','ArrowDown'].includes(event.key)){
