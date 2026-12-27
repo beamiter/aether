@@ -76,6 +76,30 @@
 #queue-task-title {margin: 0 0 8px; overflow-wrap: anywhere;}
 #queue-dependency-query, #queue-dependencies {width: 100%; box-sizing: border-box;}
 #queue-dependencies option {padding: 4px;}
+#queue-plan {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: min(32vh,16rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+#queue-plan li {
+  display: grid;
+  grid-template-columns: 5em minmax(0,1fr) auto;
+  align-items: start;
+  gap: 6px;
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+#queue-plan li:not([data-change]) {display: block;}
+#queue-plan span, #queue-plan bdi {padding-top: 3px;}
+#queue-plan span {font-size: .92rem; font-weight: 600; color: var(--muted);}
+#queue-plan [data-change="added"] span {color: var(--success);}
+#queue-plan [data-change="removed"] span {color: var(--warning);}
+#queue-plan button {font-size: .93rem; padding: 4px 7px;}
 #queue-launch-controls {border-top: 1px solid var(--border); padding-top: 10px;}
 #queue-launch-controls label {flex: 1 1 21rem;}
 #queue-save:enabled, #queue-launch:enabled {color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft);}
@@ -83,4 +107,6 @@
   #queue-query {flex-basis: 100%;}
   #queue-selected {padding: 8px;}
   #queue-filters button, .queue-toolbar button {padding: 4px 6px;}
+  #queue-plan li {grid-template-columns: minmax(0,1fr) auto;}
+  #queue-plan bdi {grid-area: 2 / 1 / 3 / -1;}
 }

@@ -1729,8 +1729,10 @@
       <input type="search" id="queue-dependency-query" maxlength="256" autocomplete="off" placeholder="Filter by task or project" aria-label="Filter available dependencies" aria-controls="queue-dependencies">
       <p id="queue-plan-note" role="status"></p>
       <label>Dependencies <select id="queue-dependencies" multiple size="5" disabled></select></label>
+      <ul id="queue-plan" aria-label="Selected dependencies and pending changes" hidden></ul>
       <div class="workspace-controls">
         <button id="queue-save" type="button" disabled>Save queue plan</button>
+        <button type="button" id="queue-reset" aria-controls="queue-dependencies queue-plan" disabled>Reset changes</button>
         <button id="queue-remove" type="button" disabled>Remove from queue</button>
       </div>
       <div id="queue-launch-controls" hidden>

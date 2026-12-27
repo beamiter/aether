@@ -1265,7 +1265,10 @@ and choose **Start queued task**. The queue and draft survive reopening.
 Use **Task queue** to filter by status and search across tasks and dependencies.
 Press Enter to open the first available match. **Show current task** clears
 the filters and returns focus to the selected task. Filtering dependency
-options preserves your selections.
+options preserves your selections. Review saved, added and removed
+dependencies, use **Remove** or **Restore** on individual items, or
+choose **Reset changes** to undo unsaved edits. **Save queue plan**
+commits the changes. Editing a plan clears launch confirmation.
 
 ### Workspace in a browser
 

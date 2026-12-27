@@ -92,7 +92,7 @@ async function fixture({selected=null,data=snapshot(),call,open}={}){
   root.open=true;
   root.fire('toggle');
   await flush();
-  return {get,items,visible,state,choose,document,controller,requests,opened,launches,
+  return {get,items,visible,state,choose,setSource:task=>{owner=task;},document,controller,requests,opened,launches,
     query:get('query'),options:()=>get('dependencies').children,selectedIds:()=>get('dependencies').selectedOptions.map(opt=>opt.value)};
 }
 
@@ -218,7 +218,7 @@ test('dependency filtering keeps selected choices, preserves edits on conflicts 
   assert.equal(h.options().some(opt=>opt.value===identity.task),false);
   h.options()[0].selected=true;deps.fire('change');
   filter.input('crafts');
-  assert.deepEqual(h.options().filter(opt=>!opt.hidden).map(opt=>opt.value),[taskId('two'),taskId('four')]);
+  assert.deepEqual(h.options().map(opt=>opt.value),[taskId('two'),taskId('four')]);
   assert.match(h.get('plan-note').textContent,/Unsaved/);
   await h.get('save').click();
   assert.equal(h.get('save').disabled,true);
@@ -302,6 +302,57 @@ test('wrong save results and older refreshes cannot replace the last confirmed q
   assert.equal(h.get('remove').disabled,true);
 });
 
+test('returning during a read coalesces refreshes and keeps stale readiness locked until the newest plan arrives',async()=>{
+  const replies=[];
+  const h=await fixture({selected:active,call:(_,attempt)=>attempt===1?snapshot():
+    new Promise(resolve=>replies.push(resolve))});
+  const center=h.document.getElementById('terminal-tools');
+  const show=id=>{center.dataset.center=id;center.fire('aether-center-change');};
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  const refreshing=h.get('refresh').click();
+  for(let i=0;i<2;i++){
+    show('workspace-native');
+    show('workspace-queue');
+  }
+  assert.equal(h.requests.length,2,'the previous native read must retire first');
+  replies.shift()(snapshot({revision:'8'}));
+  await flush();
+  assert.equal(h.requests.length,3);
+  assert.equal(h.get('entries').getAttribute('aria-busy'),'true');
+  for(const id of ['confirm','launch','save','reset','remove','dependencies'])assert.equal(h.get(id).disabled,true,id);
+  replies.shift()(snapshot({revision:'9',rows:[row('one','waiting',{dependencies:[taskId('four')],waiting:1})]}));
+  await refreshing;
+  assert.deepEqual(h.selectedIds(),[taskId('two'),taskId('four')]);
+  assert.equal(h.get('entries').getAttribute('aria-busy'),'false');
+  h.get('reset').click();
+  assert.deepEqual(h.selectedIds(),[taskId('four')]);
+  assert.equal(h.get('confirm').disabled,true);
+  assert.equal(h.get('launch').disabled,true);
+  assert.deepEqual(h.requests.map(choice=>choice.operation),['read','read','read']);
+  assert.deepEqual(h.launches,[]);
+});
+
+test('leaving the queue before a queued refresh cancels the extra read and never replays a save',async()=>{
+  let reply;
+  const h=await fixture({selected:active,call:(_,attempt)=>attempt===1?snapshot():
+    new Promise(resolve=>{reply=resolve;})});
+  const center=h.document.getElementById('terminal-tools');
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  const pending=h.get('save').click();
+  for(const id of ['workspace-native','workspace-queue','workspace-native']){
+    center.dataset.center=id;
+    center.fire('aether-center-change');
+  }
+  reply(snapshot({revision:'8',rows:[row('one','ready',{dependencies:[taskId('two')]})]}));
+  await flush();
+  assert.deepEqual(h.requests.map(choice=>choice.operation),['read','save']);
+  await pending;
+  assert.equal(h.get('confirm').checked,false);
+  assert.deepEqual(h.launches,[]);
+});
+
 test('removing a plan requires the exact confirmed task and a receipt without that row',async()=>{
   const h=await fixture({selected:active,call:(_,attempt)=>attempt===1?snapshot():
     snapshot({revision:'8',rows:snapshot().rows.slice(1)})});
@@ -312,4 +363,172 @@ test('removing a plan requires the exact confirmed task and a receipt without th
   assert.equal(h.get('save').disabled,false);
   assert.equal(h.get('confirm').disabled,true);
   assert.equal(h.visible().includes(identity.task),false);
+});
+
+test('plan rows remove and restore individual dependencies without sending edits or renewing launch consent',async()=>{
+  const h=await fixture({selected:active,data:snapshot({rows:[
+    row('one','ready',{dependencies:[taskId('two')]}),
+  ]})});
+  const plan=h.get('plan'),filter=h.get('dependency-query'),reset=h.get('reset'),confirm=h.get('confirm');
+  const changes=()=>plan.children.map(item=>item.dataset.change);
+  const first=()=>plan.children[0].children.at(-1);
+  assert.deepEqual(changes(),['saved']);
+  assert.equal(reset.disabled,true);
+  assert.match(plan.textContent,/Build · Entry 2/);
+  assert(!plan.textContent.includes('jterm:task:'));
+  confirm.checked=true;confirm.fire('change');
+  assert.equal(h.get('launch').disabled,false);
+  filter.input('无匹配');
+  const original=first();
+  original.focus();original.click();
+  assert.deepEqual(h.selectedIds(),[]);
+  assert.equal(confirm.checked,false);
+  assert.equal(confirm.disabled,true);
+  assert.equal(h.document.activeElement,first());
+  assert.deepEqual(changes(),['removed']);
+  assert.equal(first().textContent,'Restore');
+  first().click();
+  assert.deepEqual(changes(),['saved']);
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.equal(h.get('launch').disabled,true);
+  original.click();
+  assert.deepEqual(h.selectedIds(),[taskId('two')],'retired control cannot edit a fresh row');
+  filter.input('Beta');
+  h.options()[1].selected=true;
+  h.get('dependencies').fire('change');
+  assert.deepEqual(changes(),['saved','added']);
+  assert.equal(reset.disabled,false);
+  reset.click();
+  assert.equal(h.document.activeElement,h.get('dependencies'));
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.equal(filter.value,'Beta');
+  assert.equal(h.get('save').disabled,true);
+  assert.equal(h.get('launch').disabled,true);
+  assert.deepEqual(h.requests,[{operation:'read'}]);
+  assert.deepEqual(h.launches,[]);
+});
+
+test('refresh reapplies only local changes and reset restores the latest plan including unavailable tasks',async()=>{
+  const missing=taskId('gone'),prior=taskId('two'),added=taskId('three'),remote=taskId('four');
+  const h=await fixture({selected:active,call:(_,attempt)=>snapshot({revision:String(6+attempt),
+    rows:[row('one','waiting',{waiting:1,dependencies:attempt===1?[prior,missing]:[prior,missing,remote]})],
+  })});
+  for(const option of h.options())option.selected=option.value===added;
+  h.get('dependencies').fire('change');
+  const plan=h.get('plan');
+  const retired=plan.children[0].children.at(-1);
+  await h.get('refresh').click();
+  assert.deepEqual(h.selectedIds(),[added,remote]);
+  assert.deepEqual(plan.children.map(item=>item.dataset.change),['removed','added','saved','removed']);
+  assert.match(plan.textContent,/Unavailable task/);
+  assert(!plan.textContent.includes(missing));
+  retired.click();
+  assert.deepEqual(h.selectedIds(),[added,remote]);
+  h.get('reset').click();
+  assert.deepEqual(h.selectedIds(),[prior,remote,missing]);
+  assert.equal(h.get('reset').disabled,true);
+  assert.equal(h.get('save').disabled,true);
+  assert.equal(h.requests.length,2);
+});
+
+test('dependency controls are inert during IME composition and while awaiting a fresh queue receipt',async()=>{
+  let reply;
+  const h=await fixture({selected:active,call:(_,attempt)=>attempt===1?snapshot():
+    new Promise(resolve=>{reply=resolve;})});
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  const button=h.get('plan').children[0].children.at(-1),filter=h.get('dependency-query');
+  filter.fire('compositionstart');
+  filter.input('等待',{isComposing:true});
+  for(const node of [button,h.get('reset'),h.get('save'),h.get('remove'),h.get('launch')]){
+    assert.equal(node.disabled,true);
+    node.fire('click');
+  }
+  assert.equal(filter.disabled,false);
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.equal(h.requests.length,1);
+  filter.fire('compositionend');
+  assert.equal(button.disabled,false);
+  const pending=h.get('refresh').click();
+  button.fire('click');
+  h.get('reset').fire('click');
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  reply(snapshot({revision:'8'}));await pending;
+  assert.deepEqual(h.selectedIds(),[taskId('two')]);
+  assert.equal(h.get('launch').disabled,true);
+  h.get('plan').children[0].children.at(-1).click();
+  assert.equal(h.get('plan').hidden,true);
+  assert.deepEqual(h.selectedIds(),[]);
+});
+
+test('late source changes cannot redirect editing, removal or explicit launch to a replacement task',async()=>{
+  const replacement={...active,identity:{...identity,generation:2}};
+  for(const action of ['save','remove','launch']){
+    const h=await fixture({selected:active});
+    if(action==='save'){
+      h.options()[0].selected=true;
+      h.get('dependencies').fire('change');
+    }else if(action==='launch'){
+      h.get('confirm').checked=true;
+      h.get('confirm').fire('change');
+    }
+    assert.equal(h.get(action).disabled,false);
+    h.setSource(replacement);
+    await h.get(action).click();
+    assert.deepEqual(h.requests,[{operation:'read'}]);
+    assert.deepEqual(h.launches,[]);
+    assert.equal(h.get('confirm').checked,false);
+    assert.deepEqual(h.selectedIds(),[]);
+  }
+});
+
+test('empty GTK composition end cannot open a task or commit a plan before the final text arrives',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=await fixture();
+  h.query.fire('compositionstart');
+  h.query.fire('compositionend',{data:''});
+  h.query.key('Enter');
+  h.items()[0].children[0].click();
+  assert.deepEqual(h.opened,[]);
+  h.query.input('Beta');
+  h.query.fire('keyup');
+  assert.deepEqual(h.visible(),[taskId('three')]);
+  h.query.key('Escape');
+  h.choose(active);
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  const filter=h.get('dependency-query');
+  filter.fire('compositionstart');
+  filter.fire('compositionend',{data:''});
+  filter.input('等待');
+  h.get('save').click();
+  assert.deepEqual(h.requests,[{operation:'read'}]);
+  t.mock.timers.tick(180);
+  assert.deepEqual(h.options().map(option=>option.value),[taskId('two'),taskId('four')]);
+  assert.equal(h.get('save').disabled,false);
+});
+
+test('the queue plan stays bounded for a select-all operation and stale edits remain locked after error',async()=>{
+  const tasks=Array.from({length:4096},(_,i)=>task(String(i),'Task '+i));
+  const h=await fixture({selected:active,call:(_,attempt)=>{
+    if(attempt===1)return snapshot({tasks,rows:[]});
+    throw Error('Host disconnected.');
+  }});
+  for(const option of h.options())option.selected=true;
+  h.get('dependencies').fire('change');
+  const plan=h.get('plan');
+  assert.equal(plan.children.length,33);
+  assert.match(plan.textContent,/4064 more/);
+  assert.equal(h.get('save').disabled,true);
+  h.get('reset').click();
+  assert.equal(plan.hidden,true);
+  assert.deepEqual(h.selectedIds(),[]);
+  h.options()[0].selected=true;
+  h.get('dependencies').fire('change');
+  await h.get('refresh').click();
+  const button=plan.children[0].children.at(-1);
+  assert.equal(button.disabled,true);
+  assert.equal(h.get('reset').disabled,true);
+  button.fire('click');
+  assert.deepEqual(h.selectedIds(),[taskId('0')]);
 });

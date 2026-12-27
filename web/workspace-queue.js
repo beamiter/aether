@@ -44,13 +44,15 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   const query=byId('query'),clear=byId('clear'),current=byId('current'),filters=byId('filters');
   const empty=byId('empty'),count=byId('count'),tasks=byId('tasks');
   const dependencyQuery=byId('dependency-query'),note=byId('plan-note');
+  const plan=byId('plan'),resetPlan=byId('reset');
   const center=document.getElementById('terminal-tools');
-  let request=0,busy=false,nativeBusy=false,view=null,selectedIdentity=null,stale=false;
-  let filter='all',entries=[],options=[],catalog=new Map(),visibleOptions=0;
+  let request=0,busy=false,refreshQueued=false,nativeBusy=false,view=null,selectedIdentity=null,stale=false;
+  let filter='all',entries=[],options=[],catalog=new Map();
+  let planButtons=[];
+  const composing=new Set();
   let serial=0;
   const selectedEntry=()=>entries.find(entry=>entry.row.id===selectedIdentity?.task);
   const picked=()=>Array.from(dependencies.selectedOptions,option=>option.value);
-  const dirty=()=>!sameSet(selectedEntry()?.row.dependencies??[],picked());
 
   function node(tag,value){
     const element=document.createElement(tag);
@@ -115,26 +117,82 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   }
 
   function filterOptions(){
-    const words=terms(dependencyQuery.value);
-    visibleOptions=0;
+    const words=terms(dependencyQuery.value),visible=[];
     for(const {option,search} of options){
-      // A filter must never drop an accepted or locally edited selection.
-      option.hidden=!option.selected&&!words.every(word=>search.includes(word));
-      if(!option.hidden)visibleOptions++;
+      // WebKit may still display and select hidden options. Retain the
+      // actual nodes, but attach only matches and existing selections.
+      if(option.selected||words.every(word=>search.includes(word)))visible.push(option);
+    }
+    const attached=dependencies.children;
+    if(visible.length!==attached.length||visible.some((option,i)=>option!==attached[i])){
+      dependencies.replaceChildren(...visible);
     }
   }
 
-  function fillDependencies(prior=selectedEntry()?.row.dependencies??[]){
+  function renderPlan(){
+    const rows=[];
+    planButtons=[];
+    let selected=0;
+    for(const {option,saved} of options){
+      if(!option.selected&&!saved)continue;
+      // Ctrl+A can select the entire catalog. Keep the review DOM bounded
+      // while the multiple select and Reset still address every choice.
+      if(option.selected&&++selected>dependencyLimit)continue;
+      const change=!option.selected?'Removed':saved?'Saved':'Added';
+      const action=option.selected?'Remove':'Restore';
+      const item=node('li'),button=node('button',action);
+      item.dataset.change=change.toLowerCase();
+      button.type='button';
+      button.setAttribute('aria-label',action+' dependency · '+option.textContent);
+      button.addEventListener('click',()=>{
+        if(button.disabled||!planButtons.includes(button)||!canEdit())return;
+        const index=planButtons.indexOf(button);
+        option.selected=change==='Removed';
+        updatePlan();
+        (planButtons[index]??planButtons.at(-1)??dependencies).focus({preventScroll:true});
+      });
+      item.append(node('span',change),node('bdi',option.textContent),button);
+      rows.push(item);
+      planButtons.push(button);
+    }
+    if(selected>dependencyLimit)rows.push(node('li',(selected-dependencyLimit)+' more selected. Refine the selection above.'));
+    plan.replaceChildren(...rows);
+    plan.hidden=!rows.length;
+  }
+
+  function fillDependencies(changes){
+    const saved=new Set(selectedEntry()?.row.dependencies??[]);
     const choices=selectedIdentity?[...catalog.values()].filter(task=>task.id!==selectedIdentity.task):[];
-    for(const id of prior)if(!catalog.has(id))choices.push({id,title:'Unavailable task',search:''});
+    // Keep even a removed, unavailable dependency addressable by Reset.
+    let missing=0;
+    for(const id of new Set([...saved,...(changes?.keys()??[])])){
+      if(!catalog.has(id)&&(saved.has(id)||changes?.get(id))){
+        choices.push({id,title:'Unavailable task · '+(++missing),search:''});
+      }
+    }
     options=choices.map(task=>{
       const option=node('option',[task.title,task.directory].filter(Boolean).join(' · '));
       option.value=task.id;
-      option.selected=prior.includes(task.id);
-      return {option,search:task.search};
+      option.selected=changes?.get(task.id)??saved.has(task.id);
+      return {option,search:task.search,saved:saved.has(task.id)};
     });
-    dependencies.replaceChildren(...options.map(entry=>entry.option));
     filterOptions();
+    renderPlan();
+  }
+
+  function updatePlan(){
+    confirm.checked=false;
+    filterOptions();
+    renderPlan();
+    controls();
+  }
+
+  // Native ownership can change before the next render. Do not apply a
+  // press from the previous plan to the replacement task.
+  function canEdit(){
+    const identity=selectedIdentity;
+    controls();
+    return !!identity&&same(identity,selectedIdentity)&&!dependencies.disabled;
   }
 
   function controls(working=nativeBusy){
@@ -154,16 +212,19 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     text(name,task?.title??'');
     refresh.disabled=busy;
     tasks.disabled=busy||nativeBusy;
-    dependencies.disabled=busy||nativeBusy||selected.hidden||!view||stale;
-    dependencyQuery.disabled=dependencies.disabled;
+    dependencyQuery.disabled=busy||nativeBusy||selected.hidden||!view||stale;
+    dependencies.disabled=dependencyQuery.disabled||composing.size>0;
+    for(const button of planButtons)if(button.disabled!==dependencies.disabled)button.disabled=dependencies.disabled;
     const values=picked(),changed=!sameSet(row?.dependencies??[],values);
     const tooMany=values.length>dependencyLimit;
     save.disabled=dependencies.disabled||tooMany||!!row&&!changed;
+    resetPlan.disabled=dependencies.disabled||!changed;
     remove.disabled=dependencies.disabled||!row;
     launchControls.hidden=!task||task.draft_goal===null;
     confirm.disabled=dependencies.disabled||!task?.controlled||!row?.ready||changed||launchControls.hidden;
     if(confirm.disabled)confirm.checked=false;
     start.disabled=confirm.disabled||!confirm.checked;
+    const visibleOptions=dependencies.children.length;
     const help=tooMany?'Choose at most 32 dependencies.':
       !visibleOptions&&options.length?'No matching dependencies.':
       !options.length?'No other tasks are available.':
@@ -176,7 +237,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
         if(isCurrent)item.button.setAttribute('aria-current','true');
         else item.button.removeAttribute('aria-current');
       }
-      const disabled=busy||nativeBusy||!isCurrent&&!item.available;
+      const disabled=busy||nativeBusy||composing.has(query)||!isCurrent&&!item.available;
       if(item.button.disabled!==disabled)item.button.disabled=disabled;
     }
   }
@@ -187,11 +248,24 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     items.setAttribute('aria-busy','true');
     feedback(message);
     controls();
-    try{await action();}
-    catch(error){
-      stale=true;
-      feedback(String(error?.message??error).slice(0,1024)+' Refresh the queue before making changes.',true);
+    try{
+      for(;;){
+        refreshQueued=false;
+        try{await action();}
+        catch(error){
+          stale=true;
+          feedback(String(error?.message??error).slice(0,1024)+' Refresh the queue before making changes.',true);
+        }
+        // A return to the queue can outlive the snapshot in flight. Keep
+        // controls locked across the follow-up read and never replay a write.
+        const tool=center.dataset.center;
+        if(!refreshQueued||!root.open||root.closest?.('details:not([open]),[hidden]')||
+           (tool&&tool!==root.id&&tool!=='all'))break;
+        feedback('Refreshing queue…');
+        action=()=>read(true);
+      }
     }finally{
+      refreshQueued=false;
       busy=false;
       items.setAttribute('aria-busy','false');
       controls();
@@ -251,7 +325,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     return entry;
   }
 
-  function display(next,message,prior){
+  function display(next,message,changes){
     view=next;
     stale=false;
     confirm.checked=false;
@@ -266,18 +340,22 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     }));
     entries=next.rows.map(makeEntry);
     items.replaceChildren(...entries.map(entry=>entry.item));
-    fillDependencies(prior);
+    fillDependencies(changes);
     applyFilters();
     feedback(message+' · revision '+next.revision+'.');
   }
 
   async function read(keep=false){
-    const identity=selectedIdentity;
-    const prior=keep&&identity&&dirty()?picked():null;
+    const identity=selectedIdentity,original=options,changes=new Map();
+    // Reapply just the user's edits to a fresh snapshot. An unrelated
+    // dependency added in another view must survive the next save.
+    if(keep&&identity)for(const {option,saved} of original){
+      if(option.selected!==saved)changes.set(option.value,option.selected);
+    }
     const next=await call({operation:'read'});
     if(view&&BigInt(next.revision)<BigInt(view.revision))throw new Error('Stale queue snapshot.');
-    const retained=prior&&same(identity,selectedIdentity);
-    display(next,retained?'Queue refreshed. Review your unsaved choices':'Queue refreshed',retained?prior:undefined);
+    const retained=changes.size&&original===options&&same(identity,source()?.identity);
+    display(next,retained?'Queue refreshed. Review your choices':'Queue refreshed',retained?changes:undefined);
   }
 
   async function edit(operation){
@@ -294,12 +372,34 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   }
 
   function bindSearch(field,onInput,onEnter,onEscape){
-    let composing=false;
-    field.addEventListener('compositionstart',()=>{composing=true;});
-    field.addEventListener('compositionend',()=>{composing=false;onInput();});
-    field.addEventListener('input',event=>{if(!composing&&!event.isComposing)onInput();});
+    let timer=null;
+    function begin(){
+      clearTimeout(timer);timer=null;
+      if(composing.has(field))return;
+      composing.add(field);
+      controls();
+    }
+    function finish(){
+      clearTimeout(timer);timer=null;
+      if(composing.delete(field))onInput();
+    }
+    function delay(){
+      if(!composing.has(field))return;
+      clearTimeout(timer);
+      timer=setTimeout(finish,180);
+    }
+    field.addEventListener('compositionstart',begin);
+    // WebKitGTK may briefly clear preedit before delivering the commit.
+    // Keep queue actions locked until the physical key is released.
+    field.addEventListener('compositionend',event=>event.data===''?delay():finish());
+    field.addEventListener('blur',delay);
+    field.addEventListener('keyup',event=>{if(timer!==null&&!event.isComposing)finish();});
+    field.addEventListener('input',event=>{
+      if(event.isComposing)begin();
+      else if(!composing.has(field))onInput();
+    });
     field.addEventListener('keydown',event=>{
-      if(event.defaultPrevented||event.isComposing||composing||event.keyCode===229||
+      if(event.defaultPrevented||event.isComposing||composing.size||event.keyCode===229||
          event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       if(event.key==='Escape'){
         event.preventDefault();
@@ -330,8 +430,9 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   root.hidden=false;
   function showQueue(){
     confirm.checked=false;
-    if(root.open)void work(view?'Refreshing queue…':'Loading queue…',()=>read(true));
-    else controls();
+    if(!root.open)controls();
+    else if(busy)refreshQueued=true;
+    else void work(view?'Refreshing queue…':'Loading queue…',()=>read(true));
   }
   root.addEventListener('toggle',showQueue);
   // The workbench keeps tool sections mounted, so returning from a task
@@ -341,12 +442,18 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     else if(confirm.checked){confirm.checked=false;controls();}
   });
   refresh.addEventListener('click',()=>work('Refreshing queue…',()=>read(true)));
-  dependencies.addEventListener('change',()=>{confirm.checked=false;updateOptions();});
+  dependencies.addEventListener('change',updatePlan);
+  resetPlan.addEventListener('click',()=>{
+    if(resetPlan.disabled||!canEdit())return;
+    for(const {option,saved} of options)if(option.selected!==saved)option.selected=saved;
+    updatePlan();
+    dependencies.focus({preventScroll:true});
+  });
   confirm.addEventListener('change',()=>controls());
-  save.addEventListener('click',()=>{if(!save.disabled)return work('Saving queue plan…',()=>edit('save'));});
-  remove.addEventListener('click',()=>{if(!remove.disabled)return work('Removing task from queue…',()=>edit('remove'));});
+  save.addEventListener('click',()=>{if(canEdit()&&!save.disabled)return work('Saving queue plan…',()=>edit('save'));});
+  remove.addEventListener('click',()=>{if(canEdit()&&!remove.disabled)return work('Removing task from queue…',()=>edit('remove'));});
   start.addEventListener('click',()=>{
-    if(start.disabled)return;
+    if(!canEdit()||start.disabled)return;
     const expected=view.revision,identity=selectedIdentity;
     confirm.checked=false;
     return work('Starting queued task…',async()=>{
