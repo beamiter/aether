@@ -219,25 +219,35 @@ function privacyPaneLabel(key,group=paneGroup(key)){
   const index=group?.panes.indexOf(key)??-1;
   return index>=0?`Private pane ${index+1}`:'Private pane';
 }
-function privateChromeStatus(value){
-  const text=String(value??''),labels=new Set();
+function privateChromeLabels(includeSources=false,labels=new Set()){
   for(const group of paneGroups.list()){
     if(!privateGroup(group))continue;
     if(group.metadata.title)labels.add(group.metadata.title);
     for(const key of group.panes){
       const id=workspacePaneKeys.view(key),label=id?sshTabsById.get(id)?.destination:localTabMetadata.get(key)?.title;
       if(label)labels.add(label);
+      if(includeSources&&!id){
+        for(const value of [localTabTitles.get(key),localTabDirectories.get(key)])if(value)labels.add(value);
+      }
     }
   }
   for(const shell of savedSshShells)if(savedSshTitlePrivate(shell.id))labels.add(shell.destination);
-  if(!labels.size)return text;
+  return labels;
+}
+function privateChromePattern(labels,wholeWords){
+  if(!labels.size)return null;
   const pattern=[...labels].sort((a,b)=>b.length-a.length).map(label=>{
     const literal=label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    if(!wholeWords)return literal;
     const left=/^[\p{L}\p{N}]/u.test(label)?'(?<![\\p{L}\\p{N}])':'';
     const right=/[\p{L}\p{N}]$/u.test(label)?'(?![\\p{L}\\p{N}])':'';
     return `${left}${literal}${right}`;
   }).join('|');
-  return text.replace(new RegExp(pattern,'giu'),'Private');
+  return new RegExp(pattern,wholeWords?'giu':'iu');
+}
+function privateChromeStatus(value){
+  const text=String(value??''),pattern=privateChromePattern(privateChromeLabels(),true);
+  return pattern?text.replace(pattern,'Private'):text;
 }
 function paneBinding(key,group=paneGroup(key)){
   const viewId=workspacePaneKeys.view(key);
@@ -2278,7 +2288,7 @@ async function poll(onAccepted){
     const isSsh=attachment.session===sshSession;
     sshInputSuspended=isSsh&&!keyQueue.locked&&!keyQueue.pending&&!input.disabled;
     sshReloadNeeded=isSsh&&sshInputSuspended&&ime.isComposing();
-    pasteReview.reset();ime.reset();keyQueue.locked=true;clearInterval(timer);
+    pasteReview.reset();ime.reset();keyQueue.locked=true;keyQueue.outputPaused=true;clearInterval(timer);
     status.textContent=isSsh?`SSH terminal paused: ${String(e?.message??e)}. Use Recover output snapshot.`:`Shell stopped: ${String(e?.message??e)}. Close/reopen before continuing.`;
     input.disabled=send.disabled=resize.disabled=true;
     renderTerminalStage();
@@ -3133,14 +3143,39 @@ function closeSummary(result,tabs){
   const tabCount=marked?'':`${tabs} workspace ${tabs===1?'tab':'tabs'}`;
   if(!failed)return marked?`Closed ${count} marked ${count===1?'pane':'panes'}.`:`Closed ${tabCount}.`;
   const total=count+failed;
-  return `Closed ${count} of ${total} ${marked?'marked ':''}${total===1?'pane':'panes'}. ${failed} still open.`+
+  // A lost SSH receipt cannot prove that the remote shell is still open.
+  const remaining=result.failures.some(item=>item.target?.kind==='ssh')?
+    `${failed} ${failed===1?'closure':'closures'} unconfirmed.`:`${failed} still open.`;
+  return `Closed ${count} of ${total} ${marked?'marked ':''}${total===1?'pane':'panes'}. ${remaining}`+
     (tabs?` ${tabCount} closed.`:'');
+}
+// A public error can mention a private sibling that has already closed.
+// Capture labels before removing any panes and check again after activation.
+// Keep trusted counts separate: a hidden tab can itself be named "2".
+function closeReporter(result,isPrivate){
+  const failure=result.failures[0],warning=result.warnings?.[0];
+  const labels=failure||warning?privateChromeLabels(true):null;
+  const hiddenFailure=failure&&isPrivate(failure),hiddenWarning=warning&&isPrivate(warning);
+  return (hint='',tabs)=>{
+    const hidden=labels&&privateChromePattern(privateChromeLabels(true,labels),false);
+    const detail=(item,privateTarget,fallback)=>{
+      if(!item)return '';
+      return ' '+(privateTarget||hidden?.test(item.error)?fallback:item.error);
+    };
+    statusNode.textContent=closeSummary(result,tabs)+hint+
+      detail(failure,hiddenFailure,'Private pane close was not confirmed.')+
+      (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'')+
+      detail(warning,hiddenWarning,'Saved state cleanup needs attention.');
+  };
 }
 async function resumeAfterClose(key){
   if(key!=null&&paneBinding(key)){
     await selectWorkspacePane(key,{afterClose:true});
     if(!owner)return changingTab?' Retry the switch to recover the remaining pane.':
       ' Select a remaining pane to resume it.';
+    if(exitedOwner===owner)return ' The selected shell exited.';
+    if(keyQueue.locked)return localTransport==='recovery'||keyQueue.outputPaused||sshInputSuspended?
+      ' Output paused. Use Recover output snapshot.':' The selected pane is read-only.';
   }else if(canFocusAfterClose())focusTerminal();
   return '';
 }
@@ -3213,16 +3248,12 @@ async function closeWorkspaceGroups(mode){
     if(!closed)restoreCloseButtonFocus(fromCloseButton,here.owner);
   }
   if(result){
-    const hint=await reconcileWorkspaceClose(selection,prepared,result);
-    const count=selection.groups.filter(group=>!paneGroups.snapshot(group.id)).length;
-    const visibleDetail=(item,fallback)=>{
+    const report=closeReporter(result,item=>{
       const index=prepared.targets.findIndex(target=>sameWorkspaceCloseTarget(target,item.target));
-      return selection.bindings[index]?.privateTitle?fallback:item.error;
-    };
-    status.textContent=closeSummary(result,count)+(hint||'')+
-      (result.failures.length?' '+visibleDetail(result.failures[0],'Private pane close was not confirmed.'):'')+
-      (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'')+
-      (result.warnings.length?` ${visibleDetail(result.warnings[0],'Saved state cleanup needs attention.')}`:'');
+      return selection.bindings[index]?.privateTitle;
+    });
+    const hint=await reconcileWorkspaceClose(selection,prepared,result);
+    report(hint,selection.groups.filter(group=>!paneGroups.snapshot(group.id)).length);
   }
 }
 function batchCloseQuestion(owners,work){
@@ -3296,11 +3327,8 @@ async function closeMarkedTabs(){
     if(!activeClosed)restoreCloseButtonFocus(fromCloseButton,target.owner);
   }
   if(result){
-    const hint=await reconcileMarkedClose(target,resolved,result);
-    const failure=result.failures[0];
-    status.textContent=closeSummary(result)+(hint||'')+
-      (failure?' '+(privatePane(failure.owner.epoch)?'Private pane close was not confirmed.':failure.error):'')+
-      (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'');
+    const report=closeReporter(result,item=>privatePane(item.owner.epoch));
+    report(await reconcileMarkedClose(target,resolved,result));
   }
 }
 terminalCloseReview=installTerminalCloseReview(document,{isCurrent:closeReviewCurrent});

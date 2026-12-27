@@ -7341,8 +7341,8 @@ test('pane map arrow navigation follows geometry and falls back to a list for ti
 for(const workspace of [false,true]){
 test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane counts and leaves the surviving writer usable`,async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
- for(const failed of [1,2])for(const focus of ['body','#history-find-query','retry']){
-  if(focus==='retry'&&failed===2)continue;
+ for(const failed of [1,2])for(const focus of ['body','#history-find-query','retry','poll','readonly']){
+  if(failed===2&&['retry','poll','readonly'].includes(focus))continue;
   const storage=layoutStorage(null),owners=new Map(),sent=[];
   let next=0,generation=0,revision=raw.revision,prepared,restores=0,retry=focus==='retry';
   const attached=epoch=>({session:epoch.toString(16).padStart(32,'0'),epoch,generation:++generation});
@@ -7355,8 +7355,9 @@ test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane cou
      if(focus==='#history-find-query')h.focus(focus);
     }
     const owner=attached(args.targetEpoch??++next);owners.set(owner.epoch,owner);
-    return {Ok:{owner,frame:frame(owner),input_allowed:true}};
+    return {Ok:{owner,frame:frame(owner),input_allowed:!prepared||focus!=='readonly'}};
    }
+   if(name==='poll_shell'&&prepared&&focus==='poll')throw Error('First frame unavailable');
    if(name==='poll_shell'||name==='observe_local_shell')return frame(owners.get(args.epoch));
    if(name==='ack_shell')return null;
    if(name==='resolve_close_local_panes')return args.owners;
@@ -7384,6 +7385,11 @@ test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane cou
   const status=h.el('#status').textContent;
   assert(status.startsWith(workspace?'Closed 1 of 2 panes. 1 still open.':'Closed 1 of 2 marked panes. 1 still open.'),status);
   assert.match(status,/Terminal work changed/);
+  if(focus==='poll'||focus==='readonly'){
+   assert.match(status,focus==='poll'?/Output paused. Use Recover output snapshot/:/selected pane is read-only/);
+   assert.equal(h.el('#input').disabled,true);assert.equal(h.el('#input').value,'draft 1');assert.deepEqual(sent,[]);
+   continue;
+  }
   assert.equal(restores,focus==='body'?1:0);
   const tabs=h.el('#local-tab-list').options;
   assert.equal(tabs.length,1);assert.equal(tabs[0].dataset.epoch,String(failed));assert.match(tabs[0].textContent,/★/);
@@ -7402,3 +7408,82 @@ test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane cou
  }
 });
 }
+
+for(const workspace of [false,true]){
+test(`closing marked ${workspace?'tabs':'panes'} preserves counts and conceals private titles even after removal`,async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let epoch=0,targets;
+ const owner=()=>({epoch:++epoch,generation:1,session:String(epoch).repeat(32)});
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner();
+  if(name==='activate_local_tab'){
+   const next=owner();
+   return {Ok:{owner:next,frame:{...raw,epoch:next.epoch,session:next.session},input_allowed:true}};
+  }
+  if(name==='poll_shell'||name==='ack_shell')return null;
+  if(name==='resolve_close_local_panes')return args.owners;
+  if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
+   targets=args.targets??args.owners;
+   return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets,requires_confirmation:false,
+    work:targets.map(t=>({owner:t.owner??t,requires_confirmation:false,description:'idle'}))};
+  }
+  if(name===(workspace?'commit_workspace_group_close':'commit_close_local_panes')){
+   const failure=(item,error)=>workspace?{target:item,error}:{owner:item,error};
+   if(targets.length===2)return {closed:[],warnings:[],cleanup_pending:[],
+    failures:targets.map(item=>failure(item,'Do not reveal this detail'))};
+   return {closed:targets.slice(0,2),cleanup_pending:[],failures:[failure(targets[2],'Unexpected ſECRETPANE status')],
+    warnings:workspace?[failure(targets[1],'Cleanup failed on SecretPane')]:[]};
+  }
+  throw Error(name);
+ });
+ const mark=()=>h.click(workspace?'#workspace-group-mark':'#local-tab-mark');
+ const button=workspace?'#workspace-group-close-marked':'#local-tab-close-marked';
+ await h.click('#open');mark();
+ for(const [prefix,title] of [['local-tab','SecretPane'],['workspace-group','2']]){
+  const rename=h.el('#'+prefix+'-rename');rename.elements={title:{value:'',focus(){}}};
+  h.click('#'+prefix+'-rename-open');rename.elements.title.value=title;rename.handlers.submit({preventDefault(){}});
+ }
+ h.click('#workspace-group-private-title');
+ await h.click('#new-local-tab');mark();await h.click(button);
+ const status=()=>h.el('#status').textContent;
+ assert.match(status(),/^Closed 0 of 2 (marked )?panes\. 2 still open\. Private pane/);
+ assert.doesNotMatch(status(),/reveal/);
+ await h.click('#new-local-tab');mark();await h.click(button);
+ assert.match(status(),/^Closed 2 of 3 (marked )?panes\. 1 still open\./);
+ assert.doesNotMatch(status(),/secretpane/iu);
+ if(workspace)assert.match(status(),/2 workspace tabs closed\. .*Saved state cleanup needs attention/);
+});
+}
+
+test('an unconfirmed SSH close never claims the remote shell is still open, including mixed failures',async()=>{
+ const local={session:'a'.repeat(32),epoch:1,generation:1},remote={...local,session:'b'.repeat(32)};
+ const id='c'.repeat(32);
+ let targets,attempt=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return local;
+  if(name==='poll_shell'||name==='park_local_tab_for_ssh')return null;
+  if(name==='ssh_terminal'){
+   const action=args.action;
+   if(action.operation==='open_view')return {view_id:id,response:{owner:remote}};
+   if(action.operation==='request')return action.command.kind==='status'?channelHealth(1):null;
+  }
+  if(name==='prepare_workspace_group_close'){
+   targets=args.targets;
+   return {token:'aabbccdd-1122-4433-8222-aabbccddeeff',targets,requires_confirmation:false,
+    work:targets.map(t=>({owner:t.owner,requires_confirmation:false,description:'idle'}))};
+  }
+  if(name==='commit_workspace_group_close'){
+   const closed=attempt++?targets.filter(t=>t.kind==='local'):[];
+   return {closed,failures:targets.filter(t=>!closed.includes(t)).map(target=>({target,error:'Missing receipt.'})),
+    cleanup_pending:[],warnings:[]};
+  }
+  throw Error(name);
+ });
+ await h.click('#open');h.click('#workspace-group-mark');
+ h.el('#ssh-terminal-host').value='mixed-host';await h.submitSsh();await tick();
+ h.click('#workspace-group-mark');
+ await h.click('#workspace-group-close-marked');
+ assert.match(h.el('#status').textContent,/Closed 0 of 2 panes\. 2 closures unconfirmed\./);
+ await h.click('#workspace-group-close-marked');
+ assert.match(h.el('#status').textContent,/Closed 1 of 2 panes\. 1 closure unconfirmed\. 1 workspace tab closed\./);
+});

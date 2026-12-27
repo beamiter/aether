@@ -286,8 +286,10 @@ scan at each stage of the review. Aether verifies each pane separately
 and repeats the checks before closing. If the work changes before the
 group passes review, all panes stay open. If a pane starts a new job while
 other panes are closing, the final check can keep that pane open for review.
-If only some panes close, the status line reports how many closed and how
-many remain open. Select a remaining pane if its view did not resume.
+If only some panes close, the status line reports how many closures were
+confirmed. If the connection to an SSH host was lost, verify the affected
+remote session before retrying. Select a remaining pane if its view did not
+resume.
 
 If **Close tab** cannot verify the active shell's work, keyboard focus returns
 to that shell unless you have already focused another control. Closing a mixed
