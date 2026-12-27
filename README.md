@@ -502,6 +502,8 @@ newest eight records that fit within 2 MiB per pane.
 **Unified** uses the outer transcript scroll for long text. Its timeline
 shows failures, slow commands and bookmarks. Click to navigate or drag to
 select a range. Select two text outputs to compare them in execution order.
+On the timeline, use Page Up or Page Down to move ten commands toward
+older or newer entries. Hold Shift to extend a selection.
 Use the command filter for failures, bookmarks or commands observed running
 for at least one second. A duration is available only when Aether saw both
 ends of the command. Interrupted and suspended jobs retain their numeric

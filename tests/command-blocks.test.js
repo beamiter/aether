@@ -358,6 +358,22 @@ test('a focused heading supports Ctrl+arrows and typing returns the first charac
   assert.deepEqual(typed,[[owner,'文']]);assert.equal(live,1);
 });
 
+test('the first Shift+PageUp extends from the live timeline cursor and keeps its anchor',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=Array.from({length:24},(_,i)=>({...block,sequence:String(24-i),revision:(24-i).toString(16).padStart(64,'0')}));
+  const blocks=installCommandBlocks(document,{getOwner:()=>owner,read:async()=>({...snapshot,blocks:rows}),returnToTerminal(){}});
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'24','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  const rail=get('#block-timeline');
+  const extend=key=>rail.events.keydown({key,shiftKey:true,preventDefault(){}});
+  const selected=()=>rail.children.flatMap((mark,i)=>mark.dataset.included==='true'?[i+1]:[]);
+  assert.equal(rail.attributes['aria-valuenow'],'24');
+  extend('PageUp');
+  assert.deepEqual(selected(),[14,15,16,17,18,19,20,21,22,23,24]);
+  extend('ArrowRight');
+  assert.deepEqual(selected(),[15,16,17,18,19,20,21,22,23,24]);
+});
+
 test('timeline selects exact chronological ranges, verifies clipboard bytes and compares the two chosen outputs',async()=>{
   const {get,document,focused}=commandBlockDom();
   const rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
