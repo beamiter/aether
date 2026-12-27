@@ -651,11 +651,14 @@ fn project_update<'a>(
     // Stop probing after consecutive misses, so complex screens pay a
     // bounded cost whether we're encoding a snapshot or a scrolling delta.
     let mut misses = 0;
-    let mut try_pack = |index, projection: &mut Projection<'a>| {
+    let mut try_direct = |index: usize,
+                          projection: &mut Projection<'a>,
+                          bytes: Option<&mut Vec<u8>>,
+                          span: Option<&Range<usize>>| {
         if !dense || !binary.cells || misses >= 4 {
             return Ok::<_, String>(None);
         }
-        let row = try_scalar_packed_row(frame, index, projection)?;
+        let row = try_scalar_row(frame, index, projection, bytes, span)?;
         misses = if row.is_some() { 0 } else { misses + 1 };
         Ok(row)
     };
@@ -696,12 +699,13 @@ fn project_update<'a>(
                     };
                     // Short edits may use binary spans even on a packable row.
                     // Let the existing cell-level checks decide those cases.
-                    let direct = if let Some(short) = span.as_ref().filter(|part| {
-                        part.len() * (DENSE_CELL_BYTES + 1) + 32 <= frame.rows()[index].cells.len()
-                    }) {
-                        try_plain_dense_span(frame, index, short, &mut projection, cells)?
+                    let direct = if let Some(short) = span
+                        .as_ref()
+                        .filter(|part| plain_span_fits(part, frame.rows()[index].cells.len()))
+                    {
+                        try_plain_dense_span(frame, index, Some(short), &mut projection, cells)?
                     } else {
-                        try_pack(index, &mut projection)?
+                        try_direct(index, &mut projection, Some(cells), span.as_ref())?
                     };
                     if let Some(row) = direct {
                         return Ok(wire::ChangedRowWith {
@@ -752,25 +756,23 @@ fn project_update<'a>(
         full_delta_base = cell_spans.then_some(base);
     }
 
-    let mut encode_row = |row, span| {
-        if dense {
-            encode_dense_row(row, binary.cells.then_some(&mut *cells), span)
-        } else {
-            row
-        }
-    };
     // Prepare the row encodings once. The exact base may still be cheaper
     // even when every row changed, for example when only one column changed.
     let rows: Vec<_> = (0..frame.rows().len())
         .map(|index| {
-            let row = match try_pack(index, &mut projection)? {
+            let row = match try_direct(
+                index,
+                &mut projection,
+                full_delta_base.is_none().then_some(&mut *cells),
+                None,
+            )? {
                 Some(row) => row,
                 None => prepare_row(wire_row(frame, index, &mut projection)?),
             };
-            Ok::<_, String>(if full_delta_base.is_some() {
+            Ok::<_, String>(if full_delta_base.is_some() || !dense {
                 row
             } else {
-                encode_row(row, None)
+                encode_dense_row(row, binary.cells.then_some(&mut *cells), None)
             })
         })
         .collect::<Result<_, _>>()?;
@@ -779,6 +781,9 @@ fn project_update<'a>(
             .map(|spans| (base.stamp().revision, spans))
     });
     let (hyperlinks, images, rasters) = projection.into_update_resources(binary.rasters);
+    // Only a negotiated binary delta can defer writing cells until the
+    // full-height comparison chooses between spans and a snapshot.
+    let mut encode_row = |row, span| encode_dense_row(row, Some(cells), span);
     let update = if let Some((base_revision, spans)) = full_delta {
         let rows = rows
             .into_iter()
@@ -1023,10 +1028,14 @@ fn changed_cell_span(base: &CellFrame, next: &CellFrame, row: usize) -> Option<R
     (end - first + 8 <= columns).then_some(first..end)
 }
 
-fn packed_row_prefers_cell_span(cells: &[EncodedCell<'_>], span: &Range<usize>) -> bool {
+fn plain_span_fits(span: &Range<usize>, columns: usize) -> bool {
     // The packed row carries at least one byte of text per cell. Reserve
     // space for the span metadata and use this bound for unescaped ASCII.
-    span.len() * (DENSE_CELL_BYTES + 1) + 32 <= cells.len()
+    span.len() * (DENSE_CELL_BYTES + 1) + 32 <= columns
+}
+
+fn packed_row_prefers_cell_span(cells: &[EncodedCell<'_>], span: &Range<usize>) -> bool {
+    plain_span_fits(span, cells.len())
         && cells[span.clone()].iter().all(|cell| {
             matches!(cell.text, EncodedText::Scalar(' '..='~'))
                 && !matches!(cell.text, EncodedText::Scalar('"' | '\\'))
@@ -1038,12 +1047,12 @@ fn packed_row_prefers_cell_span(cells: &[EncodedCell<'_>], span: &Range<usize>) 
         })
 }
 
-// A default binary span need not allocate projected cells that will be omitted.
+// Short edits and high-color gradients can write their bytes directly.
 #[inline(never)]
 fn try_plain_dense_span<'a>(
     frame: &'a CellFrame,
     index: usize,
-    span: &Range<usize>,
+    cell_span: Option<&Range<usize>>,
     projection: &mut Projection<'a>,
     bytes: &mut Vec<u8>,
 ) -> Result<Option<EncodedRow<'a>>, String> {
@@ -1053,41 +1062,49 @@ fn try_plain_dense_span<'a>(
     }
     let row = &frame.rows()[index];
     let columns = row.cells.len();
+    let full = 0..columns;
+    let span = cell_span.unwrap_or(&full);
     if span.start >= span.end
         || span.end > columns
-        || span.len() * (DENSE_CELL_BYTES + 1) + 32 > columns
         || frame.row_clusters(index).next().is_some()
         || !frame.underline_color_runs(index).is_empty()
         || frame.inline_image_rows(index).next().is_some()
     {
         return Ok(None);
     }
-    let selected = &row.cells[span.clone()];
-    if !selected.iter().all(|cell| {
-        let flags = cell.flags;
-        matches!(cell.character, ' '..='~')
-            && !matches!(cell.character, '"' | '\\')
-            && !flags.wide()
-            && !flags.wide_continuation()
-            && cell.hyperlink_id.is_none()
-            && !flags.bold()
-            && !flags.italic()
-            && !flags.strikethrough()
-            && !flags.dim()
-            && !flags.blink()
-            && !flags.protected()
-            && !flags.concealed()
-            && !flags.overline()
-            && flags.underline() == UnderlineStyle::None
-    }) {
+    // A short, plain ASCII edit wins even on a packable row. Otherwise
+    // require pack_row's exact rejection, using resolved colors so aliases,
+    // inverse and long uniform spans still select the same wire format.
+    let short = plain_span_fits(span, columns);
+    if !short
+        && row_styles_repeat(columns, |column| {
+            projection.scalar_style(&row.cells[column])
+        })
+    {
         return Ok(None);
+    }
+    let selected = &row.cells[span.clone()];
+    let mut selected_bytes = 0;
+    for cell in selected {
+        // Inverse is represented by swapping the resolved colors below.
+        let mut flags = cell.flags;
+        flags.set_inverse(false);
+        if !flags.is_plain_text() || !cell.hyperlink_id.is_none() {
+            return Ok(None);
+        }
+        // Only the short-span comparison assumes unescaped ASCII. Color
+        // gradients can include box drawing, half blocks and braille.
+        if short && (!matches!(cell.character, ' '..='~') || matches!(cell.character, '"' | '\\')) {
+            return Ok(None);
+        }
+        selected_bytes += cell.character.len_utf8();
     }
     // With no clusters, Projection::cells uses one scalar per physical cell.
     // cell_width returns zero exactly for wide continuations; those project
     // a scalar space (one byte), irrespective of their stored character.
     const _: () = assert!(wire::MAX_CLUSTER_BYTES >= 4);
-    let mut row_text_bytes = 0;
-    for cell in row.cells.iter() {
+    let mut row_text_bytes = selected_bytes;
+    for cell in row.cells[..span.start].iter().chain(&row.cells[span.end..]) {
         if !cell.hyperlink_id.is_none() {
             return Ok(None);
         }
@@ -1104,7 +1121,7 @@ fn try_plain_dense_span<'a>(
     }
     projection.text_bytes = text_bytes;
     bytes.reserve(DENSE_CELL_BYTES * span.len());
-    let mut text = String::with_capacity(span.len());
+    let mut text = String::with_capacity(selected_bytes);
     for cell in selected {
         let mut foreground = paint_rgb(cell.foreground, true, projection.colors);
         let mut background = paint_rgb(cell.background, false, projection.colors);
@@ -1113,14 +1130,24 @@ fn try_plain_dense_span<'a>(
         }
         let RgbColor(fr, fg, fb) = foreground;
         let RgbColor(br, bg, bb) = background;
-        bytes.extend_from_slice(&[fr, fg, fb, br, bg, bb, 0, 1, 1]);
+        bytes.extend_from_slice(&[
+            fr,
+            fg,
+            fb,
+            br,
+            bg,
+            bb,
+            0,
+            1,
+            cell.character.len_utf16() as u8,
+        ]);
         text.push(cell.character);
     }
     Ok(Some(EncodedRow::Dense(DenseRow {
         wrapped: row.wrapped,
         columns: columns as u16,
         cell_bytes: None,
-        cell_span: Some([span.start as u16, span.len() as u16]),
+        cell_span: cell_span.map(|part| [part.start as u16, part.len() as u16]),
         text,
         attributes: Vec::new(),
         image_slices: Vec::new(),
@@ -1198,10 +1225,12 @@ fn encode_dense_row<'a>(
 }
 
 #[inline(never)]
-fn try_scalar_packed_row<'a>(
+fn try_scalar_row<'a>(
     frame: &'a CellFrame,
     index: usize,
     projection: &mut Projection<'a>,
+    bytes: Option<&mut Vec<u8>>,
+    span: Option<&Range<usize>>,
 ) -> Result<Option<EncodedRow<'a>>, String> {
     let row = &frame.rows()[index];
     let columns = row.cells.len();
@@ -1233,13 +1262,17 @@ fn try_scalar_packed_row<'a>(
     // Stay within pack_row's palette and below the number of probes in
     // row_styles_repeat. At least one sampled style must then repeat.
     let mut starts = [0; 6];
-    // A truecolor gradient can exhaust the run budget in its first cells.
+    // A gradient can exhaust this buffer in its first cells. Project only
+    // the palette samples before committing to the ordinary cell vector.
     if columns > starts.len()
         && row.cells[..=starts.len()].windows(2).all(|pair| {
             pair[0].foreground != pair[1].foreground || pair[0].background != pair[1].background
         })
     {
-        return Ok(None);
+        return match bytes {
+            Some(bytes) => try_plain_dense_span(frame, index, span, projection, bytes),
+            None => Ok(None),
+        };
     }
     let samples = columns.div_ceil(columns.div_ceil(STYLE_SAMPLES));
     let limit = (columns / 4).clamp(1, starts.len()).min(samples - 1);
@@ -1270,17 +1303,7 @@ fn try_scalar_packed_row<'a>(
 
     // Only project the run heads. Distinct terminal pens can resolve to
     // identical RGB values, in which case adjacent runs must coalesce.
-    let style_at = |column: usize| {
-        let cell = &row.cells[column];
-        packed_style(&projection.paint_cell(
-            cell,
-            EncodedText::Scalar(cell.character),
-            1,
-            None,
-            None,
-            None,
-        ))
-    };
+    let style_at = |column: usize| projection.scalar_style(&row.cells[column]);
     let mut styles = Vec::with_capacity(count);
     // Wide rows have more runs than pens. Use pack_row's normal growth
     // policy so a non-power-of-two pen count cannot over-reserve the tail.
@@ -1377,11 +1400,14 @@ fn packed_style(cell: &EncodedCell<'_>) -> wire::PackedStyle<RgbColor> {
 
 const STYLE_SAMPLES: usize = 8;
 
-fn row_styles_repeat(cells: &[EncodedCell<'_>]) -> bool {
+fn row_styles_repeat(
+    columns: usize,
+    style_at: impl Fn(usize) -> wire::PackedStyle<RgbColor>,
+) -> bool {
     let mut sample = [None; STYLE_SAMPLES];
-    let stride = cells.len().div_ceil(sample.len()).max(1);
-    for (index, cell) in cells.iter().step_by(stride).enumerate() {
-        let style = Some(packed_style(cell));
+    let stride = columns.div_ceil(sample.len()).max(1);
+    for (index, column) in (0..columns).step_by(stride).enumerate() {
+        let style = Some(style_at(column));
         if sample[..index].contains(&style) {
             return true;
         }
@@ -1390,14 +1416,14 @@ fn row_styles_repeat(cells: &[EncodedCell<'_>]) -> bool {
     // Striding can hit a different style in each long, uniform span. Probe
     // one neighbor per sample before rejecting that kind of row.
     let mut adjacent = 0;
-    for (column, style) in (1..cells.len()).step_by(stride).zip(sample) {
-        adjacent += usize::from(style == Some(packed_style(&cells[column])));
+    for (column, style) in (1..columns).step_by(stride).zip(sample) {
+        adjacent += usize::from(style == Some(style_at(column)));
     }
-    adjacent != 0 && 2 * adjacent >= cells.len().div_ceil(stride)
+    adjacent != 0 && 2 * adjacent >= columns.div_ceil(stride)
 }
 
 fn pack_row(row: wire::RowData<EncodedCell<'_>>) -> EncodedRow<'_> {
-    if !row_styles_repeat(&row.cells) {
+    if !row_styles_repeat(row.cells.len(), |column| packed_style(&row.cells[column])) {
         return EncodedRow::Cells(row);
     }
     let columns = row.cells.len() as u16;
@@ -1654,6 +1680,18 @@ impl<'a> Projection<'a> {
         }
         Ok(slices)
     }
+    #[inline]
+    fn scalar_style(&self, cell: &jterm_engine::grid::TerminalCell) -> wire::PackedStyle<RgbColor> {
+        packed_style(&self.paint_cell(
+            cell,
+            EncodedText::Scalar(cell.character),
+            1,
+            None,
+            None,
+            None,
+        ))
+    }
+
     #[inline]
     fn paint_cell(
         &self,
@@ -2044,7 +2082,7 @@ mod tests {
                     extended_rendition: true,
                     ..Projection::default()
                 };
-                let direct = try_scalar_packed_row(&frame, 0, &mut direct_projection).unwrap();
+                let direct = try_scalar_row(&frame, 0, &mut direct_projection, None, None).unwrap();
                 if columns == 1 {
                     assert!(direct.is_none());
                     continue;
@@ -2064,7 +2102,7 @@ mod tests {
                     ..Projection::default()
                 };
                 assert_eq!(
-                    try_scalar_packed_row(&frame, 0, &mut limited)
+                    try_scalar_row(&frame, 0, &mut limited, None, None)
                         .err()
                         .as_deref(),
                     Some("terminal frame exceeds text limit")
@@ -2086,7 +2124,7 @@ mod tests {
             t.feed(format!("\x1b[1;60H{text}").as_bytes()).unwrap();
             let frame = t.frame().unwrap();
             let mut projection = Projection::default();
-            assert!(try_scalar_packed_row(&frame, 0, &mut projection)
+            assert!(try_scalar_row(&frame, 0, &mut projection, None, None)
                 .unwrap()
                 .is_none());
             assert_eq!(projection.text_bytes, 0);
@@ -2129,7 +2167,7 @@ mod tests {
                 ..Projection::default()
             };
             let mut direct = projection();
-            let packed = try_scalar_packed_row(&frame, 0, &mut direct).unwrap();
+            let packed = try_scalar_row(&frame, 0, &mut direct, None, None).unwrap();
             assert_eq!(packed.is_some(), admitted, "{columns} columns: {text:?}");
             let Some(packed) = packed else {
                 assert_eq!(direct.text_bytes, 0);
@@ -2151,7 +2189,7 @@ mod tests {
             let mut limited = projection();
             limited.text_bytes = wire::MAX_TEXT_BYTES - reference.text_bytes + 1;
             assert_eq!(
-                try_scalar_packed_row(&frame, 0, &mut limited)
+                try_scalar_row(&frame, 0, &mut limited, None, None)
                     .err()
                     .as_deref(),
                 Some("terminal frame exceeds text limit")
@@ -2187,7 +2225,7 @@ mod tests {
         .unwrap();
         let mut direct = Projection::default();
         let mut reference = Projection::default();
-        let packed = try_scalar_packed_row(&frame, 0, &mut direct)
+        let packed = try_scalar_row(&frame, 0, &mut direct, None, None)
             .unwrap()
             .unwrap();
         let old = pack_row(wire_row(&frame, 0, &mut reference).unwrap());
@@ -2435,6 +2473,121 @@ mod tests {
         );
     }
 
+    fn gradient(columns: u8) -> String {
+        let mut s = String::new();
+        for column in 0..columns {
+            write!(s, "\x1b[38;2;11;{column};88mR").unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn gradient_snapshots_and_long_binary_spans_match_general_projection() {
+        let mut t = jterm_engine::terminal::Terminal::new(8, 128).unwrap();
+        let before = t.frame().unwrap();
+        for row in 1..=7 {
+            let inverse = if row % 2 == 0 { 7 } else { 27 };
+            let glyph = ["R", "▀", "⣿", "𝔸", "é", "\"", "\\"][row - 1];
+            let line = gradient(112).replace('R', glyph);
+            t.feed(format!("\x1b[{row};1H\x1b[{inverse}m{line}\x1b[m").as_bytes())
+                .unwrap();
+        }
+        let frame = t.frame().unwrap();
+        let scratch =
+            FrameScratch::reserve_from(&Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES)))
+                .unwrap();
+        for (base, spans, expected_columns) in [
+            (None, true, 128),
+            (Some(&before), false, 128),
+            (Some(&before), true, 112),
+        ] {
+            let binary = BinaryChannelParts {
+                cells: true,
+                cell_spans: spans,
+                rasters: false,
+            };
+            let mut bytes = Vec::new();
+            let update = project_update(
+                base,
+                &frame,
+                "gradient",
+                DENSE_FRAME_VERSION,
+                binary,
+                &mut bytes,
+                |_| panic!("a plain gradient should bypass per-cell allocation"),
+            )
+            .unwrap();
+            assert_eq!(bytes.len(), 7 * expected_columns * DENSE_CELL_BYTES);
+            let (_, direct) = encode_update(update, bytes).unwrap();
+            LEGACY_DENSE_SPAN.set(true);
+            let old = scratch.encode_frame(base, &frame, "gradient", DENSE_FRAME_VERSION, binary);
+            LEGACY_DENSE_SPAN.set(false);
+            assert_eq!(direct.into_parts(), old.unwrap().1.into_parts());
+        }
+        let mut limited = Projection {
+            text_bytes: wire::MAX_TEXT_BYTES - 127,
+            ..Projection::default()
+        };
+        let mut bytes = vec![3, 2, 1];
+        assert_eq!(
+            try_scalar_row(&frame, 0, &mut limited, Some(&mut bytes), Some(&(0..112)))
+                .err()
+                .as_deref(),
+            Some("terminal frame exceeds text limit")
+        );
+        assert_eq!(bytes, [3, 2, 1]);
+    }
+
+    #[test]
+    fn gradient_prefix_does_not_override_palette_or_annotated_rows() {
+        // Stride 16 samples distinct colors with distinct neighbors except
+        // for columns 0 and 16: palette red resolves to the explicit red.
+        let mut alias = String::new();
+        for i in 0..128 {
+            match i {
+                0 => alias.push_str("\x1b[38;5;196mR"),
+                16 => alias.push_str("\x1b[38;2;255;0;0mR"),
+                _ => write!(alias, "\x1b[38;2;11;{};88mR", i % 13).unwrap(),
+            }
+        }
+        for text in [
+            alias,
+            format!("{}\x1b[1mB", gradient(112)),
+            format!("{}e\u{301}", gradient(112)),
+            format!(
+                "{}\x1b]8;;https://example.test\x07L\x1b]8;;\x07",
+                gradient(112)
+            ),
+            format!("{}\x1b[4;58;2;7;8;9mU", gradient(112)),
+        ] {
+            let mut t = jterm_engine::terminal::Terminal::new(2, 128).unwrap();
+            t.enable_grapheme_clusters();
+            t.enable_underline_colors();
+            t.enable_hyperlinks(|_, _| true);
+            t.feed(text.as_bytes()).unwrap();
+            let frame = t.frame().unwrap();
+            let mut projection = Projection {
+                colors: frame.paint_colors(),
+                extended_rendition: true,
+                ..Projection::default()
+            };
+            let mut bytes = vec![3, 2, 1];
+            assert!(
+                try_scalar_row(&frame, 0, &mut projection, Some(&mut bytes), None)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(bytes, [3, 2, 1]);
+            assert_eq!(projection.text_bytes, 0);
+            if text.starts_with("\x1b[38;5;") {
+                assert!(matches!(
+                    pack_row(wire_row(&frame, 0, &mut projection).unwrap()),
+                    EncodedRow::Packed(_)
+                ));
+            }
+        }
+    }
+
     #[test]
     fn unicode_outside_plain_span_keeps_full_scalar_budget_and_legacy_bytes() {
         let budget = Arc::new(RetainedBytesBudget::new(JSON_WORKSPACE_BYTES));
@@ -2490,7 +2643,7 @@ mod tests {
                 };
                 let mut bytes = Vec::new();
                 assert!(
-                    try_plain_dense_span(&after, 0, &span, &mut projection, &mut bytes)
+                    try_plain_dense_span(&after, 0, Some(&span), &mut projection, &mut bytes)
                         .unwrap()
                         .is_some()
                 );
@@ -2525,7 +2678,8 @@ mod tests {
                 };
                 let mut untouched = vec![1, 2, 3];
                 assert_eq!(
-                    try_plain_dense_span(&after, 0, &span, &mut new_limit, &mut untouched).err(),
+                    try_plain_dense_span(&after, 0, Some(&span), &mut new_limit, &mut untouched)
+                        .err(),
                     Some(expected_error)
                 );
                 assert_eq!(untouched, [1, 2, 3]);
@@ -2571,7 +2725,7 @@ mod tests {
                 };
                 let mut bytes = vec![9, 8, 7];
                 assert!(
-                    try_plain_dense_span(&after, 0, &span, &mut projection, &mut bytes)
+                    try_plain_dense_span(&after, 0, Some(&span), &mut projection, &mut bytes)
                         .unwrap()
                         .is_some()
                 );
@@ -2604,7 +2758,7 @@ mod tests {
                 };
                 let mut untouched = vec![1, 2, 3];
                 assert_eq!(
-                    try_plain_dense_span(&after, 0, &span, &mut limited, &mut untouched)
+                    try_plain_dense_span(&after, 0, Some(&span), &mut limited, &mut untouched)
                         .err()
                         .as_deref(),
                     Some("terminal frame exceeds text limit")
@@ -2631,7 +2785,7 @@ mod tests {
             let mut projection = Projection::default();
             let mut bytes = vec![1, 2, 3];
             assert!(
-                try_plain_dense_span(&frame, 0, &(59..60), &mut projection, &mut bytes)
+                try_plain_dense_span(&frame, 0, Some(&(59..60)), &mut projection, &mut bytes)
                     .unwrap()
                     .is_none()
             );
