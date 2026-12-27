@@ -12,7 +12,7 @@ use jterm_core::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -47,7 +47,7 @@ pub(crate) struct Catalog {
     capacity: usize,
 }
 
-fn lock(directory: &Path) -> Result<File, String> {
+fn lock(directory: &Path) -> Result<crate::directory_lock::DirectoryLock, String> {
     if !directory.try_exists().map_err(|_| STORAGE)? {
         ensure_private_directory(directory).map_err(|_| STORAGE)?;
     }
@@ -61,9 +61,8 @@ fn lock(directory: &Path) -> Result<File, String> {
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
         return Err(STORAGE.into());
     }
-    dir.try_lock()
-        .map_err(|_| "Saved tasks are being updated in another window. Try again.")?;
-    Ok(dir)
+    crate::directory_lock::DirectoryLock::try_acquire(dir)
+        .map_err(|_| "Saved tasks are being updated in another window. Try again.".into())
 }
 
 fn path(directory: &Path, slot: Uuid) -> PathBuf {

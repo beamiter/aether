@@ -196,7 +196,7 @@ fn write(path: &Path, previous: &Desktop, settings: &Desktop) -> Result<(), &'st
     let parent = path.parent().ok_or(STORAGE)?;
     ensure_private_directory(parent).map_err(|_| STORAGE)?;
     let directory = File::open(parent).map_err(|_| STORAGE)?;
-    directory.try_lock().map_err(|_| STALE)?;
+    let _lock = crate::directory_lock::DirectoryLock::try_acquire(directory).map_err(|_| STALE)?;
     if &read(path)? != previous {
         return Err(STALE);
     }

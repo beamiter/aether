@@ -34,6 +34,7 @@ mod command_correction;
 mod command_history;
 #[cfg(target_os = "linux")]
 mod companion;
+mod directory_lock;
 #[cfg(target_os = "linux")]
 mod eva_task_attention;
 mod jvide_title;

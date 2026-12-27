@@ -135,8 +135,8 @@ pub(super) fn update_at<T>(
 ) -> Result<(Saved, T), String> {
     let dir = path.parent().ok_or("Missing configuration directory.")?;
     ensure_private_directory(dir).map_err(|e| e.to_string())?;
-    let lock = File::open(dir).map_err(|e| e.to_string())?;
-    lock.try_lock()
+    let dir_handle = File::open(dir).map_err(|e| e.to_string())?;
+    let _lock = crate::directory_lock::DirectoryLock::try_acquire(dir_handle)
         .map_err(|_| "Settings are being saved. Try again.")?;
     let previous = read_base(path)?;
     let (mut saved, current) = decode(path, previous.as_deref())?;

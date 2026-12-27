@@ -3,7 +3,7 @@ use super::{colors, resolve, Preview, Theme, DEFAULT};
 use jterm_core::snapshot_file::ensure_private_directory;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
@@ -49,7 +49,7 @@ fn build(draft: Draft) -> Result<Theme, String> {
     Ok(theme)
 }
 
-fn open_directory(directory: &Path) -> Result<File, String> {
+fn open_directory(directory: &Path) -> Result<crate::directory_lock::DirectoryLock, String> {
     const ACCESS: &str = "The themes directory must be owned by you and writable only by you.";
     if !directory.try_exists().map_err(|_| ACCESS)? {
         ensure_private_directory(directory).map_err(|_| ACCESS)?;
@@ -64,9 +64,8 @@ fn open_directory(directory: &Path) -> Result<File, String> {
     if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
         return Err(ACCESS.into());
     }
-    dir.try_lock()
-        .map_err(|_| "Themes are being updated in another window. Try again.")?;
-    Ok(dir)
+    crate::directory_lock::DirectoryLock::try_acquire(dir)
+        .map_err(|_| "Themes are being updated in another window. Try again.".into())
 }
 
 fn create(directory: &Path, draft: Draft) -> Result<Created, String> {
