@@ -1315,7 +1315,7 @@ test('a single active edit reuses plain warm tiles inside the dirty span only',(
  assert.deepEqual(mixed.words(),edit({scale:2,cold:9,software:true}).words());
 });
 
-for(const scale of [1,2])test(`consecutive active ${scale}x edits share a miss budget across different column ranges`,()=>{
+for(const scale of [1,2])test(`active ${scale}x edits share a miss budget across different column ranges`,()=>{
  const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
  const alphabet='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-';
  const line=raw.rows[0].map((cell,x)=>({...cell,text:alphabet[x%64]}));
@@ -1325,29 +1325,39 @@ for(const scale of [1,2])test(`consecutive active ${scale}x edits share a miss b
   h.g.getContextAttributes=()=>({willReadFrequently:software});
   paint(h.canvas,base,scale,undefined,options);
   h.draws.length=0;
-  const rows=spans.map(([index,first,length,cold])=>{
-   const cells=line.slice();
+  const rows=[];
+  for(const [index,first,length,cold] of spans){
+   if(rows.at(-1)?.index!==index)rows.push({index,cells:line.slice()});
+   const {cells}=rows.at(-1);
    for(let x=first;x<first+length;x++)cells[x]=x<first+cold?{...cells[x],text:'?'}:line[(x+7)%64];
-   return {index,cells};
-  });
+  }
   paint(h.canvas,deltaFrom(base,{rows}),scale,undefined,options);
   assert.equal(h.textureInk(),64,'edits cannot grow the atlas');
   return h;
  }
- const ranges=[[2,0,64,6],[3,11,32,6],[4,39,16,4]];
- const fast=edit(ranges),fallback=edit(ranges,true);
- assert.equal(fast.ink(),16);
- assert.equal(fallback.ink(),112);
- assert.deepEqual(fast.words(),fallback.words());
- for(const [,,,,x,y,width] of fast.draws){
-  const [,first,length,cold]=ranges[y/24-2];
-  assert.ok(x>=(first+cold)*12&&x+width<=(first+length)*12);
+ const consecutive=[[2,0,64,6],[3,11,32,6],[4,39,16,4]];
+ const disjoint=[[2,0,32,6],[2,40,32,6],[6,39,16,4]];
+ for(const [ranges,native,expected] of [
+  [consecutive,112,16],
+  [[consecutive[0],consecutive[2]],80,scale===1?10:80],
+  [disjoint,80,scale===1?16:80],
+ ]){
+  const fast=edit(ranges),fallback=edit(ranges,true);
+  assert.equal(fast.ink(),expected);
+  assert.equal(fallback.ink(),native);
+  assert.deepEqual(fast.words(),fallback.words());
+  for(const [,,,,x,y,width] of fast.draws){
+   assert.ok(ranges.some(([index,first,length,cold])=>y===index*24&&
+    x>=(first+cold)*12&&x+width<=(first+length)*12),'blits stay within one edited span');
+  }
  }
  for(const spans of [
-  [[2,0,64,7],...ranges.slice(1)], // seventeenth miss
-  [ranges[0],[3,11,32,9]],         // too few hits on the second row
-  [ranges[0],[3,11,15,0]],         // one short span
-  [ranges[0],ranges[2]],           // untouched row between edits
+  [[2,0,64,7],...consecutive.slice(1)], // seventeenth miss
+  [consecutive[0],[3,11,32,9]],         // too few hits on the second row
+  [consecutive[0],[3,11,15,0]],         // one short span
+  [[2,0,32,7],...disjoint.slice(1)],    // same budget across gaps
+  [disjoint[0],[2,40,32,9]],            // too few hits in the second span
+  [disjoint[0],[2,40,15,1]],            // a separated short span
  ])assert.equal(edit(spans).draws.length,0);
 });
 

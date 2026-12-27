@@ -523,17 +523,17 @@ function canMixInk(canvas, source) {
     canvas.width*canvas.height > SMALL_SURFACE_MAX_PIXELS;
 }
 
-function canMixEditedInk(g, frame, damage) {
-  // Consecutive rows may cover different columns, but each must have
-  // one substantial text span. Exclude scattered and image repairs.
+function canMixEditedInk(g, frame, damage, scale) {
+  // Each span has its own hit threshold and blits stop at its edges.
+  // At 2× scattered tile copies can cost more than drawing the text.
   return !frame.selection && damage.every(({y,first,last},i)=>
-    y === damage[0].y+i && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
+    (scale === 1 || y === damage[0].y+i) && last-first >= WARM_GLYPH_ATLAS_MIN_DAMAGE &&
     !frame.rows[y].imageSlices?.length) && defaultInkContext(g);
 }
 
 function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
   const edit1x = activeEdit && scale === 1;
-  if (edit1x && !canMixEditedInk(g,frame,damage)) return null;
+  if (edit1x && !canMixEditedInk(g,frame,damage,scale)) return null;
   const cache = glyphCanvases.get(canvas.ownerDocument);
   const layout = matchingGlyphLayout(cache, canvas, g, scale, paper);
   if (!layout) return null;
@@ -557,7 +557,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
       if (pos === undefined) {
         if (++totalMisses > 16) return null;
         if (totalMisses === 1 && !edit1x) {
-          if (!defaultScroll && (!activeEdit || !canMixEditedInk(g,frame,damage))) return null;
+          if (!defaultScroll && (!activeEdit || !canMixEditedInk(g,frame,damage,scale))) return null;
           if (!canMixInk(canvas,source)) return null;
           // Multi-line scrolls may mix ink only in a contiguous band of
           // complete rows. Never include scattered cursor or stroke repairs.
@@ -572,7 +572,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
       slots ??= rentSlots(frame.cols * frame.rows.length);
       slots[y*frame.cols+x] = pos+1;
     }
-    // Require enough hits on every row. Styled glyphs and curved
+    // Require enough hits in every span. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
     if (hits < 3*misses || (styled && (edit1x || totalMisses))) return null;
   }
