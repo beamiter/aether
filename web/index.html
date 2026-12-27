@@ -725,6 +725,7 @@
         <span id="codex-ide-find-status" role="status"></span>
         <button type="button" id="codex-ide-find-prev" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
         <button type="button" id="codex-ide-find-next" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
+        <button type="button" id="codex-ide-find-results-toggle" title="Browse matching messages (↑ or ↓ in Find)" aria-controls="codex-ide-find-results" aria-expanded="false" disabled>Results</button>
         <button type="button" id="codex-ide-find-go" title="Leave search at this match (Alt+Enter)" aria-controls="codex-ide-entries" aria-keyshortcuts="Alt+Enter" disabled>Go to match</button>
         <button type="button" id="codex-ide-find-clear" title="Clear search and restore reading position" disabled>Clear</button>
         <button type="button" id="codex-ide-find-close" aria-label="Close search" title="Close search (Esc)">×</button>
@@ -747,6 +748,15 @@
       <pre id="codex-ide-plan" hidden aria-label="Active Codex plan"></pre>
     </div>
     <div id="codex-ide-entries" aria-label="Codex conversation" tabindex="0"></div>
+    <aside id="codex-ide-find-results" aria-label="Matching messages" hidden>
+      <header>
+        <span id="codex-ide-find-page" role="status"></span>
+        <button type="button" id="codex-ide-find-earlier" aria-label="Previous page of messages" title="Previous page (Page Up)">↑</button>
+        <button type="button" id="codex-ide-find-later" aria-label="Next page of messages" title="Next page (Page Down)">↓</button>
+        <button type="button" id="codex-ide-find-back" aria-label="Close results" title="Back to Find (Esc)">×</button>
+      </header>
+      <div id="codex-ide-find-list" role="group" aria-label="Search results"></div>
+    </aside>
     <aside id="codex-ide-files-pane" hidden aria-label="Conversation files">
       <header>
         <strong>Conversation files</strong>
