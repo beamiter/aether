@@ -2007,6 +2007,21 @@ impl LiveBridge {
         self.close_with_handoff(epoch, |_| {})
     }
 
+    /// Keep a test PTY's slot accounted for until the OS releases its child.
+    /// Production close always hands off immediately to the runtime reaper.
+    #[cfg(any(test, feature = "pty-fixtures"))]
+    #[track_caller]
+    pub fn close_shell_fixture(&mut self, epoch: u32) -> Result<CloseStatus, String> {
+        self.close_with_handoff(epoch, |session| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while session.cleanup_pending() {
+                assert!(Instant::now() < deadline, "PTY child cleanup timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(session.is_exited(), "PTY child was not reaped");
+        })
+    }
+
     fn close_with_handoff(
         &mut self,
         epoch: u32,

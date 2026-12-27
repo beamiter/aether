@@ -119,6 +119,7 @@ fn assert_snapshot_recovery_and_attach_keep_exact_lease_and_receipt(frame_versio
     let _case = RECOVERY_CASES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -174,6 +175,7 @@ fn assert_snapshot_recovery_and_attach_keep_exact_lease_and_receipt(frame_versio
 
 #[test]
 fn remote_tab_rejects_mixed_launch_authority_before_resolving_a_host() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -212,6 +214,7 @@ fn remote_tab_rejects_mixed_launch_authority_before_resolving_a_host() {
 
 #[test]
 fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -331,6 +334,7 @@ fn local_tab_activation_rotates_the_lease_after_an_ack_and_retries_exactly() {
 
 #[test]
 fn local_ssh_switch_parks_exact_writer_until_its_new_snapshot_is_acknowledged() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -368,6 +372,7 @@ fn local_ssh_switch_parks_exact_writer_until_its_new_snapshot_is_acknowledged() 
 
 #[test]
 fn split_poll_observes_inactive_geometry_without_transferring_resize_authority() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -412,6 +417,7 @@ fn split_poll_observes_inactive_geometry_without_transferring_resize_authority()
 
 #[test]
 fn ssh_terminal_ipc_rejects_foreign_windows_and_unadmitted_commands() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -444,6 +450,7 @@ fn ssh_terminal_ipc_rejects_foreign_windows_and_unadmitted_commands() {
 
 #[test]
 fn remote_desktop_ipc_validates_window_generation_and_control_scope() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -554,6 +561,7 @@ fn remote_desktop_ipc_validates_window_generation_and_control_scope() {
 
 #[test]
 fn command_dispatch_returns_while_backend_lock_is_busy() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -592,6 +600,7 @@ fn command_dispatch_returns_while_backend_lock_is_busy() {
 
 #[test]
 fn tauri_ipc_real_pty_lifecycle_and_wire_contract() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -900,6 +909,7 @@ printf '%s' "$$" > {written}
         ),
     )
     .unwrap();
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -1123,6 +1133,7 @@ printf '%s' "$$" > {written}
 
 #[test]
 fn three_local_tabs_keep_physical_geometry_and_observers_cannot_resize() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
@@ -1247,6 +1258,7 @@ fn three_local_tabs_keep_physical_geometry_and_observers_cannot_resize() {
 
 #[test]
 fn notification_preferences_accept_frontend_field_names_and_reject_invalid_thresholds() {
+    let _slot = crate::local_sessions::fixture::reserve();
     let app = super::application(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();

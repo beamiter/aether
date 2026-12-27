@@ -97,7 +97,7 @@ mod tests {
     use super::*;
     use companion_host::{workspace_review::Review, Request};
     use std::{
-        sync::{Arc, Mutex},
+        sync::Arc,
         time::{Duration, Instant},
     };
     use tauri_terminal_frame_bridge::{protocol_v4::Counter, SnapshotFormat};
@@ -130,7 +130,7 @@ mod tests {
     fn real_failed_command_becomes_a_reviewed_log_before_any_question() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let owner = sessions
             .open_in_directory(

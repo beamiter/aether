@@ -4,6 +4,9 @@ version = "0.0.1"
 edition = "2021"
 default-run = "tauri-terminal-frame-bridge"
 
+[features]
+pty-fixtures = []
+
 [dependencies]
 jterm_media = { features = ["ffmpeg"], git = "https://github.com/beamiter/jterm_core", rev = "6a157a40c24f9c3052334b75f84e0ea0cf29ad85" }
 base64 = "0.22"

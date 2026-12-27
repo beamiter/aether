@@ -43,6 +43,7 @@ companion-protocol = { path = "../vendor/companion-protocol" }
 companion-client = { path = "../vendor/companion-client" }
 
 [dev-dependencies]
+tauri-terminal-frame-bridge = { path = "../bridge", features = ["pty-fixtures"] }
 tauri = { version = "2", features = ["test"] }
 
 [patch.crates-io]

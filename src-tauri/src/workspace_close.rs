@@ -366,7 +366,7 @@ mod tests {
     fn local_only_commit_rechecks_new_input_and_consumes_denied_approvals() {
         tauri::async_runtime::block_on(async {
             let state = Arc::new(Mutex::new(State::default()));
-            let local = Arc::new(Mutex::new(LocalSessions::default()));
+            let (_slot, local) = crate::local_sessions::fixture::desktop();
             let remote = Arc::new(Mutex::new(crate::ssh_terminal::SshTerminal::default()));
             let owner = local
                 .lock()
@@ -459,7 +459,7 @@ mod tests {
     fn a_missing_ssh_target_leaves_local_owner_live_and_local_commit_is_one_use() {
         tauri::async_runtime::block_on(async {
             let state = Arc::new(Mutex::new(State::default()));
-            let local = Arc::new(Mutex::new(LocalSessions::default()));
+            let (_slot, local) = crate::local_sessions::fixture::desktop();
             let remote = Arc::new(Mutex::new(crate::ssh_terminal::SshTerminal::default()));
             let weak = Arc::downgrade(&local);
             let owner = run_bridge(local.clone(), move |local| {

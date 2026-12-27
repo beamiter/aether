@@ -10,6 +10,8 @@ mod command_history;
 mod companion;
 mod directories;
 mod execution_journal;
+#[cfg(test)]
+pub(crate) mod fixture;
 mod history;
 mod notifications;
 mod reload_writers;
@@ -1901,7 +1903,11 @@ impl LocalSessions {
         // epoch if recovery has since rotated its view generation.
         let (closed, result) = self.registry.close(&owner.session, |owned| {
             let epoch = owned.bridge.validate_session(owner)?;
-            owned.bridge.close(epoch)
+            #[cfg(test)]
+            let close = LiveBridge::close_shell_fixture;
+            #[cfg(not(test))]
+            let close = LiveBridge::close;
+            close(&mut owned.bridge, epoch)
         })?;
         self.forget_activation(&owner.session);
         if let Some(history) = closed.history {

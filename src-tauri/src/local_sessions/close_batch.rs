@@ -284,7 +284,7 @@ mod tests {
     }
     #[test]
     fn grouped_close_keeps_the_identity_of_each_parked_terminal_in_caller_order() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -309,7 +309,7 @@ mod tests {
     }
     #[test]
     fn cancellation_and_one_use_commit_keep_exact_parked_targets() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -341,7 +341,7 @@ mod tests {
     }
     #[test]
     fn stale_target_and_idle_becoming_busy_close_none() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -427,7 +427,7 @@ mod tests {
     }
     #[test]
     fn vanished_target_expiry_and_old_tokens_never_consume_new_approval() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -461,7 +461,7 @@ mod tests {
     }
     #[test]
     fn confirmed_foreground_job_replacement_invalidates_whole_batch() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -526,7 +526,7 @@ mod tests {
     }
     #[test]
     fn same_foreground_job_gaining_a_child_invalidates_the_whole_batch() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);
@@ -650,7 +650,7 @@ mod tests {
     }
     #[test]
     fn resolver_refreshes_parked_generations_without_activation_or_grant_mutation() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let mut sessions = local.lock().unwrap();
         let first = terminal(&mut sessions, &local);
         let second = terminal(&mut sessions, &local);

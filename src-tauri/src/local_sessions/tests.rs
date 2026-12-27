@@ -1,6 +1,6 @@
-use super::{LocalSessions, Registry, MAX_LOCAL_SHELLS};
+use super::{fixture::desktop, LocalSessions, Registry, MAX_LOCAL_SHELLS};
 use std::{
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::Ordering, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -38,7 +38,7 @@ fn agent_cli_requires_an_explicit_choice_and_clean_local_tab_request() {
         );
     }
 
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let request = || super::TabActivation {
@@ -129,7 +129,7 @@ fn agent_cli_uses_the_live_directory_and_replays_only_the_same_launch() {
         ),
         (AgentCli::ResumeAgy, "agy", "1|--continue"),
     ] {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = desktop();
         let shared = Arc::downgrade(&local);
         let mut sessions = local.lock().unwrap();
         let owner = sessions
@@ -282,7 +282,7 @@ fn remote_shell_keeps_its_identity_and_never_grants_local_access() {
         remote_host: Some(host(0, &revision)),
         ..fresh_options()
     };
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let original = sessions
@@ -411,7 +411,7 @@ fn remote_shell_keeps_its_identity_and_never_grants_local_access() {
 
 #[test]
 fn pane_directory_queries_can_skip_parked_shells() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let parked_directory = tempfile::tempdir().unwrap();
     let visible_directory = tempfile::tempdir().unwrap();
@@ -459,7 +459,7 @@ fn pane_directory_queries_can_skip_parked_shells() {
 
 #[test]
 fn explicit_fresh_local_preserves_default_files_guards_and_has_one_pending_receipt() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let directory = tempfile::tempdir().unwrap();
     let mut sessions = local.lock().unwrap();
@@ -599,7 +599,7 @@ fn explicit_fresh_local_preserves_default_files_guards_and_has_one_pending_recei
 
 #[test]
 fn fresh_activation_replays_only_for_the_current_reader() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let open = |sessions: &mut LocalSessions| {
@@ -627,7 +627,7 @@ fn fresh_activation_replays_only_for_the_current_reader() {
 
 #[test]
 fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     for epoch in 1..=MAX_LOCAL_SHELLS as u32 {
@@ -691,7 +691,7 @@ fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() 
 #[test]
 fn grouped_reload_is_one_use_and_only_restores_native_parked_permissions() {
     for confirmed in [false, true] {
-        let shared = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, shared) = desktop();
         let mut sessions = shared.lock().unwrap();
         let owner = sessions
             .open(
@@ -728,7 +728,7 @@ fn grouped_reload_is_one_use_and_only_restores_native_parked_permissions() {
 
 #[test]
 fn pty_local_actions_require_the_current_writable_attachment() {
-    let shared = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, shared) = desktop();
     let mut sessions = shared.lock().unwrap();
     let format = SnapshotFormat::Channel;
     let owner = sessions
@@ -757,7 +757,7 @@ fn pty_local_actions_require_the_current_writable_attachment() {
 
 #[test]
 fn reload_inventory_keeps_exact_retained_local_identity_only() {
-    let shared = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, shared) = desktop();
     let mut sessions = shared.lock().unwrap();
     let owner = sessions
         .open(
@@ -837,7 +837,7 @@ head -c 3 > "$HOME/read"
     };
     let home = PathBuf::from(path);
     for (detach, raw) in [(true, false), (false, true), (false, false)] {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = desktop();
         let shared = Arc::downgrade(&local);
         let owner = local
             .lock()
@@ -923,7 +923,7 @@ fn saved_preferences_apply_to_each_fresh_local_pty() {
         return;
     }
     assert_eq!(crate::appearance::saved_preferences().font_size, 22);
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let mut sessions = local.lock().unwrap();
     for _ in 0..2 {
         let owner = sessions
@@ -971,7 +971,7 @@ fn saved_preferences_apply_to_each_fresh_local_pty() {
 
 #[test]
 fn close_work_roster_and_guard_cover_real_exec_replaced_local_shell() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let owner = sessions
@@ -1026,7 +1026,7 @@ fn close_work_roster_and_guard_cover_real_exec_replaced_local_shell() {
 
 #[test]
 fn passive_mixed_pane_observation_uses_only_exact_retired_writer_receipt() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let owner = sessions
@@ -1101,7 +1101,7 @@ fn passive_mixed_pane_observation_uses_only_exact_retired_writer_receipt() {
 
 #[test]
 fn theme_defaults_apply_to_retained_and_future_local_ptys() {
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let format = SnapshotFormat::Channel.into();
     let colors = crate::appearance::colors(&jterm_core::theme::Theme::builtin_dracula());
@@ -1173,7 +1173,7 @@ fn theme_defaults_apply_to_retained_and_future_local_ptys() {
 fn idle_detached_pty_wakes_to_deliver_output_and_exit() {
     let fixture = tempfile::tempdir().unwrap();
     let release = fixture.path().join("release");
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let format = SnapshotFormat::Channel.into();
     let owner = {
@@ -1327,7 +1327,7 @@ fn initial_shell_grid_validates_bounds_and_preserves_legacy_default() {
 #[test]
 fn initial_shell_grid_is_applied_before_the_first_snapshot_only() {
     use super::{InitialGrid, OpeningViewport, ViewportPixels};
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let shared = Arc::downgrade(&local);
     let mut sessions = local.lock().unwrap();
     let viewport = Some(OpeningViewport {
@@ -1385,7 +1385,7 @@ fn initial_shell_grid_is_applied_before_the_first_snapshot_only() {
 #[test]
 fn initial_shell_grid_without_opt_in_preserves_strict_attachment() {
     use super::{InitialGrid, OpeningViewport, ViewportPixels};
-    let local = Arc::new(Mutex::new(LocalSessions::default()));
+    let (_slot, local) = desktop();
     let mut sessions = local.lock().unwrap();
     let viewport = OpeningViewport {
         pixels: ViewportPixels {

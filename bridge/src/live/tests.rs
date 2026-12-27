@@ -6,16 +6,7 @@ mod jvide;
 // Keep the ticket through teardown for fixtures that launch several shells.
 #[track_caller]
 fn close_shell_fixture(bridge: &mut LiveBridge, epoch: u32) {
-    bridge
-        .close_with_handoff(epoch, |session| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while session.cleanup_pending() {
-                assert!(Instant::now() < deadline, "PTY child cleanup timed out");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(session.is_exited(), "PTY child was not reaped");
-        })
-        .unwrap();
+    bridge.close_shell_fixture(epoch).unwrap();
 }
 
 #[test]

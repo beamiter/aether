@@ -653,13 +653,9 @@ impl LocalStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_sessions::{LocalSessions, TabActivation};
+    use crate::local_sessions::TabActivation;
     use serde_json::Value;
-    use std::{
-        ffi::OsString,
-        fmt::Write as _,
-        sync::{mpsc, Mutex},
-    };
+    use std::{ffi::OsString, fmt::Write as _, sync::mpsc};
     use tauri_terminal_frame_bridge::SnapshotFormat;
 
     #[test]
@@ -995,7 +991,7 @@ mod tests {
                 serde_json::from_str(packet["frame"].as_str().unwrap()).unwrap()
             }
         };
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let shared = Arc::downgrade(&local);
         let mut sessions = local.lock().unwrap();
         let first = sessions
@@ -1205,7 +1201,7 @@ mod tests {
 
     #[test]
     fn a_slow_channel_holds_one_issued_frame_while_a_real_pty_drains() {
-        let local = Arc::new(Mutex::new(LocalSessions::default()));
+        let (_slot, local) = crate::local_sessions::fixture::desktop();
         let owner = local
             .lock()
             .unwrap()
