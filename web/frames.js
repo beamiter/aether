@@ -169,7 +169,7 @@ const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
 // Small WebKit surfaces can use different text antialiasing below 128²
-// pixels. Never mix their tiles with native text in a newly exposed row.
+// pixels. Never mix their tiles with native text in a changed row.
 const MIXED_INK_MIN_PIXELS = 128 * 128;
 const GLYPH_ATLAS_SAMPLE = 768;
 const paintPalette = createPalettePainter();
@@ -518,13 +518,21 @@ function matchingGlyphLayout(cache, canvas, g, scale, paper,
     layout.textAlign === g.textAlign && layout.direction === g.direction ? layout : undefined;
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
+function canMixInk(canvas, source) {
+  return source.width*source.height >= MIXED_INK_MIN_PIXELS &&
+    canvas.width*canvas.height >= MIXED_INK_MIN_PIXELS;
+}
+
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper, allowMisses, edit) {
   const cache = glyphCanvases.get(canvas.ownerDocument);
   const layout = matchingGlyphLayout(cache, canvas, g, scale, paper);
   if (!layout) return null;
   const {source} = cache;
   const width = CELL_WIDTH*scale, height = CELL_HEIGHT*scale, columns = GLYPH_ATLAS_COLUMNS;
   if (source.width !== width*columns || layout.used > source.height/height*columns) return null;
+  // An edit can sit directly beside text painted without the atlas. Keep
+  // the same antialiasing guards even when every edited glyph was cached.
+  if (edit && !canMixInk(canvas,source)) return null;
   // The layout already maps keys to final texture positions. Put those
   // positions (+1 for the empty sentinel) straight into the scratch grid.
   // Never repack tiles or append misses while drawing a small update.
@@ -537,10 +545,9 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
       if (key === undefined) continue;
       const pos = layout.byKey.get(key);
       if (pos === undefined) {
-        if (!defaultScroll || ++totalMisses > 16) return null;
-        if (totalMisses === 1) {
-          if (source.width*source.height < MIXED_INK_MIN_PIXELS ||
-              canvas.width*canvas.height < MIXED_INK_MIN_PIXELS) return null;
+        if (!allowMisses || ++totalMisses > 16) return null;
+        if (totalMisses === 1 && !edit) {
+          if (!canMixInk(canvas,source)) return null;
           // Multi-line scrolls may mix ink only in a contiguous band of
           // complete rows. Never include scattered cursor or stroke repairs.
           if (damage.length > 1 && !damage.every((span,i)=>span.y === damage[0].y+i &&
@@ -556,7 +563,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
     }
     // Require enough hits on every row. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
-    if (hits < 3*misses || (totalMisses && styled)) return null;
+    if (hits < 3*misses || (styled && (edit || totalMisses))) return null;
   }
   if (!slots || cache.layout !== layout) return null;
   const texture = source.getContext('2d');
@@ -567,7 +574,11 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
   return {slots,warm:{source,width,height,columns}};
 }
 
-function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll) {
+function defaultInkContext(g) {
+  return cellBoundedCursorContext(g) && g.getContextAttributes?.()?.willReadFrequently === false;
+}
+
+function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
   const document = canvas.ownerDocument;
   if (!document || typeof g.drawImage !== 'function' ||
       g.globalAlpha !== 1 || g.globalCompositeOperation !== 'source-over') return null;
@@ -575,8 +586,11 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll) {
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
     if (damagedCells < WARM_GLYPH_ATLAS_MIN_DAMAGE) return null;
-    return scale === 2 || (scale === 1 && defaultScroll)
-      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll) : null;
+    const edit = activeEdit && scale === 1 && damage.length === 1 && !frame.selection &&
+      !frame.rows[damage[0].y].imageSlices?.length && defaultInkContext(g);
+    const allowMisses = defaultScroll || edit;
+    return scale === 2 || (scale === 1 && allowMisses)
+      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,allowMisses,edit) : null;
   }
 
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
@@ -1084,7 +1098,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Default active grids can mix native and cached ink. WebKit's
   // readback-optimized surface uses different font antialiasing.
   const defaultScroll = copy && cursorLayer && options?.ownedOpaqueContext === true && mergeBackgrounds &&
-    cellBoundedCursorContext(g) && g.getContextAttributes?.()?.willReadFrequently === false;
+    defaultInkContext(g);
   const singleScroll = defaultScroll && scale === 1 && paper === undefined &&
     move.count === rows.length-1 && move.from+move.to === 1 && damage.length === 1 &&
     damage[0].y === (move.to ? 0 : rows.length-1) && damage[0].first >= 0 &&
@@ -1116,7 +1130,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // its own offscreen contexts, and each styled glyph restores this state.
   g.font = TERMINAL_FONT; g.textBaseline = 'top';
   // Integer backing pixels allow a pixel-for-pixel copy of a glyph tile.
-  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,defaultScroll) : null;
+  const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,defaultScroll,
+    !full && !copy && cursorLayer && options?.ownedOpaqueContext === true) : null;
   const drawTiles = plan && !plan.warm && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
   const batched = drawTiles && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
   const canvasAtlas = plan?.warm || (drawTiles && !batched && drawTiles(plan.tiles));

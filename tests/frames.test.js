@@ -1261,6 +1261,50 @@ test('active 1x scroll reuses complete mixed-width rows only from a matching def
  assert.equal(scroll(undefined,moved(missing)).ink(),70,'tiny atlases cannot mix native and cached ink');
 });
 
+test('a single active 1x edit reuses plain warm tiles inside the dirty span only',()=>{
+ const owner={session:'edit',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
+  cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
+ function edit({opts=options,software=false,cold=0,tiny=false,style=0,scatter=false,lost=false,length=40}={}){
+  const cell=(text,width=1)=>({text,width,style,foreground:'#ffffff',background:'#112233'});
+  const content=tiny?Array(40).fill(cell('X')):[...Array.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',t=>cell(t)),
+   cell('界',2),cell(' ',0),cell('e\u0301'),cell('!')];
+  const line={wrapped:false,cells:[...Array(20).fill(cell('A')),...content,...Array(20).fill(cell('B'))]};
+  const old={...line,cells:line.cells.slice()};
+  old.cells.fill(cell(' '),20,20+length);
+  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,rows:[...Array(7).fill(line),old]}),owner);
+  const changed={...line,cells:line.cells.slice()};
+  changed.cells.fill(cell('?'),20,20+cold);
+  if(scatter)changed.cells[75]=cell('A');
+  const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
+   base_revision:'1',rows:[{index:7,row:changed}]}),owner);
+  const h=atlasModel();
+  h.g.getContextAttributes=()=>({willReadFrequently:software});
+  paint(h.canvas,base,1,undefined,opts);
+  const warmed=h.textureInk();
+  if(lost)h.loseTexture();
+  h.draws.length=0;
+  paint(h.canvas,after,1,undefined,opts);
+  assert.equal(h.textureInk(),warmed,'an edit never repacks the texture');
+  return h;
+ }
+ for(const cold of [0,1,9]){
+  const fast=edit({cold}),fallback=edit({cold,software:true});
+  assert.deepEqual(fast.words(),fallback.words());
+  assert.equal(fast.ink(),cold);
+  assert.equal(fallback.ink(),39);
+  assert.ok(fast.draws.length>0&&fast.draws.length<8);
+  for(const [,,,,x,y,width] of fast.draws){
+   assert.equal(y,7*24);
+   assert.ok(x>=(20+cold)*12&&x+width<=60*12);
+  }
+ }
+ for(const settings of [{lost:true},{opts:{ownedOpaqueContext:true}},{opts:{cursorLayer:true}},
+   {style:1},{tiny:true},{length:15},{scatter:true},{cold:10}]){
+  assert.equal(edit(settings).draws.length,0,'native fallback for '+JSON.stringify(settings));
+ }
+});
+
 test('active scrolling draws isolated misses natively without joining strips across them',()=>{
  const owner={session:'partial',epoch:1};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
