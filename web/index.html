@@ -2189,6 +2189,7 @@
     <svg class="ui-icon" aria-hidden="true"><use href="#icon-branch"></use></svg>
     <h2 id="git-heading">Git changes</h2>
     <bdi id="git-branch"></bdi>
+    <button id="git-find-toggle" type="button" title="Find in diff (F3)" aria-label="Find in diff" aria-controls="git-find" aria-expanded="false" aria-keyshortcuts="F3"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
     <button id="git-refresh" type="button" title="Refresh changes (F5)" aria-label="Refresh changes" aria-keyshortcuts="F5"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
     <button id="git-dismiss" type="button" title="Close (Esc)" aria-label="Close Git changes" autofocus><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </header>
@@ -2208,12 +2209,25 @@
     <section aria-label="Selected file">
       <div class="git-file-heading"><bdi id="git-filename"></bdi><span id="git-counts"></span>
         <div id="git-hunks" role="group" aria-label="Jump between changes" hidden>
-          <button type="button" id="git-previous" title="Previous change" aria-label="Previous change"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+          <button type="button" id="git-previous" title="Previous change (Shift+F7)" aria-label="Previous change" aria-keyshortcuts="Shift+F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
           <output id="git-position" aria-label="Current change"></output>
-          <button type="button" id="git-next" title="Next change" aria-label="Next change"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+          <button type="button" id="git-next" title="Next change (F7)" aria-label="Next change" aria-keyshortcuts="F7"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
         </div>
         <button id="git-wrap" type="button" aria-pressed="true" title="Wrap long lines">Wrap</button>
         <button id="git-baseline" type="button" aria-pressed="false" hidden>Compare with main</button>
+      </div>
+      <div id="git-find" role="search" aria-label="Search displayed diff" hidden>
+        <input id="git-find-query" type="search" placeholder="Find in diff…" maxlength="512" autocomplete="off" spellcheck="false" aria-label="Find in diff" aria-controls="git-patch">
+        <select id="git-find-scope" aria-label="Diff lines to search">
+          <option value="all">All lines</option>
+          <option value="add">Added</option>
+          <option value="remove">Removed</option>
+        </select>
+        <button type="button" id="git-find-case" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
+        <output id="git-find-count" aria-label="Current match in displayed diff"></output>
+        <button type="button" id="git-find-previous" title="Previous match (Shift+F3)" aria-label="Previous match in diff" aria-keyshortcuts="Shift+F3" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+        <button type="button" id="git-find-next" title="Next match (F3)" aria-label="Next match in diff" aria-keyshortcuts="F3" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+        <button type="button" id="git-find-close" title="Close search (Esc)" aria-label="Close diff search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
       </div>
       <p id="git-message" role="status"></p>
       <div id="git-patch" data-wrap="true" tabindex="0" role="region" aria-label="Unified diff"></div>

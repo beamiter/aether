@@ -325,6 +325,13 @@ loaded paths by group, including untracked files and conflicts. Use the
 arrow keys to browse and Enter to open a diff. Filtering keeps the current
 preview in place. `F5` refreshes the Git snapshot and preserves the filters.
 
+Press `F3` to find literal text in the displayed diff. Search all lines,
+additions or deletions, and use **Aa** to match case. `F3` and `Shift+F3`
+step through up to 4,096 matches. The query follows the file you select
+until you close the search or leave Git review. `F7` and `Shift+F7` jump
+between change blocks. Very long lines scroll horizontally even with
+**Wrap** on.
+
 For a remote PTY, run `aether-terminal-host serve` on the Linux host and use
 **Open SSH shell** with an OpenSSH host alias or `user@host`. The same terminal
 view displays local and SSH cell updates. After an SSH interruption, **Recover

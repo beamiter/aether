@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installGitReview,patchLines} from '../web/git-review.js';
+import {findPatchMatches} from '../web/git-patch-search.js';
 
 test('unified hunks track both line numbers, distinguishing file headers from edited text',()=>{
   const result=patchLines('diff --git a/a b/a\nindex abc..def\n--- a/a\n+++ b/a\n@@ -3,2 +3,2 @@\n shared\n--- old\n+++ new\n@@ -19,0 +20 @@\n+<script>\u202e\n\\ No newline at end of file\n');
@@ -20,7 +21,7 @@ test('the patch limit counts rendered rows and preserves non-text Git metadata',
   assert.equal(patchLines('Binary files a/a and b/a differ\n').rows[0].kind,'meta');
 });
 
-function harness(){
+function harness(defaultView){
   const pending=[];
   const elements=new Map();
   function create(tag){
@@ -28,6 +29,7 @@ function harness(){
       addEventListener(name,fn){this.handlers[name]=fn;},
       setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},
       focus(){document.activeElement=this;},select(){this.selected=true;},
+      scrollIntoView(options){this.scroll=options;},
       contains(child){return this.children.includes(child);},
       showModal(){this.open=true;},close(){this.open=false;this.handlers.close?.();},
       querySelector(){return this.label??=create();},
@@ -38,8 +40,9 @@ function harness(){
     if(!elements.has(id))elements.set(id,create());
     return elements.get(id);
   };
-  const document={body:create('body'),getElementById:get,createElement:create,addEventListener(){},dispatchEvent(){}};
+  const document={defaultView,body:create('body'),getElementById:get,createElement:create,addEventListener(){},dispatchEvent(){}};
   get('git-hunks').append(get('git-previous'),get('git-next'));
+  get('git-find').append(get('git-find-query'),get('git-find-case'),get('git-find-scope'));
   let active={session:'a',epoch:3},focused=0;
   const review=installGitReview(document,{getOwner:()=>active,
     invoke:(name,args)=>new Promise((resolve,reject)=>pending.push({name,args,resolve,reject})),
@@ -201,6 +204,7 @@ test('preedit and the GTK commit gap suppress stale clicks and keys, privacy ret
   h.input('位置');
   assert.equal(h.buttons().length,4);
   input.handlers.compositionend({data:''});
+  assert.equal(h.key('Escape'),true);
   h.input('位置 Map');
   h.key('Enter');
   h.key('F5');
@@ -320,4 +324,169 @@ test('a failed Git read retires focus with the file list but leaves unrelated co
   h.pending.at(-1).reject(new Error('Git failed.'));
   await tick();
   assert.equal(h.document.activeElement,kind);
+});
+
+test('diff search uses literal Unicode text and preserves displayed offsets and change kinds',()=>{
+  const {rows}=patchLines('@@ -1,2 +1,2 @@\n-İ🧭 MäP[1].中\n+🧭 mäp[1].中 MäP[1].中\n MäP[1].中\n');
+  const term='MäP[1].中';
+  const matches=(...options)=>findPatchMatches(rows,term,...options).hits.map(({row,start,end})=>
+    [row.kind,start,row.text.slice(start,end)]);
+  assert.deepEqual(matches('remove'),[['remove',5,term]]);
+  assert.deepEqual(matches('add'),[['add',4,'mäp[1].中'],['add',13,term]]);
+  assert.deepEqual(matches('all',true),[['remove',5,term],['add',13,term],['context',1,term]]);
+  assert.equal(findPatchMatches(rows,'[1].').hits.length,4);
+  assert.equal(findPatchMatches(rows,'🧭').hits.length,2);
+  const special='\\.*+?^$()[]{}|';
+  assert.equal(findPatchMatches([{text:special}],special).hits.length,1);
+});
+
+test('diff search reports only visible rows and caps dense matches without treating the exact limit as clipped',()=>{
+  const {rows}=patchLines('@@ -1 +1 @@\n-old\n+new\n',2);
+  assert.equal(findPatchMatches(rows,'new').hits.length,0);
+  for(const query of ['','x'.repeat(513)])assert.equal(findPatchMatches([{text:'x'.repeat(520)}],query).hits.length,0);
+  const dense=[{text:'a'.repeat(4096)}];
+  assert.equal(findPatchMatches(dense,'a').truncated,false);
+  const result=findPatchMatches([...dense,{text:'a'}],'a');
+  assert.equal(result.hits.length,4096);
+  assert.ok(result.truncated);
+});
+
+const twoHunks={...changes,patch:'@@ -1 +1 @@\n-Old value\n+New value\n@@ -50 +50 @@\n-Old\n+VALUE\n'};
+async function withDiff(defaultView){
+  const h=harness(defaultView);
+  h.review.open();
+  h.pending[0].resolve(twoHunks);
+  await tick();
+  const find=id=>h.get('git-find-'+id);
+  const query=value=>{find('query').value=value;find('query').handlers.input({});};
+  return {...h,find,query,count:()=>find('count').textContent};
+}
+
+test('F3 and Enter wrap in the active diff without opening files or changing the path filter',async()=>{
+  const h=await withDiff(),{get,find,key}=h;
+  h.input('other');
+  const lines=get('git-patch').children;
+  assert.equal(key('F3',{ctrlKey:true}),false);
+  assert.ok(key('F3'));
+  assert.equal(h.document.activeElement,find('query'));
+  h.query('value');
+  assert.equal(h.count(),'1/3');
+  assert.equal(lines[1].children[0].children[1].textContent,'value');
+  key('F3',{shiftKey:true});
+  assert.equal(h.count(),'3/3');
+  assert.equal(lines[5].children[0].children[1].textContent,'VALUE');
+  key('Enter');
+  key('F3',{repeat:true});
+  assert.equal(h.count(),'1/3');
+  find('next').handlers.click();
+  assert.equal(h.count(),'2/3');
+  find('scope').value='add';find('scope').handlers.change();
+  assert.equal(h.count(),'1/2');
+  find('case').handlers.click();
+  assert.equal(h.count(),'1/1');
+  assert.equal(get('git-filter').value,'other');
+  assert.ok(key('Escape'));
+  assert.equal(h.document.activeElement,get('git-patch'));
+  assert.equal(get('git-changes').open,true);
+  assert.equal(get('git-find').hidden,true);
+  assert.equal(get('git-patch').children,lines);
+  assert.equal(h.pending.length,1);
+});
+
+test('F7 moves between Git hunks and leaves match navigation and input method keys independent',async()=>{
+  const h=await withDiff();
+  const lines=h.get('git-patch').children;
+  assert.ok(h.key('F7'));
+  assert.equal(lines[3].scroll.block,'start');
+  assert.equal(h.get('git-position').textContent,'2 / 2');
+  for(const option of [{ctrlKey:true},{keyCode:229},{isComposing:true},{altKey:true}]){
+    assert.equal(h.key('F7',option),false);
+  }
+  assert.ok(h.key('F7',{shiftKey:true}));
+  assert.equal(h.get('git-position').textContent,'1 / 2');
+  assert.equal(h.pending.length,1);
+});
+
+test('resizing reuses the highlighted range and owner retirement disconnects it',async()=>{
+  const highlights=new Map();
+  let layout,observed;
+  const h=await withDiff({
+    CSS:{highlights},Highlight:class { constructor(range){this.range=range;} },
+    ResizeObserver:class {
+      constructor(callback){layout=callback;}
+      observe(element){observed=element;}
+      disconnect(){observed=null;}
+    },
+  });
+  const patch=h.get('git-patch'),body=patch.children[2].children[0];
+  body.firstChild={length:body.textContent.length};
+  Object.assign(patch,{clientHeight:100,clientWidth:200,scrollLeft:0,scrollTop:0,
+    getBoundingClientRect:()=>({left:10,top:20})});
+  let rect={left:30,top:40,width:30,height:20};
+  h.document.createRange=()=>({
+    setStart(node,at){assert.equal(node,body.firstChild);assert.equal(at,1);},
+    setEnd(node,at){assert.equal(node,body.firstChild);assert.equal(at,4);},
+    getBoundingClientRect:()=>rect,
+  });
+  h.key('F3');h.query('missing');
+  assert.equal(layout,undefined);
+  h.query('new');
+  const active=highlights.get('aether-git-hit');
+  assert.ok(active);
+  assert.equal(observed,patch);
+  assert.equal(patch.scrollLeft,0);
+  rect={...rect,left:410,top:520};
+  layout();
+  assert.equal(patch.scrollLeft,315);
+  assert.equal(patch.scrollTop,460);
+  assert.equal(highlights.get('aether-git-hit'),active);
+  h.change(null);
+  layout();
+  assert.equal(highlights.size,0);
+  assert.equal(observed,null);
+  assert.equal(patch.scrollLeft,315);
+});
+
+test('changing previews keeps the local find options and retires both text and results on owner change',async()=>{
+  const h=await withDiff();
+  h.find('toggle').handlers.click();
+  h.query('value');
+  h.find('scope').value='remove';h.find('scope').handlers.change();
+  assert.equal(h.count(),'1/1');
+  h.buttons()[2].handlers.click();
+  assert.equal(h.count(),'');
+  assert.equal(h.find('next').disabled,true);
+  h.pending[1].resolve({...snapshot,patch:'@@ -1 +1 @@\n-no\n+value\n'});
+  await tick();
+  assert.equal(h.find('scope').value,'remove');
+  assert.equal(h.count(),'0/0');
+  h.key('F5');
+  h.change(null);
+  h.pending[2].resolve(twoHunks);
+  await tick();
+  assert.equal(h.find('scope').value,'all');
+  assert.equal(h.find('query').value,'');
+  assert.equal(h.count(),'');
+  assert.equal(h.get('git-find').hidden,true);
+  assert.equal(h.get('git-patch').children.length,0);
+});
+
+test('a late GTK commit cannot navigate stale matches or trigger Git through an input shortcut',async()=>{
+  const h=await withDiff();
+  h.key('F3');
+  h.query('New');
+  const field=h.find('query');
+  field.handlers.compositionstart();
+  field.handlers.compositionend({data:''});
+  h.query('old');
+  for(const key of ['Enter','F3','F5','F7'])h.key(key);
+  assert.equal(h.key('Escape'),true);
+  assert.equal(h.count(),'');
+  assert.equal(h.find('previous').disabled,true);
+  assert.equal(h.get('git-find').hidden,false);
+  assert.equal(h.pending.length,1);
+  field.handlers.keyup({isComposing:false});
+  assert.equal(h.count(),'1/2');
+  h.key('Enter',{shiftKey:true});
+  assert.equal(h.count(),'2/2');
 });

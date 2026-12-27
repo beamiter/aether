@@ -204,7 +204,7 @@
 #git-changes header > svg {color: var(--accent);}
 #git-heading {margin: 0;white-space: nowrap;}
 #git-branch {font: .95rem monospace; color: var(--accent);}
-#git-refresh {margin-inline-start: auto;}
+#git-find-toggle {margin-inline-start: auto;}
 #git-changes header button {
   display: grid;
   place-items: center;
@@ -214,6 +214,23 @@
   border: 1px solid transparent;
 }
 #git-changes header button:hover {background: var(--surface-ghost-hover); color: var(--ui-text);}
+#git-find {
+  display: flex; align-items: center; gap: 4px; padding: 5px 10px;
+  border-bottom: 1px solid var(--border); background: var(--surface-1);
+}
+#git-find-query {flex: 1; min-width: 0;}
+#git-find-scope {min-width: 0;}
+#git-find button {display: grid; place-items: center; background: transparent; border-color: transparent;}
+#git-find button:hover:enabled {background: var(--surface-ghost-hover);}
+#git-find button[aria-pressed=true], #git-changes #git-find-toggle[aria-expanded=true] {
+  background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);
+}
+#git-find :is(input,select,button) {font-size: .93rem; padding: 5px;}
+#git-find #git-find-scope {padding-right: 21px;}
+#git-find-count {font: .9rem monospace; color: var(--muted); white-space: nowrap;}
+#git-find-count:empty {display: none;}
+#git-patch span::highlight(aether-git-hit) {background-color: var(--accent); color: var(--accent-ink);}
+#git-patch mark {background: var(--accent); color: var(--accent-ink);}
 #git-changes footer {border-top: 1px solid var(--border);color: var(--muted);font-size: .93rem;overflow-wrap: anywhere;}
 .git-filters {display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-bottom: 1px solid var(--border);}
 #git-filter {flex: 1; min-width: 0; max-width: 32rem;}
@@ -238,8 +255,8 @@
 #git-files button[aria-current] {background: var(--accent-soft);border-color: var(--accent-border);}
 .git-code {color: var(--warning);font: bold .94rem monospace;}
 #git-files [data-kind=untracked] .git-code {color: var(--success);}
-.git-body section {display: flex;flex-direction: column;min-height: 0;background: var(--terminal-bg);overflow: hidden;}
-.git-file-heading {background: var(--surface-1);min-height: 31px;}
+.git-body section {display: flex;flex-direction: column;min-height: 0;background: var(--terminal-bg);overflow: auto;}
+.git-file-heading {background: var(--surface-1);min-height: 31px;flex-shrink: 0;}
 #git-filename {font-weight: 600;}
 #git-hunks {display: flex; align-items: center; gap: 5px;}
 #git-position {white-space: nowrap; color: var(--muted);font: .88rem monospace;}
@@ -257,6 +274,7 @@
 #git-patch {
   overflow: auto;
   flex: 1;
+  min-height: 3.5rem;
   tab-size: 4;
   font: .98rem/1.65 var(--terminal-font-family,monospace);
   user-select: text;
@@ -270,7 +288,9 @@
   min-width: 100%;
   white-space: pre;
 }
-#git-patch[data-wrap=true] .git-line {
+/* Reflowing a single minified line can stall WebKit. Only that row needs
+   horizontal scrolling, even when the surrounding context is wrapped. */
+#git-patch[data-wrap=true] .git-line:not(:has(> [data-long-line])) {
   width: 100%;
   grid-template-columns: 5.5ch 5.5ch minmax(0,1fr);
   white-space: pre-wrap;
@@ -302,8 +322,30 @@
   #git-filter, #git-kind {padding-block: 5px; padding-inline-start: 6px;}
 }
 @media (max-width: 739px) and (max-height: 520px) {
+  #git-changes {height: calc(100vh - 12px); max-height: calc(100vh - 12px);}
+  .git-body {grid-template-rows: max(42px,17%) minmax(0,1fr);}
   #git-files {padding-block: 2px;}
   #git-files h3 {margin: 2px 7px;}
   #git-files button {padding-block: 3px;}
   #git-changes header, .git-filters, #git-changes footer, .git-file-heading {padding-block: 3px;}
+  #git-message {margin: 2px 8px; max-height: 2.6em; overflow: auto;}
+}
+@media (min-width: 490px) and (max-width: 739px) and (max-height: 420px) {
+  .git-file-heading {flex-wrap: nowrap;}
+}
+@media (max-width: 460px) {
+  #git-find {
+    display: grid; padding: 4px; gap: 2px;
+    grid-template-columns: minmax(0,1fr) auto minmax(0,max-content) auto auto;
+    grid-template-areas: "query query query query close" "scope sensitive count prev next";
+  }
+  #git-find-query {grid-area: query;}
+  #git-find-close {grid-area: close;}
+  #git-find-scope {grid-area: scope;}
+  #git-find-case {grid-area: sensitive;}
+  #git-find-count {grid-area: count;}
+  #git-find-previous {grid-area: prev;}
+  #git-find-next {grid-area: next;}
+  #git-find :is(input,select,button) {font-size: .87rem; padding-inline: 3px;}
+  #git-find-count {font-size: .82rem;}
 }
