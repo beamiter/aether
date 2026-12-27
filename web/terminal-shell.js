@@ -1,5 +1,7 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 // Use the same action objects and availability checks as keyboard shortcuts.
 // Only complete phrases can promote a command above a matching tab title.
@@ -96,12 +98,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const query = document.querySelector('#command-palette-query');
   const list = document.querySelector('#command-palette-results');
   const empty = document.querySelector('#command-palette-empty');
+  const count = document.querySelector('#command-palette-count');
   const dismiss = document.querySelector('#command-palette-close');
   const paletteButton = document.querySelector('#command-palette-open');
   const paletteAction = {id: 'ui:command_palette', label: 'Command palette',
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
-  let rows = [], defaultButton = null;
+  let rows = [], defaultButton = null, renderedQuery = null;
   let bindings;
   const shortcutLabels = new Map();
   const heldKeys = new Map();
@@ -168,7 +171,9 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       for (const target of action.shortcutTargets ?? []) updateHint(action, null, target);
     }
     updateHint(paletteAction, paletteButton.querySelector?.('kbd'), paletteButton);
-    if (dialog.open) {
+    if (dialog.open && !currentQuery()) {
+      clearResults();
+    } else if (dialog.open) {
       const matches = matchingActions();
       if (!sameRows(matches)) {
         render(matches);
@@ -186,8 +191,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     action.run();
   }
 
-  function updateAvailability({action, button, reason}) {
-    const unavailable = !!action.enabled && !action.enabled();
+  function updateAvailability({action, button, reason}, pass) {
+    const unavailable = !!action.enabled && !action.enabled(pass);
     if (unavailable) {
       if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
       const message = action.unavailableReason?.() ?? 'Not available in this view.';
@@ -204,12 +209,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   function updateResults() {
     let nextDefault = null;
+    const pass = {};
     // Don't substitute another destination when an exact action is disabled.
     // Lower-ranked results remain selectable by pointer or arrow keys.
     const preferred = preferredAction(query.value);
     const exact = preferred && rows[0]?.action.id === preferred;
     for (const row of rows) {
-      if (updateAvailability(row) && (row === rows[0] || (!exact && !row.action.requireTopMatch))) {
+      if (updateAvailability(row, pass) && (row === rows[0] || (!exact && !row.action.requireTopMatch))) {
         nextDefault ??= row.button;
       }
     }
@@ -221,7 +227,19 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   // Keep the current query, selected result and DOM focus on state changes.
   function refreshAvailability() {
-    if (dialog.open) updateResults();
+    if (dialog.open && currentQuery()) updateResults();
+  }
+
+  function currentQuery() {
+    return !input.composing && query.value === renderedQuery;
+  }
+
+  function clearResults() {
+    rows = [];
+    defaultButton = renderedQuery = null;
+    list.replaceChildren();
+    count.textContent = '';
+    empty.hidden = true;
   }
 
   function matchingActions() {
@@ -236,12 +254,19 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   function render(matches = matchingActions(), fromInput = false) {
+    if (renderedQuery !== query.value) list.scrollTop = 0;
+    renderedQuery = query.value;
+    if (list.inert) {
+      list.inert = false;
+      list.removeAttribute('aria-busy');
+    }
     for (const selector of scopeButtons) {
       const pressed = String(query.value.trimStart().startsWith(selector.dataset.scope));
       if (selector.getAttribute('aria-pressed') !== pressed) selector.setAttribute('aria-pressed', pressed);
     }
     // Only reuse the current list while typing. Privacy changes and opening
     // the dialog must discard old buttons even when labels happen to match.
+    empty.hidden = matches.length > 0;
     if (fromInput && dialog.open && sameRows(matches)) {
       updateResults();
       return;
@@ -262,14 +287,15 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       updateHint(action, hint);
       button.append(hint);
       button.addEventListener('click', () => {
-        if (dialog.open && rows.some(row => row.button === button) && button.getAttribute('aria-disabled') !== 'true') run(action);
+        if (dialog.open && currentQuery() && rows.some(row => row.button === button) &&
+            button.getAttribute('aria-disabled') !== 'true') run(action);
       });
       item.append(button);
       return {item, action, button, reason, hint, title, icon};
     });
     updateResults();
     list.replaceChildren(...rows.map(row => row.item));
-    empty.hidden = matches.length > 0;
+    count.textContent = rows.length ? rows.length + (rows.length === 1 ? ' result' : ' results') : '';
     if (focusedAction) (rows.find(({action}) => action === focusedAction)?.button ?? query).focus();
     if (document.activeElement === query) list.setAttribute('data-query-focus', '');
     else list.removeAttribute('data-query-focus');
@@ -280,6 +306,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       dialog.close();
       return;
     }
+    input.reset();
     query.value = '';
     onOpen();
     render();
@@ -289,6 +316,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   const scopeButtons = [...(dialog.querySelectorAll?.('button[data-scope]') ?? [])];
   for (const selector of scopeButtons) selector.addEventListener('click', () => {
+    if (!dialog.open || !currentQuery()) return;
     const key = selector.dataset.scope;
     const raw = query.value.trimStart();
     const current = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
@@ -296,21 +324,33 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     query.focus();
     render();
   });
-  document.addEventListener('aether-tab-privacy-changed', () => { if (dialog.open) render(); });
+  document.addEventListener('aether-tab-privacy-changed', () => {
+    if (!dialog.open) return;
+    if (currentQuery()) render();
+    else clearResults();
+  });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    input.reset();
     query.value = '';
-    rows = [];
-    defaultButton = null;
-    list.replaceChildren();
+    clearResults();
   });
+  dialog.addEventListener('cancel', event => { if (input.composing) event.preventDefault(); });
   paletteButton.addEventListener('click', toggle);
   dismiss.addEventListener('click', () => dialog.close());
-  query.addEventListener('input', () => render(matchingActions(), true));
+  const input = bindFilterInput(query, () => {
+    if (dialog.open) render(matchingActions(), true);
+  }, () => {
+    // The previous results may remain visible while the IME owns the
+    // field. Never preview a partial query or activate its old default.
+    list.inert = true;
+    list.setAttribute('aria-busy', 'true');
+  });
   query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
-  query.addEventListener('blur', () => list.removeAttribute('data-query-focus'));
+  query.addEventListener('focusout', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || isComposing()) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' ||
+        event.getModifierState?.('AltGraph') || input.composing || isComposing()) return;
     // WebKit's search field can consume Escape even with an empty query.
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -320,9 +360,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       }
       return;
     }
-    if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
-    const index = rows.findIndex(({button}) => button === event.target);
     const fromQuery = event.target === query;
+    const index = fromQuery ? -1 : rows.findIndex(({button}) => button === event.target);
     if (event.key === 'Enter') {
       const close = event.target === dismiss;
       if (!close && !fromQuery && index < 0) return;
@@ -330,14 +369,32 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (!event.repeat) {
         holdKey(event);
         if (close) dialog.close();
-        else (fromQuery ? defaultButton : rows[index].button)?.click();
+        else if (currentQuery()) (fromQuery ? defaultButton : rows[index].button)?.click();
       }
       return;
     }
-    if (!rows.length || (!fromQuery && index < 0)) return;
+    if ((!fromQuery && index < 0) || !currentQuery() ||
+        event.shiftKey || event.altKey || event.metaKey) return;
+    let key = event.key;
+    if (event.ctrlKey) {
+      if (key.toLowerCase() === 'n') key = 'ArrowDown';
+      else if (key.toLowerCase() === 'p') key = 'ArrowUp';
+      else if (key !== 'Home' && key !== 'End') return;
+    }
+    const edge = key === 'Home' || key === 'End';
+    const page = key === 'PageUp' || key === 'PageDown';
+    if (edge && fromQuery && !event.ctrlKey) return;
+    if (!edge && !page && key !== 'ArrowDown' && key !== 'ArrowUp') return;
     event.preventDefault();
-    if (event.key === 'ArrowUp' && index <= 0) query.focus();
-    else rows[Math.min(index + (event.key === 'ArrowDown' ? 1 : -1), rows.length - 1)].button.focus();
+    if (!rows.length) return;
+    if (key === 'ArrowUp' && index <= 0) return query.focus();
+    const step = key === 'ArrowDown' || key === 'PageDown' ? 1 : -1;
+    const next = edge ? (key === 'Home' ? 0 : rows.length - 1) :
+      page ? pageIndex(rows, Math.max(0,index), step, list.clientHeight, row => row.button) :
+        Math.min(index + step, rows.length - 1);
+    const button = rows[next].button;
+    button.focus({preventScroll:true});
+    button.scrollIntoView?.({block:button.offsetHeight > list.clientHeight ? 'start' : 'nearest'});
   });
 
   document.addEventListener('keydown', event => {
@@ -354,7 +411,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       // A fresh press of the original shortcut can recover a missed keyup.
       heldKeys.delete(key);
     }
-    if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing ||
+    if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing || dialog.open && input.composing ||
         event.keyCode === 229 || event.key === 'Dead' || event.key === 'Process' || isComposing()) return;
     const action = bindings.get(keyboardChord(event))?.action;
     if (!action) return;

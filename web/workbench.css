@@ -1575,6 +1575,12 @@ select:not([multiple]) {
 #terminal-chat-transcript .command-block summary {cursor: pointer;}
 
 #command-palette {width: 46rem; max-width: calc(100vw - 32px);}
+#command-palette[open] {display: flex; flex-direction: column;}
+#palette-heading {display: flex; align-items: center; gap: 10px; margin-bottom: 8px;}
+#command-palette #command-palette-title {margin: 0;}
+#command-palette-count {color: var(--muted); font-size: .93rem;}
+#command-palette-close {margin: 0 0 0 auto; padding: 4px 10px; font-size: .93rem;}
+#command-palette-query, #palette-heading {flex: none;}
 #palette-scopes {display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0;}
 #palette-scopes button {font-size: .9rem; padding: 4px 8px; color: var(--muted); background: transparent; border-color: transparent;}
 #palette-scopes button:hover, #palette-scopes button[aria-pressed=true] {
@@ -1582,11 +1588,20 @@ select:not([multiple]) {
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
-#command-palette-results {margin: 0; max-height: min(45vh,32rem);}
+#command-palette-results {margin: 0; max-height: min(45vh,32rem); min-height: 0; overscroll-behavior: contain;}
+#command-palette-results[aria-busy=true] {opacity: .55;}
 #command-palette-results button span {min-width: 0; overflow-wrap: anywhere; unicode-bidi: plaintext;}
 #command-palette-results button > .ui-icon {color: var(--accent); width: 1.4rem; height: 1.4rem;}
 #command-palette-results button > .ui-icon + span {flex: 1;}
-#command-palette-results button kbd {white-space: normal; text-align: end;}
+#command-palette-results button kbd {white-space: normal; text-align: end; overflow-wrap: anywhere;}
+@media (max-height: 560px), (max-width: 540px) {
+  #command-palette {top: 5vh; max-height: 90vh; padding: 10px 12px;}
+  #palette-heading {margin-bottom: 6px; gap: 6px;}
+  #palette-scopes {gap: 2px; padding-block: 6px; overflow: auto; max-height: 27vh; flex: none;}
+  #palette-scopes button {padding: 3px 5px;}
+  #command-palette-results button {padding: 6px 8px; gap: 6px;}
+  #command-palette-results button kbd {max-width: 44%;}
+}
 #block-clear-review {max-width: min(32rem,calc(100vw - 32px));}
 #workspace-tab-title-menu {
   display: grid;

@@ -85,6 +85,27 @@ def palette(driver, query):
     check(driver, "!document.querySelector('#command-palette').open", "palette action unavailable " + query)
 
 
+def exercise_palette_navigation(driver):
+    # Exercise the focused result buttons, including unavailable commands.
+    # Navigation alone must never launch a command or edit the query.
+    query = "#command-palette-query"
+    result = "#command-palette-results button:focus"
+    driver.type(query, "\ue00f")  # Page Down
+    check(driver, """
+        document.querySelector('#command-palette-results li:not(:first-child) button:focus') &&
+        document.querySelector('#command-palette-query').value === ''
+    """, "Page Down did not move focus into the palette results")
+    driver.type(result, "\ue009\ue010\ue000")  # Ctrl+End
+    check(driver, "!!document.querySelector('#command-palette-results li:last-child button:focus')",
+          "Ctrl+End did not reach the last command")
+    driver.type(result, "\ue011")  # Home
+    check(driver, "!!document.querySelector('#command-palette-results li:first-child button:focus')",
+          "Home did not return to the first command")
+    driver.type(result, "\ue013")  # Up
+    check(driver, "document.activeElement.id === 'command-palette-query'",
+          "Up did not return to command search")
+
+
 def exercise_commands(driver):
     # Native keyboard input must still work when returning from the palette,
     # the clear confirmation, a tab context menu and a detached tool.
@@ -145,6 +166,7 @@ def exercise_commands(driver):
         document.activeElement.id === 'ime-input'
     """, "Undo did not restore the transcript and keyboard focus", count)
     driver.click("#command-palette-open")
+    exercise_palette_navigation(driver)
     driver.type("#command-palette-query", "split\ue00c")
     check(driver, "!document.querySelector('#command-palette').open", "Escape did not dismiss search")
     driver.type("#ime-input", "\ue009\ue008\ue00ag\ue000")

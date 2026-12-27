@@ -5427,7 +5427,13 @@ availableActions.push({id:'ui:shortcuts',...clickAction('Keyboard shortcuts','#s
 function paletteTabs(){
   return terminalTabs().map(({id,target,title})=>({
     label:'Switch to tab · '+title,
-    enabled:()=>terminalTabs().some(tab=>tab.id===id&&tab.target===target&&tab.title===title&&tab.available),
+    enabled:(pass={})=>{
+      // A render checks all visible tabs together. Activation starts a
+      // fresh lookup even if the roster changed in the same event loop.
+      const tabs=pass.tabs??=new Map(terminalTabs().map(tab=>[tab.id,tab]));
+      const tab=tabs.get(id);
+      return !!tab&&tab.target===target&&tab.title===title&&tab.available;
+    },
     run:()=>{workbench.closeCenter(false);selectTerminalTab({id,target});},
   }));
 }

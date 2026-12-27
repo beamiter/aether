@@ -547,6 +547,13 @@ Open the command palette with `Ctrl+Shift+P` and type `查找文本` (Find),
 for side-by-side panes and `上下分屏` for stacked panes. Complete phrases
 also match with spaces, including full-width spaces as in `左右　分屏`.
 
+Use `↓` or `Ctrl+N` to focus the first result. Move through the list with
+`↑` / `↓` or `Ctrl+P` / `Ctrl+N`. Unavailable commands explain why they
+cannot run. Press `↑` on the first row to return to the search field.
+`Page Up` and `Page Down` move by the visible list height. Use `Ctrl+Home`
+or `Ctrl+End` to reach either end from the search field. Plain `Home` and
+`End` still move the text cursor there.
+
 Press `Ctrl+Shift+Space` to open **Quick Select**. You can also press
 `Ctrl+Shift+P`, search for `Quick Select` and press `Enter`. The picker lists
 up to 128 distinct values from visible terminal text and eligible recent output. Filter with the

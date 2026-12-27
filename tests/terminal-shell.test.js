@@ -68,6 +68,128 @@ test('Escape dismisses a populated palette after composition has finished', () =
   assert.equal(ui.dialog.open, false);
 });
 
+test('palette waits out WebKit preedit and never runs a preview or the previous scoped action', () => {
+  const previews = [], calls = [];
+  const ui = palette([], {sources:{'?':term => {
+    previews.push(term);
+    return [{label:'Find ' + term, run:() => calls.push(term)}];
+  }}});
+  ui.search('? before');
+  const stale = ui.buttons[0];
+  ui.query.send('compositionstart');
+  ui.query.value = '? zhong';
+  ui.query.send('input', {isComposing:true});
+  ui.shell.setShortcuts([]);
+  ui.shell.refreshAvailability();
+  ui.query.send('compositionend', {data:''});
+  ui.enter();
+  stale.click();
+  ui.query.value = '? 中文';
+  ui.query.send('input');
+  ui.enter();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(previews, ['before']);
+  ui.query.send('keyup', {key:'Enter'});
+  assert.deepEqual(previews, ['before','中文']);
+  stale.click();
+  ui.enter();
+  assert.deepEqual(calls, ['中文']);
+});
+
+test('a palette privacy change removes old titles during composition and a close retires its fallback', async () => {
+  let title = 'Old title';
+  const ui = palette([], {sources:{'#':() => [{label:title, run:() => assert.fail('stale title')}]}});
+  ui.search('#');
+  const stale = ui.buttons[0];
+  ui.query.value = '# Old';
+  ui.query.send('input', {isComposing:true});
+  title = 'Private tab';
+  ui.privacyChanged();
+  assert.equal(ui.buttons.length, 0);
+  ui.query.value = '#';
+  ui.query.send('blur');
+  await new Promise(resolve => setTimeout(resolve, 215));
+  assert.equal(ui.buttons[0].children[0].textContent, title);
+  stale.click();
+  ui.query.send('compositionstart');
+  ui.query.send('compositionend', {data:''});
+  ui.dialog.close();
+  ui.doc.querySelector('#command-palette-open').click();
+  ui.dialog.send('close');
+  ui.search('#');
+  const fresh = ui.buttons[0];
+  await new Promise(resolve => setTimeout(resolve, 215));
+  assert.ok(fresh);
+  assert.equal(ui.buttons[0], fresh);
+  ui.dialog.close();
+  ui.dialog.send('close');
+  ui.query.send('input');
+  assert.equal(ui.buttons.length, 0);
+});
+
+test('palette rejects mismatched field text and respects a fresh edit before activation', () => {
+  const calls = [];
+  const ui = palette(['New tab','Split pane'].map(label => ({label,run:() => calls.push(label)})));
+  ui.search('new');
+  ui.query.value = 'split';
+  ui.buttons[0].click();
+  ui.enter();
+  assert.deepEqual(calls, []);
+  ui.query.send('input');
+  ui.enter();
+  assert.deepEqual(calls, ['Split pane']);
+});
+
+test('palette keeps navigation shortcuts local even when the search is empty', () => {
+  const ui = palette([{label:'Command',run:() => assert.fail('empty')}]);
+  ui.search('no results');
+  for (const key of ['n','p','Home','End']) {
+    const event = ui.dialog.send('keydown', {target:ui.query,key,ctrlKey:true});
+    assert.equal(event.defaultPrevented,true);
+    assert.equal(ui.focused,ui.query);
+  }
+  assert.equal(ui.doc.querySelector('#command-palette-empty').hidden, false);
+  assert.equal(ui.doc.querySelector('#command-palette-count').textContent, '');
+});
+
+test('palette moves by rendered pages, includes unavailable reasons and preserves field editing', () => {
+  const calls = [];
+  const ui = palette(Array.from({length:7}, (_,i) => ({
+    label:'Command '+i, enabled:() => i!==3, run:() => calls.push(i),
+  })));
+  const buttons = ui.buttons;
+  const list = ui.doc.querySelector('#command-palette-results');
+  list.clientHeight = 90;
+  buttons.forEach((button,i) => {button.offsetTop=[0,32,74,102,230,261,299][i];});
+  const press = (key,mods={}) => ui.dialog.send('keydown',{target:ui.focused,key,...mods});
+  for (const key of ['Home','End']) assert.equal(press(key).defaultPrevented, undefined);
+  for (const flags of [{shiftKey:true},{altKey:true},{metaKey:true},{ctrlKey:true}]) {
+    assert.equal(press('PageDown',flags).defaultPrevented, undefined);
+  }
+  assert.equal(press('PageDown').defaultPrevented, true);
+  assert.equal(ui.focused, buttons[2]);
+  press('PageDown');
+  assert.equal(ui.focused, buttons[3]);
+  press('Enter');
+  assert.deepEqual(calls, []);
+  press('PageDown');
+  assert.equal(ui.focused, buttons[4]);
+  press('PageUp');
+  assert.equal(ui.focused, buttons[3]);
+  press('End');
+  assert.equal(ui.focused, buttons[6]);
+  press('Home');
+  press('p',{ctrlKey:true});
+  assert.equal(ui.focused, ui.query);
+  press('End',{ctrlKey:true});
+  assert.equal(ui.focused, buttons[6]);
+  press('Home',{ctrlKey:true});
+  press('n',{ctrlKey:true});
+  assert.equal(ui.focused, buttons[1]);
+  press('Enter');
+  assert.deepEqual(calls, [1]);
+});
+
 test('palette explains unavailable actions without triggering them', () => {
   const calls = [];
   let writable = false;

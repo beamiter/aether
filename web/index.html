@@ -2383,8 +2383,12 @@
   <footer><span>Local jsh only · Private tabs excluded</span><span>↑ ↓ Navigate · Enter Open</span></footer>
 </dialog>
 <dialog id="command-palette" aria-labelledby="command-palette-title">
-  <h2 id="command-palette-title">Commands</h2>
-  <input id="command-palette-query" type="search" maxlength="4096" aria-label="Find a command or session" placeholder="Search commands and open tabs…" autocomplete="off" spellcheck="false" autofocus>
+  <div id="palette-heading">
+    <h2 id="command-palette-title">Commands</h2>
+    <span id="command-palette-count" role="status"></span>
+    <button id="command-palette-close" type="button" title="Close (Esc)">Close</button>
+  </div>
+  <input id="command-palette-query" type="search" maxlength="4096" aria-label="Find a command or session" aria-controls="command-palette-results" title="↑ / ↓ or Ctrl+P / Ctrl+N to browse · Page Up / Page Down to move one page" placeholder="Search commands and open tabs…" autocomplete="off" spellcheck="false" autofocus>
   <div id="palette-scopes" role="group" aria-label="Search in">
     <button type="button" data-scope=">">&gt; Actions</button>
     <button type="button" data-scope="#"># Tabs</button>
@@ -2397,7 +2401,6 @@
   </div>
   <ul id="command-palette-results" aria-label="Matching commands"></ul>
   <p id="command-palette-empty" role="status" hidden>No matching commands</p>
-  <button id="command-palette-close" type="button">Close</button>
 </dialog>
 <dialog id="shortcut-settings" aria-labelledby="shortcut-settings-title">
   <h2 id="shortcut-settings-title">Keyboard shortcuts</h2>

@@ -228,6 +228,34 @@ test('a missing CLI leaves the original shell writable with its draft intact',as
  assert.equal(launches.length,2);
 });
 
+test('palette availability shares one tab lookup per render and resolves the exact tab again on click',()=>{
+ let reads=0,checking=false,palette;
+ const tabs=Array.from({length:64},(_,i)=>({id:'tab'+i,title:'Tab '+i,target:{},available:true}));
+ const h=harness(async()=>null,undefined,undefined,undefined,{},undefined,{
+  distinguishTabs(rows){if(!checking)return rows;reads++;return tabs;},
+  installShortcutSettings(_document,_invoke,shell){palette=shell;}
+ });
+ h.click('#command-palette-open');
+ const dialog=h.el('#command-palette'),query=h.el('#command-palette-query');
+ checking=true;
+ query.value='#';query.handlers.input();
+ const buttons=h.el('#command-palette-results').options.map(item=>item.children[0]);
+ assert.equal(buttons.length,64);
+ assert.ok(reads<=2,'the tab list was rebuilt '+reads+' times for 64 results');
+ reads=0;
+ tabs[3].available=false;
+ tabs[6].title='Private tab';
+ palette.refreshAvailability();
+ assert.equal(reads,1);
+ for(const index of [3,6])assert.equal(buttons[index].getAttribute('aria-disabled'),'true');
+ assert.equal(buttons[4].getAttribute('aria-disabled'),null);
+ tabs[4].target={};
+ buttons[4].click();
+ assert.equal(reads,2);
+ assert.equal(dialog.open,true);
+ checking=false;
+});
+
 test('Codex searches keep the CLI browser and IDE separate from new processes',async()=>{
  const {h,find,launches}=await modePalette();
  find('New Shell tab').click();await tick();
