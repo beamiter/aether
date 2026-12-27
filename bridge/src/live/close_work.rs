@@ -98,7 +98,9 @@ struct Stat {
     start: u64,
 }
 fn read(path: impl AsRef<std::path::Path>, limit: usize) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+    // procfs advertises zero-length files. Avoid growing from tiny reads
+    // for every stat and short argv without reserving the full byte limit.
+    let mut bytes = Vec::with_capacity(512);
     File::open(path)?
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
@@ -112,21 +114,29 @@ pub(super) fn start_tick(pid: i32) -> Option<u64> {
 }
 fn stat(pid: i32) -> io::Result<Stat> {
     let bytes = read(format!("/proc/{pid}/stat"), 16384)?;
-    let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-    parse_stat(text).ok_or_else(|| io::Error::other("invalid process metadata"))
+    parse_stat(pid, &bytes).ok_or_else(|| io::Error::other("invalid process metadata"))
 }
-fn parse_stat(text: &str) -> Option<Stat> {
-    let fields: Vec<_> = text
-        .get(text.rfind(')')? + 1..)?
-        .split_whitespace()
-        .collect();
+fn parse_stat(pid: i32, bytes: &[u8]) -> Option<Stat> {
+    // Linux comm is raw bytes, may contain ')' or newlines, and may end
+    // mid-character. Decode only the PID and fields outside its delimiters.
+    let (number, rest) = bytes.split_at(bytes.iter().position(|&b| b == b' ')?);
+    if std::str::from_utf8(number).ok()?.parse::<i32>().ok()? != pid {
+        return None;
+    }
+    let rest = rest.strip_prefix(b" (")?;
+    let end = rest.iter().rposition(|&b| b == b')')?;
+    let text = std::str::from_utf8(rest[end..].strip_prefix(b") ")?).ok()?;
+    let mut fields = text.split_ascii_whitespace();
+    let [state] = fields.next()?.as_bytes() else {
+        return None;
+    };
     Some(Stat {
-        state: fields.first()?.chars().next()?,
-        group: fields.get(2)?.parse().ok()?,
-        session: fields.get(3)?.parse().ok()?,
-        tty: fields.get(4)?.parse().ok()?,
-        foreground: fields.get(5)?.parse().ok()?,
-        start: fields.get(19)?.parse().ok()?,
+        state: char::from(*state),
+        group: fields.nth(1)?.parse().ok()?, // field 5, skipping ppid
+        session: fields.next()?.parse().ok()?,
+        tty: fields.next()?.parse().ok()?,
+        foreground: fields.next()?.parse().ok()?,
+        start: fields.nth(13)?.parse().ok()?, // field 22, starttime
     })
 }
 // A /proc entry can disappear before open (ENOENT) or between open and
@@ -478,14 +488,12 @@ impl LiveBridge {
         let expected = executable.metadata()?;
         let actual = fs::metadata(format!("/proc/{pid}/exe"))?;
         let argv = read(format!("/proc/{pid}/cmdline"), 65536)?;
-        let args: Vec<_> = argv
-            .split(|b| *b == 0)
-            .filter(|arg| !arg.is_empty())
-            .collect();
+        let mut args = argv.split(|b| *b == 0).filter(|arg| !arg.is_empty());
         Ok(expected.dev() == actual.dev()
             && expected.ino() == actual.ino()
-            && args.len() == 2
-            && args[1] == b"-i")
+            && args.next().is_some()
+            && args.next() == Some(b"-i")
+            && args.next().is_none())
     }
     fn verify_idle(&self, pid: i32, first: Stat) -> Result<Option<&'static str>, String> {
         let Some(session) = self.session.as_ref() else {
@@ -674,12 +682,82 @@ mod tests {
         let mut fields = vec!["S", "1", "99", "99", "42", "99"];
         fields.extend(std::iter::repeat_n("0", 13));
         fields.push("12345");
-        let parsed = parse_stat(&format!("99 (name ) with spaces) {}", fields.join(" "))).unwrap();
+        let line = format!("99 (name ) with spaces) {}", fields.join(" "));
+        let parsed = parse_stat(99, line.as_bytes()).unwrap();
         assert_eq!(parsed.start, 12345);
         assert_eq!(parsed.foreground, 99);
         assert_eq!(parsed.tty, 42);
-        assert!(parse_stat("invalid").is_none());
+        assert!(parse_stat(99, b"invalid").is_none());
     }
+
+    #[test]
+    fn only_the_delimited_task_name_may_contain_arbitrary_bytes() {
+        let fields = b"S 1 2 3 4 5 0 0 0 0 0 0 0 0 0 0 0 0 0 12345 42";
+        let record = [b"99 (a) S 1 9\n (\xff) ".as_slice(), fields].concat();
+        let parsed = parse_stat(99, &record).unwrap();
+        assert_eq!(parsed.group, 2);
+        assert_eq!(parsed.session, 3);
+        assert_eq!(parsed.tty, 4);
+        assert_eq!(parsed.foreground, 5);
+        assert_eq!(parsed.start, 12345);
+        assert!(parse_stat(42, &record).is_none());
+        for prefix in [
+            b"\xff9 (task) ".as_slice(),
+            b"99 task) ",
+            b"99 (task ",
+            b"99 (task)",
+            b"99 (task) \xff",
+        ] {
+            assert!(parse_stat(99, &[prefix, fields].concat()).is_none());
+        }
+        assert!(parse_stat(99, &[record.as_slice(), b"\xff"].concat()).is_none());
+        assert!(parse_stat(99, b"99 (task) S 1 2 3 4 5").is_none());
+    }
+
+    #[test]
+    fn process_reads_keep_exact_byte_limits_across_buffer_growth() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for limit in [256, 512, 16_384, 65_536] {
+            let bytes = vec![b'x'; limit];
+            fs::write(file.path(), &bytes).unwrap();
+            assert_eq!(read(file.path(), limit).unwrap(), bytes);
+            assert!(read(file.path(), limit - 1).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn non_utf8_process_name_keeps_exact_pty_identity_and_confirmation() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let directory = tempfile::tempdir().unwrap();
+        // A valid Unix filename, including a parenthesis and a partial UTF-8
+        // character such as one cut short at Linux's task name boundary.
+        let program = directory.path().join(OsStr::from_bytes(b"job ) \xe7\x95"));
+        fs::copy("/bin/cat", &program).unwrap();
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_command(
+                8,
+                20,
+                &[program.into_os_string()],
+                directory.path(),
+                None,
+                "test",
+            )
+            .unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+        let pid = bridge.close_pid.unwrap();
+        let raw = fs::read(format!("/proc/{pid}/stat")).unwrap();
+        assert!(std::str::from_utf8(&raw).is_err());
+        let batch = LiveBridge::inspect_close_batch(&[(&bridge, &owner)]).unwrap();
+        let (work, identity) = &batch[0];
+        assert_eq!(work.reason, "explicit_command");
+        assert!(work.requires_confirmation);
+        assert_eq!(*identity, bridge.close_work_identity(&owner).unwrap());
+        assert!(!bridge.close_guarded_for_batch(work, false).unwrap().closed);
+        assert!(bridge.close_guarded_for_batch(work, true).unwrap().closed);
+    }
+
     #[test]
     fn observed_jsh_idle_prompt_preserves_unconfirmed_fast_path() {
         if !matches!(Profile::interactive(true), Profile::Interactive { .. }) {
