@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## a7abb0a · 2026-12-27
+
+The session, bridge and desktop use `a7abb0a518740cd6cc74fc9d46b409c9a41b1fb8` for shared source previews, GTK dialog lifetime and exact search positions. Native desktop checks also cover foreground interrupts and resumed input.
+
 ## 4f08793 · 2026-12-27
 
 The session, bridge and desktop use `4f087938b35a458e3f09e122d86df0bd7b5a40fd` for terminal job control, native reader projection and the five-frontend Wayland checks.
