@@ -2148,9 +2148,20 @@
     <svg class="ui-icon" aria-hidden="true"><use href="#icon-branch"></use></svg>
     <h2 id="git-heading">Git changes</h2>
     <bdi id="git-branch"></bdi>
-    <button id="git-refresh" type="button" title="Refresh changes" aria-label="Refresh changes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
+    <button id="git-refresh" type="button" title="Refresh changes (F5)" aria-label="Refresh changes" aria-keyshortcuts="F5"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
     <button id="git-dismiss" type="button" title="Close (Esc)" aria-label="Close Git changes" autofocus><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </header>
+  <div class="git-filters" role="search" aria-label="Changed files">
+    <input id="git-filter" type="search" placeholder="Filter paths…" aria-label="Filter changed paths" title="Filter paths (Ctrl+F) · ↑ ↓ to browse · Enter to review" aria-keyshortcuts="Control+F" aria-controls="git-files" maxlength="512" autocomplete="off" spellcheck="false">
+    <select id="git-kind" aria-label="Change group" aria-controls="git-files">
+      <option value="">All changes</option>
+      <option value="unstaged">Unstaged</option>
+      <option value="staged">Staged</option>
+      <option value="untracked">Untracked</option>
+      <option value="conflict">Conflicts</option>
+    </select>
+    <output id="git-matches" aria-label="Matching changes"></output>
+  </div>
   <div class="git-body">
     <nav id="git-files" aria-label="Changed files"></nav>
     <section aria-label="Selected file">

@@ -319,6 +319,12 @@ Local pane headings show the working directory and the Git branch and dirty
 state when available. **Notifications** controls the minimum duration for
 completion alerts from jsh commands in inactive panes or unfocused windows.
 
+Open **Git changes** from the branch button to review local changes.
+Press `Ctrl+F` and enter path fragments separated by spaces. Filter the
+loaded paths by group, including untracked files and conflicts. Use the
+arrow keys to browse and Enter to open a diff. Filtering keeps the current
+preview in place. `F5` refreshes the Git snapshot and preserves the filters.
+
 For a remote PTY, run `aether-terminal-host serve` on the Linux host and use
 **Open SSH shell** with an OpenSSH host alias or `user@host`. The same terminal
 view displays local and SSH cell updates. After an SSH interruption, **Recover
