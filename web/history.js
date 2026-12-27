@@ -29,6 +29,7 @@ const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode
 // Keep one validated window per active search. Newer hosts accept its ID in
 // place of retransmitting every row. Legacy hosts still send the full page.
 const SEARCH_PAGE_CACHE_UNITS=256*1024;
+const MAX_PENDING_MATCH_STEPS=8;
 const seeksEdge=direction=>direction==='newest'||direction==='oldest';
 function canNavigate(search,direction){
   if(!search?.hasHit||search.busy||seeksEdge(direction)&&!search.canSeek)return false;
@@ -801,6 +802,34 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     }
   }
 
+  // Distinct F3/Enter presses can outrun a sparse scan or an SSH round trip.
+  // Keep the steps on this search, with just one native request in flight.
+  async function stepMatch(direction) {
+    const search=activeSearch;
+    if(!search?.hasHit)return find(true,direction);
+    if(search.steps){
+      if(search.steps.length<MAX_PENDING_MATCH_STEPS)search.steps.push(direction);
+      else searchControls.status.textContent='Search navigation queue full. Wait or choose Cancel.';
+      return;
+    }
+    if(search.busy)return;
+    const steps=search.steps=[direction];
+    const document=output.ownerDocument,origin=document?.activeElement;
+    try{
+      while(steps.length&&activeSearch===search&&getOwner()===search.owner){
+        const next=steps.shift();
+        // Check the boundary after each result. A reversal can still move
+        // even when an earlier key reached the first or last match.
+        if(!canNavigate(search,next))continue;
+        await find(false,next);
+        if(!steps.length||searchControls.form.hidden||searchControls.form.closest?.('details')?.open===false)break;
+        if(document&&(!document.hasFocus()||document.activeElement!==origin&&document.activeElement!==output))break;
+      }
+    }finally{
+      search.steps=null;
+    }
+  }
+
   function load(delta,keepViewport=false,boundary=null) {
     const owner=getOwner();if(owner===null)return Promise.resolve();
     // Automatic width changes reflow the context without retiring the
@@ -1058,7 +1087,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
       if(event.repeat)return;
       // A completed miss has no cursor to advance. Retry against the latest
       // retained rows without requiring an edit to the query.
-      return find(!activeSearch?.hasHit,event.shiftKey?'newer':'older');
+      return stepMatch(event.shiftKey?'newer':'older');
     };
     searchControls.form.addEventListener('keydown',navigateKey);
     output.addEventListener('keydown',navigateKey);

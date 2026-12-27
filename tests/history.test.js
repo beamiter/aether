@@ -1368,6 +1368,78 @@ test('Enter and Shift+F3 step existing search and a closed panel cannot navigate
  assert.equal(prevented,4);
 });
 
+async function keyboardSearch(total){
+ const h=searchSetup();
+ const first=h.find('needle');
+ h.requests[0].resolve(jumpReply(1,total,true));await first;
+ h.press=(key='F3',shiftKey=false,repeat=false)=>h.output.handlers.keydown({
+  target:h.output,currentTarget:h.output,key,shiftKey,repeat,preventDefault(){},
+ });
+ return h;
+}
+
+test('rapid history steps wait for each native reply and preserve reversals at both boundaries',async()=>{
+ const h=await keyboardSearch(3);
+ const first=h.press();
+ await h.press('Enter');
+ await h.press('F3',true,true); // held-key repeat never counts as another step
+ await h.press();
+ await h.press('F3',true);
+ await h.press('Enter',true);
+ await h.press('Enter',true);
+ await h.press();
+ assert.equal(h.requests.length,2,'one navigation request in flight');
+ h.requests[1].resolve({kind:'more',id:1,epoch:1});await tick();
+ assert.deepEqual(h.requests[2].args.search,h.requests[1].args.search);
+ for(const [index,position] of [2,3,2,1,2].entries()){
+  assert.equal(h.requests.length,index+3);
+  const request=h.requests[index+2];
+  assert.equal(request.args.search.direction??'older',[2,3].includes(index)?'newer':'older');
+  request.resolve(jumpReply(position,3,true));await tick();
+ }
+ await first;
+ assert.equal(h.requests.length,7);
+ assert.equal(h.output.value,'needle 2');
+ assert.match(h.controls.status.textContent,/Match 2 of 3\./);
+});
+
+test('a stream of distinct history keys cannot queue more than eight extra steps',async()=>{
+ const h=await keyboardSearch(100);
+ const first=h.press();
+ for(let i=0;i<50;i++)await h.press();
+ assert.match(h.controls.status.textContent,/queue full/);
+ assert.equal(h.controls.cancel.disabled,false);
+ for(let i=1;i<=9;i++){
+  assert.equal(h.requests.length,i+1);
+  h.requests[i].resolve(jumpReply(i+1,100,true));await tick();
+ }
+ await first;
+ assert.equal(h.requests.length,10);
+ assert.equal(h.output.value,'needle 10');
+});
+
+test('queued navigation stops after edits, IME input, cancel, owner or focus changes and errors',async()=>{
+ for(const action of ['edit','composition','cancel','dismiss','switch','rotate','focus','blur','closed','error']){
+  const h=await keyboardSearch(3);
+  const first=h.press();
+  await h.press();
+  if(action==='edit')h.controls.query.handlers.input();
+  if(action==='composition')h.controls.query.handlers.compositionstart();
+  if(action==='cancel')h.controls.cancel.handlers.click();
+  if(action==='dismiss')h.dismiss();
+  if(action==='switch')h.switchTo('other');
+  if(action==='rotate')h.rotate();
+  if(action==='focus')h.document.activeElement={};
+  if(action==='blur')h.document.hasFocus=()=>false;
+  if(action==='closed')h.controls.form.closest=()=>({open:false});
+  if(action==='error')h.requests[1].reject(Error('history unavailable'));
+  else h.requests[1].resolve(jumpReply(2,3,true));
+  await first;
+  assert.equal(h.requests.length,2,action);
+  if(action==='focus')assert.notEqual(h.document.activeElement,h.output);
+ }
+});
+
 test('keyboard retries a completed miss against new history without duplicating a pending search',async()=>{
  for(const key of ['Enter','F3']){
   const h=searchSetup();

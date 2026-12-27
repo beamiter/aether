@@ -682,8 +682,11 @@ exceeding resource limits show an error. Pattern matching runs in a cancellable
 worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
 and **Newer match** navigate the same immutable search source from cached offsets.
 Enter or F3 moves older, while Shift+Enter or Shift+F3 moves newer inside the
-open history panel. If nothing matched, press Enter or F3 again to search
-newly archived output with the same query and options.
+open history panel. After the first match, you can tap these keys while
+the next result loads. Aether keeps up to eight more steps in order and
+ignores automatic key repeats. Choose **Cancel** or close the panel to
+stop navigation. If nothing matched, press Enter or F3 again to search newly
+archived output with the same query and options.
 For long logs, choose **Oldest** or press `Ctrl+End` from the result to
 find the earliest occurrence. Aether keeps the current selection on screen
 until it reaches the end of the search. Choose **Newest** or press
