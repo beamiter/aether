@@ -405,11 +405,19 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     });
   });
   kind.addEventListener('change', applyFilter);
+  // GTK may reset repeat when a modifier is released. Focus can leave the
+  // dialog during a native request, so listen for keyup on the document.
+  const heldEnter = new Set();
+  document.addEventListener('keyup', event => heldEnter.delete(event.code), true);
+  document.defaultView?.addEventListener('blur', () => heldEnter.clear());
   dialog.addEventListener('keydown', event => {
+    const enter = event.key === 'Enter';
+    const held = enter && (event.repeat || heldEnter.has(event.code));
+    if (enter && event.code) heldEnter.add(event.code);
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return;
     // A held Enter can follow focus from a row into review, or from a
     // confirmation into the next row. Keep native multiline editing.
-    if (event.key === 'Enter' && event.repeat && event.target.tagName !== 'TEXTAREA' && event.target.tagName !== 'SELECT') {
+    if (held && event.target.tagName !== 'TEXTAREA' && event.target.tagName !== 'SELECT') {
       event.preventDefault();
       return;
     }

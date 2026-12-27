@@ -61,7 +61,7 @@ function fixture(...replies) {
     if (!ids.has(id)) ids.set(id,element());
     return ids.get(id);
   }
-  const document = {querySelector,createElement:element,body:element()};
+  const document = {...element(),querySelector,createElement:element,body:element(),defaultView:element()};
   const get = key => querySelector('#remote-host-'+key);
   const dialog = querySelector('#remote-hosts'), list = get('list'), search = get('search');
   const buttons = item => item.children.flatMap(group => group.children).filter(el => el.dataset.action);
@@ -254,6 +254,47 @@ test('a held Enter cannot approve, cancel, save or activate a new row when focus
   assert.equal(h.get('confirm').hidden,false);
   assert.deepEqual(h.calls.map(c => c.operation),['list','resolve']);
   assert.deepEqual(h.connections,[]);
+});
+
+test('releasing Shift with Enter held cannot dismiss review or approve a connection on GTK',async () => {
+  const h = fixture(library(),row,row);
+  await h.hosts.open();
+  function press(target,shiftKey=false) {
+    let prevented = false;
+    h.key('Enter',{target,code:'Enter',shiftKey,repeat:false,preventDefault(){ prevented = true; }});
+    if (!prevented) target.click();
+  }
+  press(h.action('connect'),true);
+  await tick();
+  assert.equal(h.document.activeElement,h.get('back'));
+  h.document.emit('keyup',{key:'Shift',code:'ShiftLeft'});
+  press(h.get('back'));
+  assert.equal(h.get('confirm').hidden,false);
+  h.document.emit('keyup',{key:'Enter',code:'NumpadEnter'});
+  press(h.get('launch-confirm'));
+  await tick();
+  assert.deepEqual(h.connections,[]);
+  h.document.emit('keyup',{key:'Enter',code:'Enter'});
+  press(h.get('launch-confirm'));
+  await tick();
+  assert.deepEqual(h.connections,[{target:row,selection:{index:0,revision:'v1'}}]);
+});
+
+test('a held keypad Enter cannot choose a host after modifiers change and blur releases the key',async () => {
+  const helper = {...row,profile:{...shell,connection:'aether',session:null}};
+  for (const forFiles of [false,true]) {
+    const h = fixture(library([helper]),helper);
+    await h.hosts.open({forFiles});
+    h.key('Enter',{code:'NumpadEnter',shiftKey:true});
+    h.document.emit('keyup',{key:'Shift',code:'ShiftRight'});
+    h.key('Enter',{code:'NumpadEnter',repeat:false});
+    await tick();
+    assert.deepEqual(h.calls,[{operation:'list'}]);
+    h.document.defaultView.emit('blur');
+    h.key('Enter',{code:'NumpadEnter'});
+    await tick();
+    assert.equal(forFiles ? h.files[0] : h.connections[0].target,helper);
+  }
 });
 
 test('preedit and delayed GTK commits keep stale host actions inert, including clicks and Enter',async t => {
