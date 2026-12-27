@@ -3033,6 +3033,24 @@ async function modifierReceiptHarness(controlReceipt){
   return {h,ime,down,up,event,log};
 }
 
+for(const leave of [false,true])test('move to tab '+(leave?'cancels on a focus round trip':'waits for the modifier receipt'),async()=>{
+ const receipt=deferred();
+ const {h,down,up,event,log}=await modifierReceiptHarness(phase=>phase==='press'?receipt.promise:true);
+ await h.click('#split-local');
+ h.focus('#ime-input');
+ down(event('Control','ControlLeft',{ctrlKey:true}));
+ await h.click('#pane-to-tab');
+ up(event('Control','ControlLeft'));
+ const groups=()=>h.el('#workspace-group-tab-list').options;
+ assert.equal(groups().length,1);
+ if(leave){h.focus('#input');h.focus('#ime-input');}
+ receipt.resolve(true);
+ await tick();await tick();
+ assert.deepEqual(log,[['activate',2,1],['Control','press',2],['Control','release',2]]);
+ assert.equal(groups().length,leave?1:2);
+ assert.equal(h.el('#peer-pane').hidden,!leave);
+});
+
 for(const recent of [false,true])for(const cancel of [null,'typing','focus round trip']){
  test(`${recent?'recent':'next'} pane waits for modifier release${cancel?` and cancels on ${cancel}`:''}`,async()=>{
   const receipt=deferred();
@@ -6090,7 +6108,7 @@ test('Close Marked uses one review, preserves cancel and keeps a pinned active s
  assert.equal(h.el('#input').disabled,false);
 });
 
-test('a local and equal-epoch SSH tab share one mixed split and passive frames carry only the target owner',async()=>{
+async function activeSshSplit(){
  const local={session:'a'.repeat(32),epoch:1,generation:1},remote={session:'b'.repeat(32),epoch:1,generation:1};
  let localGeneration=1,remoteGeneration=1;
  const base=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
@@ -6113,6 +6131,7 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
    if(action.operation==='observe_view')return {view_id:id,owner:action.owner,layout:action.layout,frame:frame(remote),read_only:true};
    if(action.operation==='view')return {view_id:id,response:action.action.operation==='reactivate'?{owner:{...remote,generation:++remoteGeneration},frame:frame(remote),input_allowed:true}:null};
    if(action.operation==='close_view')return {view_id:id,response:{closed:true,cleanup_pending:false}};
+   if(action.operation==='request'&&action.command.kind==='write')return action.command.bytes.length;
    if(action.operation==='request')return action.command.kind==='status'?{...channelHealth(1)}:null;
   }
   throw Error(name);
@@ -6125,6 +6144,34 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
  assert.equal(h.el('#terminal-panes').dataset.nested,'true');
  const observation=calls.find(([name])=>name==='observe_local_pane');
  assert(observation);assert.deepEqual(observation[1].owner,local);
+ return {h,calls,id,remote,local,remoteGeneration:()=>remoteGeneration,localGeneration:()=>localGeneration};
+}
+
+test('an active SSH pane moves into its own tab without replacing its equal-epoch local peer or writer',async()=>{
+ const {h,calls,remote}=await activeSshSplit();
+ const groups=()=>h.el('#workspace-group-tab-list').options;
+ const key=groups()[0].dataset.paneKey;
+ assert(Number(key)>0xffffffff);
+ const input=h.el('#input');
+ input.value='ssh draft';
+ const start=calls.length;
+ await h.click('#pane-to-tab');
+ assert.equal(groups().length,2);
+ assert.equal(groups().find(row=>row.getAttribute('aria-current')==='true').dataset.paneKey,key);
+ assert(groups().some(row=>row.dataset.paneKey==='1'));
+ assert.notEqual(h.el('#terminal-panes').dataset.nested,'true');
+ assert.equal(input.value,'ssh draft');
+ assert.equal(input.disabled,false);
+ assert(!calls.slice(start).some(([name,args])=>['activate_local_tab','open_shell','park_local_tab_for_ssh','close_shell','write_shell'].includes(name)||
+   name==='ssh_terminal'&&(['view','open_view','close_view'].includes(args.action.operation)||args.action.command?.kind==='write')));
+ await h.submit();
+ const writes=calls.slice(start).filter(([name,args])=>name==='ssh_terminal'&&args.action.command?.kind==='write');
+ assert.equal(writes.length,1);
+ assert.deepEqual(writes[0][1].action.command.owner,remote);
+});
+
+test('a local and equal-epoch SSH tab share one mixed split and passive frames carry only the target owner',async()=>{
+ const {h,calls,id,remote,local,remoteGeneration,localGeneration}=await activeSshSplit();
  const picker=tabPickerControls(h);
  h.click('#tab-list-open');
  assert.equal(picker.rows().length,2);
@@ -6150,9 +6197,9 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
   assert.equal(event.defaultPrevented,true);
  };
  await switchPane('P','KeyP',true);
- assert.equal(remoteGeneration,2,'the previous pane is the SSH view, despite its matching epoch');
+ assert.equal(remoteGeneration(),2,'the previous pane is the SSH view, despite its matching epoch');
  await switchPane('PageDown','PageDown',false);
- assert.equal(localGeneration,3,'cycling back resolves the new local attachment');
+ assert.equal(localGeneration(),3,'cycling back resolves the new local attachment');
  assert.equal(h.el('#terminal-panes').dataset.nested,'true');
  await h.click('#close');await tick();
  assert.match(h.el('#status').textContent,/SSH shell on mixed-host/);
@@ -7020,6 +7067,88 @@ test('only a fitted first plain startup hints the PTY grid and still refits a ch
   await tick();
   if(mode==='fit'||mode==='hidden')assert.deepEqual(resizes,[[20,59]],mode);
  }
+});
+
+test('move pane to new tab keeps the active shell and leaves the other split private and pinned',async()=>{
+ const {h,palette,press,switches}=await workspaceNavigation();
+ const button=h.el('#pane-to-tab'),input=h.el('#input'),groups=()=>h.el('#workspace-group-tab-list').options;
+ assert(button.hidden&&button.disabled);
+ await h.click('#split-focused-columns');
+ await h.click('#split-focused-rows');
+ h.click('#workspace-group-pin');h.click('#workspace-group-mark');h.click('#workspace-group-private-title');
+ assert.equal(groups().length,1);
+ assert.equal(groups()[0].dataset.paneKey,'3');
+ input.value='never submit';input.selectionStart=1;input.selectionEnd=4;
+ palette.setShortcuts([{action:'pane:move_to_tab',key:'f8',display:'F8'}]);
+ assert(!button.hidden&&!button.disabled);
+ await h.click('#maximize-active-pane');
+ assert(button.hidden&&button.disabled);
+ assert(!await press('F8','F8',{}));
+ assert.equal(groups().length,1);
+ await h.click('#maximize-active-pane');
+ assert(await press('F8','F8',{}));
+ assert.deepEqual(switches,[2,3],'no new PTY or tab activation');
+ assert.equal(groups().length,2);
+ assert(groups().every(row=>row.dataset.pinned==='true'&&/Private tab/.test(row.textContent)));
+ const source=groups().find(row=>row.dataset.split==='true');
+ const moved=groups().find(row=>row.getAttribute('aria-current')==='true');
+ assert.equal(source.dataset.marked,'true');
+ assert.equal(moved.dataset.paneKey,'3');
+ assert.equal(moved.dataset.split,'false');
+ assert.equal(moved.dataset.marked,'false');
+ assert.deepEqual([input.value,input.selectionStart,input.selectionEnd],['never submit',1,4]);
+ assert(button.hidden&&button.disabled);
+ await source.handlers.click();await tick();
+ assert.equal(groups().find(row=>row.getAttribute('aria-current')==='true').dataset.split,'true');
+ assert(!button.hidden);
+ await press('2','Digit2',{ctrlKey:true});
+ assert.equal(input.value,'never submit');
+});
+
+for(const preserved of ['title','pin','mark'])test('a new split after moving a pane leaves the original tab with its '+preserved,async()=>{
+ const {h,switches}=await workspaceNavigation();
+ await h.click('#new-local-tab');await h.click('#split-local');
+ const tabs=()=>h.el('#workspace-group-tab-list').options;
+ const id=tabs()[0].dataset.groupId;
+ if(preserved==='title'){
+   const rename=h.el('#workspace-group-rename');rename.elements={title:{value:'',focus(){}}};
+   h.click('#workspace-group-rename-open');rename.elements.title.value='Logs';rename.handlers.submit({preventDefault(){}});
+ }else h.click('#workspace-group-'+preserved);
+ await h.click('#pane-to-tab');
+ await h.click('#split-local');
+ const original=tabs().find(tab=>tab.dataset.groupId===id);
+ assert.equal(original.dataset.split,'false');
+ if(preserved==='title')assert.match(original.textContent,/Logs/);
+ else assert.equal(original.dataset[preserved==='pin'?'pinned':'marked'],'true');
+ assert.equal(tabs().length,2);
+ assert.deepEqual(switches,[2,3]);
+});
+
+for(const failures of [1,2])test('moving one of two panes rolls back after '+failures+' refused observer updates',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const own=epoch=>({epoch,session:String(epoch).repeat(32),generation:1});
+ let refuse=0;
+ const h=harness(async(name,args)=>{
+   if(name==='open_shell')return own(1);
+   if(name==='activate_local_tab')return {Ok:{owner:own(2),frame:channelSnapshot({...raw,session:own(2).session,epoch:2}),input_allowed:true}};
+   if(name==='set_local_observer'&&refuse){refuse--;throw Error('observer refused');}
+   return null;
+ },undefined,undefined,undefined,{},testChannel());
+ h.el('#paste-review').hidden=true;
+ await h.click('#open');await h.click('#new-local-tab');await h.click('#split-local');
+ const root=h.el('#terminal-panes'),before=root.dataset.split;
+ h.el('#input').value='kept draft';
+ refuse=failures;
+ await h.click('#pane-to-tab');
+ assert.match(h.el('#status').textContent,/original split was kept/);
+ assert.equal(h.el('#status').textContent.includes('preview could not resume'),failures===2);
+ assert.equal(root.dataset.split,before);
+ assert.equal(h.el('#workspace-group-tab-list').options.length,1);
+ assert.equal(h.el('#input').value,'kept draft');
+ await h.click('#pane-to-tab');
+ assert.equal(h.el('#workspace-group-tab-list').options.length,2);
+ assert(h.el('#peer-pane').hidden);
+ assert.equal(h.el('#input').value,'kept draft');
 });
 
 test('pane layout presets keep the writer, restore exact shares and stay local to a tab',async()=>{

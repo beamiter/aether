@@ -23,6 +23,7 @@ const terminalAliases = new Map([
   ['terminal:split_vertical', '左右分屏', '左右拆分', '左右分栏'],
   ['terminal:split_horizontal', '上下分屏', '上下拆分', '上下分栏'],
   ['pane:map', '窗格地图', '窗格编号', '选择窗格', '交换窗格'],
+  ['pane:move_to_tab', '移到新标签页', '窗格移到新标签页', '拆出窗格'],
   ['pane:layout_grid', '网格布局', '平铺窗格', '网格分屏'],
   ['pane:layout_columns', '等宽列', '窗格等宽', '等宽分栏'],
   ['pane:layout_rows', '等高行', '窗格等高', '等高分屏'],

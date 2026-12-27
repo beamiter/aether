@@ -85,6 +85,7 @@ pane:layout_main_top
 pane:layout_previous
 pane:layout_rows
 pane:map
+pane:move_to_tab
 pane:next
 pane:prev
 pane:recent

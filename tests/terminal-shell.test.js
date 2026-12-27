@@ -509,6 +509,7 @@ test('Chinese terminal phrases select the matching action without running on inp
     ['最近窗格', 'pane:recent'],
     ['窗格地图', 'pane:map'],
     ['交换窗格', 'pane:map'],
+    ['拆出窗格', 'pane:move_to_tab'],
     ['网格布局', 'pane:layout_grid'],
     ['等宽列', 'pane:layout_columns'],
     ['等高行', 'pane:layout_rows'],

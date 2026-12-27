@@ -194,6 +194,7 @@ let splitEnabled=false,splitEpochs=[],splitLayout=1,layoutSerial=1,settingSplit=
 let tripleEpochs=[],passiveTargets=[null,null],nestedTree=null;
 const paneLayouts=document.querySelector('#pane-layouts');
 const paneMapButton=document.querySelector('#pane-map-open');
+const paneToTab=document.querySelector('#pane-to-tab');
 let paneMap;
 const previousLayouts=new Map();
 const panePresets=[
@@ -1150,8 +1151,8 @@ function renderSplit(){
   if(target||triple)renderSplitBalance(triple);
   renderNested();
   paneLayouts.hidden=maximizePane.hidden||!!maximizedPane;
-  paneMapButton.hidden=paneLayouts.hidden;
-  paneMapButton.disabled=paneMapButton.hidden||splitToggle.disabled;
+  paneToTab.hidden=paneMapButton.hidden=paneLayouts.hidden;
+  paneToTab.disabled=paneMapButton.disabled=paneLayouts.hidden||splitToggle.disabled;
   paneMap?.check();
   refreshPaneLayouts();
   const heading=document.querySelector('#active-pane-heading');
@@ -1490,6 +1491,9 @@ document.querySelector('#split-focused-columns').addEventListener('click',()=>sp
 document.querySelector('#split-focused-rows').addEventListener('click',()=>splitFocused('rows'));
 function canMergeSingleton(key,privateDestination){
   const group=paneGroup(key);
+  // Automatic splits adopt a pane under the destination tab's metadata.
+  // Leave named, marked and pinned tabs alone until the user picks one.
+  if(group?.metadata.title||group?.metadata.marked||group?.metadata.pinned)return false;
   return group?.panes.length===1&&(privateDestination||!privateGroup(group));
 }
 function parkedSingleton(current){
@@ -5077,11 +5081,11 @@ function visiblePaneTargets(){
     ...passivePanes.map(({section},index)=>({element:section,epoch:passiveTargets[index]?.epoch})),
   ].filter(target=>!target.element.hidden&&Number.isInteger(target.epoch));
 }
-function canMapPanes(){
-  return !paneMapButton.hidden&&!paneMapButton.disabled&&!dividerDrag&&canNavigateTabs()&&!lineInputPending();
+function canUseVisibleSplit(){
+  return !paneLayouts.hidden&&!splitToggle.disabled&&!dividerDrag&&canNavigateTabs()&&!lineInputPending();
 }
 function capturePaneMap(){
-  if(!canMapPanes())return null;
+  if(!canUseVisibleSplit())return null;
   const tree=currentPaneTree(),rects=paneRectangles(tree),active=activePaneKey();
   const group=paneGroups.snapshot(displayedPaneGroup);
   if(!group||group.selected!==active||!rects?.has(active)||rects.size<2)return null;
@@ -5105,11 +5109,50 @@ function capturePaneMap(){
   return {tree,active,rows,group:group.id,layout:splitLayout};
 }
 function openPaneMap(){
-  if(!canMapPanes())return;
+  if(!canUseVisibleSplit())return;
   paneMenu.open=false;
   if(!paneMap.open()){
     status.textContent='Pane map requires two available panes in this tab.';
     focusTerminal();
+  }
+}
+async function movePaneToTab(){
+  if(!canUseVisibleSplit())return;
+  const key=activePaneKey(),source=paneGroups.snapshot(displayedPaneGroup);
+  if(!source||source.selected!==key||source.panes.length<2)return;
+  paneMenu.open=false;
+  focusTerminal();
+  if(deferPaneIntent(canUseVisibleSplit,movePaneToTab,
+    ()=>{status.textContent='Input is still finishing. Try moving the pane again.';}))return;
+
+  // Keep the writer and its draft in place. Retire passive observers before
+  // changing group membership, so a failed update can restore the exact split.
+  const before={nestedTree,splitEnabled,splitEpochs,tripleEpochs};
+  const attachment=owner,layout=splitLayout=allocateLayoutToken();
+  const current=()=>owner===attachment&&layout===splitLayout&&displayedPaneGroup===source.id;
+  settingSplit=true;
+  nestedTree=null;splitEnabled=false;splitEpochs=[];tripleEpochs=[];
+  renderSplit();
+  try{
+    if(localStream)await syncObserver(localStream);
+    if(!current())return;
+    const metadata={};
+    if(source.metadata.pinned)metadata.pinned=true;
+    if(privateGroup(source))metadata.privateTitle=true;
+    displayedPaneGroup=paneGroups.promote(key,{metadata}).id;
+    previousLayouts.delete(source.id);
+  }catch{
+    if(!current())return;
+    ({nestedTree,splitEnabled,splitEpochs,tripleEpochs}=before);
+    splitLayout=allocateLayoutToken();
+    renderSplit();
+    let restored=true;
+    try{if(localStream)await syncObserver(localStream);}catch{restored=false;}
+    if(owner===attachment)status.textContent=restored?'Pane move unavailable. The original split was kept.':
+      'The original split was kept, but its preview could not resume. Use Recover output snapshot to retry.';
+  }finally{
+    settingSplit=false;
+    commitPaneLayout();requestFit();
   }
 }
 function splitTarget(step,pass={}){
@@ -5500,8 +5543,11 @@ const actions=[
     unavailableReason:()=> 'Requires a visible split layout.',run:togglePaneMaximize},
   {label:'Restore split layout',enabled:()=>!!maximizedPane&&!maximizePane.disabled,run:togglePaneMaximize},
   {id:'pane:map',label:'Pane map · focus or swap numbered panes',shortcuts:[['ctrl+alt+m','Ctrl+Alt+M']],
-    shortcutTargets:[paneMapButton],enabled:canMapPanes,shortcutEnabled:canMapPanes,
+    shortcutTargets:[paneMapButton],enabled:canUseVisibleSplit,shortcutEnabled:canUseVisibleSplit,
     unavailableReason:()=> 'Requires a visible split layout.',run:openPaneMap},
+  {id:'pane:move_to_tab',label:'Move active pane to new tab',shortcutTargets:[paneToTab],
+    enabled:canUseVisibleSplit,shortcutEnabled:canUseVisibleSplit,
+    unavailableReason:()=> 'Requires a visible split layout.',run:movePaneToTab},
   ...splitNavigationActions,
   ...directionalPaneActions,
   ...paneAdjustmentActions,
@@ -5813,6 +5859,7 @@ paneMap=installPaneMap(document,{
   },
 });
 paneMapButton.addEventListener('click',openPaneMap);
+paneToTab.addEventListener('click',movePaneToTab);
 const shortcutSettings=installShortcutSettings(document,invoke,commandPalette);
 terminalTabPicker=installTerminalTabPicker(document,{listTabs:terminalTabs,listPanes:terminalPanes,onSelected:focusTerminal,selectTab:async (tab,panes)=>{
   if(localTabInputPending())return false;
