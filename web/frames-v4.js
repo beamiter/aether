@@ -39,6 +39,7 @@ const supportsRowMoves = version => version === CHANNEL_FRAME_VERSION ||
 const supportsChannelImages = version => version === CHANNEL_IMAGE_VERSION || supportsRowMoves(version);
 export const supportsChannelRendition = version => version === CHANNEL_RENDITION_VERSION || version === CHANNEL_DENSE_VERSION;
 const frameMoves = new WeakMap();
+const admittedDenseFrames = new WeakSet();
 const incomingCells = new WeakMap();
 const incomingRasters = new WeakMap();
 const retainedRasters = new WeakMap();
@@ -157,6 +158,21 @@ function validatedHyperlinks(entries, previous) {
     links.set(id,target);
   }
   return links;
+}
+
+function resolveHyperlinks(rows, links, previous) {
+  const hyperlinks = Object.create(null);
+  let linkBytes = 0;
+  // Unchanged rows keep their previous references. Replacing their last
+  // referencing row drops the target from the admitted frame immediately.
+  for (const row of rows) for (const id of row.links) {
+    if (hyperlinks[id] !== undefined) continue;
+    const url = links.get(id) ?? previous?.hyperlinks[id];
+    linkBytes += utf8Bytes(url);
+    if (linkBytes > maxHyperlinkBytes) throw new Error('Channel hyperlink byte limit');
+    hyperlinks[id] = url;
+  }
+  return Object.freeze(hyperlinks);
 }
 
 function sameRaster(prior, rgba, raster) {
@@ -713,18 +729,15 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
   }
   if (binary && binary.offset !== binary.data.length) throw new Error('unused dense Channel cell bytes');
   if (links.size !== referenced.size) throw new Error('unreferenced Channel hyperlinks');
-  if (rows.reduce((bytes, row) => bytes + row.textBytes, 0) > maxTextBytes) throw new Error('Channel text byte limit');
-  const hyperlinks = Object.create(null);
-  let linkBytes = 0;
-  // Unchanged rows keep their previous references. Replacing their last
-  // referencing row drops the target from the admitted frame immediately.
-  for (const row of rows) for (const id of row.links) {
-    if (hyperlinks[id] !== undefined) continue;
-    const url = links.get(id) ?? previous?.hyperlinks[id];
-    linkBytes += utf8Bytes(url);
-    if (linkBytes > maxHyperlinkBytes) throw new Error('Channel hyperlink byte limit');
-    hyperlinks[id] = url;
-  }
+  // A cursor-only v9 delta cannot change the text budget or resource set.
+  // Require an unbroken chain from a snapshot admitted here. Caller-created
+  // frames can share the frozen rows without sharing their resource tables.
+  const verifiedDense = stamp.version === CHANNEL_DENSE_VERSION &&
+    (update.kind === 'snapshot' || admittedDenseFrames.has(previous));
+  const reuseResources = retainedRowView && verifiedDense && !newImages.size;
+  if (!reuseResources && rows.reduce((bytes, row) => bytes + row.textBytes, 0) > maxTextBytes)
+    throw new Error('Channel text byte limit');
+  const hyperlinks = reuseResources ? previous.hyperlinks : resolveHyperlinks(rows, links, previous);
   const {cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color} = stamp;
   if (cursor_color !== undefined && (typeof cursor_color !== 'string' || !/^#[a-f0-9]{6}$/i.test(cursor_color)))
     throw new Error('invalid Channel cursor color');
@@ -732,15 +745,16 @@ export function acceptChannelUpdate(previous, update, expected, snapshotOnly, wi
       !Number.isInteger(cursor_col) || cursor_col < 0 || cursor_col >= cols ||
       !['block','underline','beam'].includes(cursor_shape) || typeof cursor_visible !== 'boolean' || typeof pending_wrap !== 'boolean')
     throw new Error('invalid Channel cursor');
-  const images = resolveImages(rows, cols, newImages, imageBase);
+  const images = reuseResources ? previous.images : resolveImages(rows, cols, newImages, imageBase);
   const wrap_margins = validateWrapMargins(update.wrap_margins, rows, stamp.version);
   const wrap_copy_ends = validateCopyEnds(update.wrap_copy_ends, rows, images, stamp.version, true);
   const hard_copy_ends = validateCopyEnds(update.hard_copy_ends, rows, images, stamp.version, false);
   const frame = Object.freeze({version: stamp.version, session: stamp.session, epoch: expected.epoch,
     revision: stamp.revision, layout: stamp.layout, screen: stamp.screen, cols, rows: retainedRowView ?? channelRowView(rows),
-    hyperlinks:Object.freeze(hyperlinks), images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color,
+    hyperlinks, images, cursor_row, cursor_col, cursor_shape, cursor_visible, pending_wrap, cursor_color,
     ...(wrap_margins && {wrap_margins}), ...(wrap_copy_ends && {wrap_copy_ends}),
     ...(hard_copy_ends && {hard_copy_ends})});
+  if (verifiedDense) admittedDenseFrames.add(frame);
   if (moves.length === 1) {
     const {from,to,count} = moves[0];
     frameMoves.set(frame,Object.freeze({base:update.base_revision,from,to,count}));

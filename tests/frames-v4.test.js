@@ -1283,9 +1283,14 @@ test('empty v9 deltas retain frozen row views while validating all metadata and 
  assert.equal(next.rows,base.rows);assert.equal(admittedRows(next.rows),admittedRows(base.rows));
  assert.ok(Object.isFrozen(next.rows));assert.ok(Object.isFrozen(admittedRows(next.rows)));
  assert.equal(next.cursor_col,119);assert.equal(next.cursor_visible,true);
- assert.deepEqual(next.hyperlinks,base.hyperlinks);assert.equal(next.images['1'],base.images['1']);
- const explicit=accept(base,{...delta,hyperlinks:[],images:[]});
- assert.equal(explicit.rows,base.rows);assert.deepEqual(explicit.hyperlinks,base.hyperlinks);assert.equal(explicit.images['1'],base.images['1']);
+ assert.equal(next.hyperlinks,base.hyperlinks);assert.equal(next.images,base.images);
+ const explicit=accept(next,{...delta,stamp:{...delta.stamp,revision:'3'},base_revision:'2',hyperlinks:[],images:[]});
+ assert.equal(explicit.rows,base.rows);assert.equal(explicit.hyperlinks,base.hyperlinks);assert.equal(explicit.images,base.images);
+ // A frozen caller copy is not evidence that its resource tables match the rows.
+ const foreign=Object.freeze({...base,hyperlinks:Object.freeze({...base.hyperlinks,18:'https://unused.test'}),
+  images:Object.freeze({...base.images,2:image})});
+ const checked=accept(foreign,delta);
+ assert.deepEqual(checked.hyperlinks,base.hyperlinks);assert.deepEqual(checked.images,base.images);
  for(const changes of [
   {base_revision:'0'},{stamp:{...delta.stamp,layout:'2'}},{stamp:{...delta.stamp,screen:'alternate'}},
   {stamp:{...delta.stamp,cursor_col:120}},{hyperlinks:links},
@@ -1296,6 +1301,8 @@ test('empty v9 deltas retain frozen row views while validating all metadata and 
  const row={wrapped:false,columns:cols,cell_bytes:bytes.subarray(0,cols*9).toString('base64'),text:'B'.repeat(cols)};
  const edited=accept(base,{...delta,rows:[{index:1,row}]});
  assert.notEqual(edited.rows,base.rows,'real row edits retain the ordinary view admission');
+ const removed=accept(base,{...delta,rows:[{index:0,row}]});
+ assert.equal(removed.images['1'],undefined);assert.equal(removed.hyperlinks[17],undefined);
  const packed=accept(null,{...metadata,images:[],hyperlinks:[],rows:[packedRow({wrapped:false,cells:Array(cols).fill(cell)})]});
  assert.equal(accept(packed,{...delta,stamp:{...delta.stamp,cursor_row:0,cursor_col:1}}).rows,packed.rows);
  const mutable={...base,rows:base.rows.slice()};

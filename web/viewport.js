@@ -28,31 +28,55 @@ export function viewportDimensions(viewport, style, projectedWidth, transcriptHe
   };
 }
 
+function drainMeasurements(current, active, send) {
+  // Publish the in-flight promise before dispatch. A synchronous size change
+  // from send() must update the pending measurement instead of starting a peer.
+  let complete;
+  const promise = current.promise = new Promise(resolve => { complete = resolve; });
+  async function drain() {
+    try {
+      while (current.pending && active()) {
+        const next = current.pending;
+        current.pending = null;
+        await send(next);
+      }
+    } finally {
+      // Clear the lock in the same turn as the final pending check. A separate
+      // Promise.finally callback would leave a gap where a request can be lost.
+      current.promise = null;
+    }
+  }
+  complete(drain());
+  return promise;
+}
+
 // At most one IPC plus one latest pending resize per epoch. A stuck old epoch
 // never blocks a new session; accepted writes are independent of resizing.
 export function resizeQueue({getEpoch,invoke,onDone,onError}) {
-  let group=null;
-  return {busy(){return Boolean(group?.promise && group.epoch===getEpoch());},
-    cancelPending(){if(group)group.pending=null;},request(rows,cols){
-    const size=dimensions(rows,cols),epoch=getEpoch();if(epoch===null)return Promise.resolve();
-    if(!group||group.epoch!==epoch)group={epoch,pending:null,promise:null};
-    const current=group;current.pending=size;
-    if(current.promise)return current.promise;
-    current.promise=(async()=>{
-      while(current.pending && group===current && getEpoch()===epoch){
-        const next=current.pending;current.pending=null;
-        try {await invoke('resize_shell',{epoch,...next});if(group===current&&getEpoch()===epoch&&!current.pending)await onDone(next);}
-        catch(e){
-          if(group!==current||getEpoch()!==epoch)break;
-          onError(e);
+  let group = null;
+  return {
+    busy() { return Boolean(group?.promise && group.epoch === getEpoch()); },
+    cancelPending() { if (group) group.pending = null; },
+    request(rows,cols) {
+      const size = dimensions(rows,cols), epoch = getEpoch();
+      if (epoch === null) return Promise.resolve();
+      if (!group || group.epoch !== epoch) group = {epoch,pending:null,promise:null};
+      const current = group;
+      current.pending = size;
+      if (current.promise) return current.promise;
+      const active = () => group === current && getEpoch() === epoch;
+      return drainMeasurements(current, active, async next => {
+        try {
+          await invoke('resize_shell',{epoch,...next});
+          if (active() && !current.pending) await onDone(next);
+        } catch (e) {
           // Do not retry an uncertain resize or its failed completion callback.
           // A newer absolute size is independent intent, not a retry.
-          if(!current.pending)break;
+          if (active()) onError(e);
         }
-      }
-    })().finally(()=>{current.promise=null;});
-    return current.promise;
-  }};
+      });
+    }
+  };
 }
 // Keep one update in flight and only the latest measurement for a local owner.
 export function windowPixelQueue({getOwner, update}) {
@@ -66,18 +90,13 @@ export function windowPixelQueue({getOwner, update}) {
       current.pending = current.latest = {layout, rows, cols, pixels:{width, height}};
     }
     if (!current.pending || current.promise) return current.promise;
-    current.promise = (async () => {
-      while (current.pending && owner === getOwner()) {
-        const next = current.pending;
-        current.pending = null;
-        try {
-          await update(owner, next);
-        } catch {
-          // A resize or attachment switch may have superseded the measurement.
-        }
+    return drainMeasurements(current, () => group === current && owner === getOwner(), async next => {
+      try {
+        await update(owner, next);
+      } catch {
+        // A resize or attachment switch may have superseded the measurement.
       }
-    })().finally(() => { current.promise = null; });
-    return current.promise;
+    });
   };
 }
 

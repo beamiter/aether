@@ -65,6 +65,35 @@ for(const stage of ['IPC','onDone']){
  });
 }
 
+test('a new size queued at resize completion is delivered even without another resize',async()=>{
+  const done=deferred(), calls=[];
+  const queue=resizeQueue({getEpoch:()=>1,invoke:(_,size)=>calls.push(size),
+    onDone:()=>done.promise,onError:assert.fail});
+  const first=queue.request(24,80);
+  await tick();
+  done.resolve();
+  await Promise.resolve();
+  const second=queue.request(30,100);
+  await Promise.all([first,second]);
+  assert.deepEqual(calls.map(size=>size.cols),[80,100]);
+  assert.equal(queue.busy(),false);
+});
+
+test('reentrant resize notifications keep one request active and skip superseded completion',async()=>{
+  const calls=[], completed=[];
+  let second;
+  const queue=resizeQueue({getEpoch:()=>1,invoke:(_,size)=>{
+    calls.push(size.cols);
+    if(size.cols===80)second=queue.request(30,100);
+  },onDone:size=>completed.push(size.cols),onError:assert.fail});
+  const first=queue.request(24,80);
+  assert.equal(first,second);
+  assert.deepEqual(calls,[80]);
+  await first;
+  assert.deepEqual(calls,[80,100]);
+  assert.deepEqual(completed,[100]);
+});
+
 test('window pixel calculations follow physical scaling and the canvas backing cap',()=>{
   const pixels=(rows,cols,scale)=>{
     const {width,height}=backingGeometry(rows,cols,scale);
@@ -104,6 +133,22 @@ test('window pixel updates coalesce per owner and a retired request cannot block
   requests[1].reject(new Error('previous owner left'));
   await first;
   assert.equal(requests.length,3);
+});
+
+test('a pixel update at the previous report boundary cannot be lost to deduplication',async()=>{
+  const owner={}, done=deferred(), widths=[];
+  const report=windowPixelQueue({getOwner:()=>owner,update:(_,geometry)=>{
+    widths.push(geometry.pixels.width);
+    return done.promise;
+  }});
+  const first=report(owner,1,24,80,960,576);
+  done.resolve();
+  await Promise.resolve();
+  const second=report(owner,1,24,80,1920,1152);
+  await Promise.all([first,second]);
+  assert.deepEqual(widths,[960,1920]);
+  await report(owner,1,24,80,1920,1152);
+  assert.deepEqual(widths,[960,1920]);
 });
 
 test('a docked prompt and a running program see the same effective grid', () => {
