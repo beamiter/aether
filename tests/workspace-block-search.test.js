@@ -189,3 +189,108 @@ test('changed privacy and replaced sessions clear results even with pending nati
   assert.equal(h.control('results').children.length,0);
   assert.equal(h.search.available(),false);
 });
+
+function selectPane(h,value){
+  const picker=h.control('pane');
+  picker.value=value;picker.events.change();
+}
+const onePane=index=>({...reply([hit(index)]),scannedPanes:1});
+
+test('scoping a workspace scan targets one live PTY before applying the result cap',async()=>{
+  const h=harness(),picker=h.control('pane');
+  h.search.open('ok');
+  assert.deepEqual(picker.children.map(o=>[o.value,o.textContent]),[['','All panes'],['1','1 · First'],['2','2 · Second']]);
+  h.scans[0].resolve({...reply(),capped:true});await tick();
+  const stale=h.control('results').children[0];
+  selectPane(h,'2');
+  stale.click();
+  assert.deepEqual(h.scans[1].targets,[hit(1).target]);
+  assert.equal(h.scans[1].query,'ok');
+  assert.equal(h.control('results').children.length,0);
+  h.scans[1].resolve(onePane(1));await tick();
+  assert.match(h.control('status').textContent,/1 command in 1 pane/);
+  assert.doesNotMatch(h.control('status').textContent,/limit/);
+  assert.deepEqual(h.jumps,[]);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps[0].pane,panes[1]);
+  assert.equal(picker.children.length,0);
+  h.search.open('next');
+  assert.equal(picker.value,'');
+  assert.equal(h.scans[2].targets.length,2);
+});
+
+test('pane selection follows session and epoch across duplicate names, renames and reordering',async()=>{
+  const h=harness(),picker=h.control('pane');
+  h.change(panes.map(pane=>({...pane,label:'Build'})));
+  h.search.open();
+  selectPane(h,'2');
+  h.scans[0].resolve(reply());await tick();
+  assert.deepEqual(h.scans[1].targets,[hit(1).target]);
+  h.change([{...panes[1],label:'New\u202etitle'},panes[0]]);
+  h.scans[1].resolve(onePane(1));await tick();
+  assert.equal(h.control('results').children.length,0);
+  assert.equal(picker.value,'1');
+  assert.equal(picker.children[1].textContent,'1 · New title');
+  h.key('F5');
+  assert.deepEqual(h.scans[2].targets,[hit(1).target]);
+  h.scans[2].resolve(onePane(0));await tick();
+  assert.match(h.control('status').textContent,/Invalid workspace/);
+  assert.equal(h.control('results').children.length,0);
+});
+
+test('replacing a queued target never sends its query or falls back to another pane',async()=>{
+  const h=harness(),picker=h.control('pane');
+  h.search.open('private');
+  selectPane(h,'2');
+  h.change([panes[0],{...panes[1],epoch:99}]);
+  h.scans[0].resolve(reply());await tick();
+  assert.equal(h.scans.length,1);
+  assert.equal(picker.value,'missing');
+  assert.match(h.control('status').textContent,/unavailable/);
+  assert.equal(h.control('results').getAttribute('aria-busy'),'false');
+  h.key('F5');h.key('Enter');h.control('failed').click();
+  assert.equal(h.scans.length,1);
+  selectPane(h,'1');
+  assert.equal(picker.children.length,3);
+  assert.deepEqual(h.scans[1].targets,[hit().target]);
+  assert.ok(h.scans[1].settings.failed);
+  h.scans[1].resolve(onePane(0));await tick();
+  selectPane(h,'');
+  assert.equal(h.scans[2].targets.length,2);
+});
+
+test('a privacy change removes pane labels even during preedit and requires an explicit new selection',async()=>{
+  const h=harness(),query=h.control('query'),picker=h.control('pane');
+  h.search.open();
+  h.scans[0].resolve(reply());await tick();
+  selectPane(h,'2');
+  query.events.compositionstart();
+  h.change([panes[0]]);
+  h.document.events['aether-tab-privacy-changed']();
+  assert.equal(picker.value,'missing');
+  assert.ok(picker.children.every(o=>!o.textContent.includes('Second')));
+  h.scans[1].resolve(onePane(1));await tick();
+  query.value='新';
+  query.events.compositionend();
+  assert.equal(h.control('results').children.length,0);
+  h.change(panes);
+  h.key('F5');
+  assert.equal(h.scans.length,2);
+  selectPane(h,'');
+  assert.equal(h.scans[2].query,'新');
+  assert.equal(h.scans[2].targets.length,2);
+});
+
+test('a failed read of a retired pane also removes its title and retires the target',async()=>{
+  const h=harness(),picker=h.control('pane');
+  h.search.open();
+  h.scans[0].resolve(reply());await tick();
+  selectPane(h,'2');
+  h.change([panes[0]]);
+  h.scans[1].reject(Error('Old label: Second'));await tick();
+  assert.equal(picker.value,'missing');
+  assert.ok(picker.children.every(o=>!o.textContent.includes('Second')));
+  assert.match(h.control('status').textContent,/Pane unavailable/);
+  h.key('F5');
+  assert.equal(h.scans.length,2);
+});

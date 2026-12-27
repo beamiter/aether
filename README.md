@@ -640,6 +640,10 @@ clears the query and search options.
 
 Use `Ctrl+Shift+Alt+F` to search across non-private local jsh panes.
 Each result shows a snippet for the first match in that record.
+Choose a pane from **All panes** to give that pane the full search budget.
+This runs a new search even if the previous results reached the limit.
+If the selected pane closes or becomes private, choose another pane or
+**All panes** to resume. Press `F5` to refresh the current search.
 
 Bookmark a command on its card or directly from a result. `Ctrl+Shift+B`
 toggles the bookmark on the selected result. **Bookmarked only**

@@ -823,6 +823,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #workspace-block-close:hover, #workspace-block-refresh:hover {background: var(--accent-soft); color: var(--accent);}
 #workspace-block-query {flex: 1 1 16rem; min-width: 0;}
 #workspace-block-scope {max-width: calc(100% - 40px);}
+#workspace-block-pane {width: 12rem; min-width: 0; text-overflow: ellipsis;}
 #workspace-block-filters {margin-block-start: 10px; gap: 4px;}
 #workspace-block-filters button {font-size: .92rem; color: var(--muted); background: transparent; padding: 4px 8px; border-color: transparent;}
 #workspace-block-filters button:hover {border-color: var(--border-strong);}
@@ -887,7 +888,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 @media (width < 560px) {
   #workspace-block-search {padding: 10px;}
   #workspace-block-query {flex-basis: 100%;}
-  #workspace-block-scope {flex: 1 1 auto;}
+  #workspace-block-scope, #workspace-block-pane {flex: 1 1 0; min-width: 0; text-overflow: ellipsis;}
   .workspace-match-head {gap: 5px; flex-wrap: wrap;}
   .workspace-match-pane {max-width: 45%;}
   #workspace-block-results .workspace-match-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em;}

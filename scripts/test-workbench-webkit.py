@@ -490,11 +490,14 @@ def exercise_unified(driver, owned, original):
     driver.click("#block-workspace")
     check(driver, """
         document.querySelector('#workspace-block-status').textContent.includes('1 pane.') &&
+        document.querySelector('#workspace-block-pane').options.length === 2 &&
         !document.querySelector('#workspace-block-results').textContent.includes('private-sample')
     """, "a private tab leaked into the workspace picker")
+    driver.click('#workspace-block-pane option[value="1"]')
     driver.type("#workspace-block-query", "first-only")
     check(driver, """
         document.querySelectorAll('#workspace-block-results li').length === 1 &&
+        document.querySelector('#workspace-block-pane').value === '1' &&
         document.querySelector('#workspace-block-results mark')?.textContent === 'first-only' &&
         document.querySelector('#workspace-block-results li').textContent.includes('🧪文')
     """, "the output of the parked shell was not searchable")
