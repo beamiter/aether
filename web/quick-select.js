@@ -3,6 +3,7 @@ import {CELL_CONCEALED} from './frames-v4.js';
 import {wrappedCopyEnd} from './terminal-selection.js';
 import {keyboardChord} from './shortcut-settings.js';
 import {pageIndex} from './list-page.js';
+import {endpointGroup,ipv4} from './quick-select-endpoint.js';
 
 const bytes=new TextEncoder();
 const budget=128*1024;
@@ -85,10 +86,6 @@ function matchesLocation(span,lines,columns){
 // A keycap base is a literal character, never a fragment marker or wildcard.
 const fragmentMarker=/#(?!\ufe0f?\u20e3)/u;
 const wildcard=/\*(?!\ufe0f?\u20e3)/u;
-const ipv4=value=>{
-  const parts=value.split('.');
-  return parts.length===4&&parts.every(p=>/^(?:0|[1-9][0-9]{0,2})$/.test(p)&&Number(p)<256);
-};
 
 function diagnosticLocation(leaf){
   const location=/\(([0-9]+)(?:,([0-9]+))?\)$/.exec(leaf);
@@ -178,7 +175,7 @@ function matchingItems(items,query,selectedType,marked){
   if(query.length>2048)return {matches:[],error:'Filter is limited to 2,048 characters'};
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
   let markFilter=null;
-  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[],endpoints=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -186,7 +183,7 @@ function matchingItems(items,query,selectedType,marked){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|col|column|列号|列|is|状态)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|col|column|列号|列|is|状态|scheme|协议|host|主机|port|端口)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
     let value=name?term[3]:token;
     const close=phraseEnds.get(value[0]);
@@ -209,6 +206,16 @@ function matchingItems(items,query,selectedType,marked){
       continue;
     }
     if(!term){words.add(token);continue;}
+    if(['scheme','协议','host','主机','port','端口'].includes(term[2])){
+      const group=endpointGroup(term[2],term[3],Boolean(term[1]));
+      if(!group){
+        const hint=['scheme','协议'].includes(term[2])?'scheme:https,ssh':
+          ['host','主机'].includes(term[2])?'host:*.example.org or host:[::1]':'port:443,8000-8090';
+        return {matches:[],error:'Invalid '+term[2]+' · Try '+hint};
+      }
+      endpoints.push(group);
+      continue;
+    }
     if(term[2]==='is'||term[2]==='状态'){
       const state=markNames.get(term[3]);
       if(state===undefined)return {matches:[],error:'Invalid mark filter · Try is:marked or 状态：未标记'};
@@ -253,6 +260,7 @@ function matchingItems(items,query,selectedType,marked){
   const matches=items.filter(item=>{
     if(markFilter!==null&&marked.has(item)!==markFilter)return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
+    if(endpoints.some(accept=>!accept(item)))return false;
     if(extensions.length||names.length||lines.length||columns.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
       const file=item.file??=fileParts(item);

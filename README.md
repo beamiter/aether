@@ -826,6 +826,14 @@ matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 Use `type:path,url src` or `类型：路径，网址 src` to find paths and URLs containing
 `src`. Prefix a type list with `-` to exclude it, e.g. `-type:address,hash`.
 Chinese labels are `路径`, `网址` (or `链接`), `地址`, `哈希` and `标识符` (UUID).
+
+Use `scheme:https,ssh` to select URLs by protocol and `host:*.example.org`
+to select subdomains. Include the root with `host:example.org,*.example.org`.
+Try `host:[::1]:8080` for one IPv6 endpoint, or `port:443,8000-8090 -port:8081`
+for a group of explicit ports. Equivalent Chinese filters include
+`协议：https 主机：*.example.org 端口：443`. A port in a path, line number
+or query string cannot match. Aether never infers a default port or
+performs a DNS lookup. Use quotes to search for a literal such as `"port:443"`.
 Use `,`, `，` or `、` without spaces inside a list. Separate terms must all
 match. An empty or unknown type displays `Invalid type` and disables copying.
 

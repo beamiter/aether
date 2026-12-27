@@ -1333,3 +1333,88 @@ test('held Alt shortcuts isolate physical keys after focus returns and modifier 
     assert.equal(h.writes.length,1);
   }
 });
+
+function endpointResults(){
+  const url=value=>({kind:'URL',value,sequence:null});
+  const address=value=>({kind:'Address',value,sequence:'2'});
+  return {...results,items:[
+    url('https://Api.Example.org:443/src/lib.rs#L8'),
+    url('https://example.org/a?port=443#L8'),
+    url('git+ssh://build@cdn.api.example.org.:2222/repo'),
+    url('http://[2001:0db8::1]:8080/health'),
+    address('192.0.2.7:8080'),address('[::1]:0'),address('2001:db8::443'),
+    url('file:///work/src/main.rs'),url('wss://测试.示例:65535/events'),
+    {kind:'Path',value:'./log.rs:443',sequence:'2'},
+    url('https://badexample.org/path/api.example.org:443'),
+    url('https://api.example.org@public.test/report#api.example.org:443'),
+    url('ftp://127.0.0.1:00080/payload'),
+  ]};
+}
+
+test('scheme, host and explicit port filters compose without inspecting the URL path or inferring defaults',async()=>{
+  const data=endpointResults(),h=harness();
+  h.picker.open();h.reads[0](data);await tick();
+  for(const [query,indices] of [
+    ['scheme:https,git+ssh HOST:*.EXAMPLE.ORG',[0,2]],
+    ['协议：HTTPS、HTTP 主机：example.org，*.example.org',[0,1]],
+    ['host:api.example.org',[0]],['host:example.org.',[1]],['host:public.test',[11]],
+    ['scheme:git+ssh host:*.example.org:2222',[2]],
+    ['port:443',[0]],['端口：443，8080-8100 -端口：8081',[0,3,4]],
+    ['host:[2001:db8::1]:8080,::1',[3,5]],['host:2001:db8::443',[6]],
+    ['主机：测试.示例 端口：65535',[8]],['port:0',[5]],['port:00080',[12]],
+    ['-scheme:file -port:0-65535',[1,6,9,10,11]],['scheme:file name:main.rs',[7]],
+    ['source:history port:8080',[4]],['host:*.example.org line:8 ext:rs',[0]],
+    ['type:address -host:[::1]:0',[4,6]],['"api.example.org:443" scheme:https',[0,10,11]],
+  ]){
+    h.filter(query);
+    assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),
+      indices.map(i=>data.items[i].value),query);
+    assert.equal(h.get('-query').attributes['aria-invalid'],'false');
+  }
+  h.filter('port:443,8080 host:*.example.org,192.0.2.7');
+  h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[[0,4].map(i=>data.items[i].value).join('\n')]);
+  assert.equal(h.reads.length,1);
+});
+
+test('malformed endpoint exclusions block marking, stale rows and all clipboard actions',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](endpointResults());await tick();
+  h.key('Insert');const stale=h.get('-items').children[0];
+  for(const query of [
+    '-port:', '-端口：1，', '-port:+80', '-port:0x50', '-port:65536','-port:80-79','-port:8-9-10',
+    'port:0,70000','scheme:file,', '-scheme:https,smtps','-协议：ftp://','-scheme:+http',
+    '-主机：', 'host:1.2.3.256','-host:*.127.0.0.1','-host:*','-host:*.','-host:a..b','-host:foo-',
+    '-host:foo?port=1','-host:foo@bar','-host:/foo','-host:a:b','-host:[]','-host:[::1]:',
+    '-host:localhost:65536','-host:[1.2.3.4]','-host:api.example.org,::g','-host:[::1]evil',
+  ]){
+    h.filter(query);
+    assert.equal(h.get('-query').attributes['aria-invalid'],'true',query);
+    assert.equal(h.get('-items').children.length,0,query);
+    assert.equal(h.get('-all').disabled,true,query);
+    assert.equal(h.get('-mark').disabled,true,query);
+    stale.click();
+    h.key('Enter');h.key('Enter',{shiftKey:true});h.key('n',{altKey:true});
+    assert.deepEqual(h.writes,[],query);
+  }
+  h.filter('host:example.org');
+  assert.equal(h.get('-all').disabled,true);
+  h.key('m',{ctrlKey:true});h.key('Enter',{ctrlKey:true});await tick();
+  assert.deepEqual(h.writes,[endpointResults().items[0].value]);
+});
+
+test('ambiguous authorities cannot supply a host or a port, and IPv6 matching never assumes an implicit port',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0]({...results,items:[
+    'https://a@b@server.test:123/x','https://x\\@server.test:123/x','https://::1:123/x',
+    'https://[::1]:123z/x','https://[::1]extra:123/x','file://x:123/x','https://server.test:+123/x',
+    'https://[::123]/x','https://server.test/path:123',
+  ].map(value=>({kind:'URL',value,sequence:null}))});await tick();
+  h.filter('port:123');
+  assert.equal(h.get('-items').children.length,0);
+  h.filter('host:server.test');
+  assert.equal(h.get('-items').children.length,1);
+  assert.equal(h.get('-detail').textContent,'https://server.test/path:123');
+  h.filter('host:::123');
+  assert.equal(h.get('-detail').textContent,'https://[::123]/x');
+});
