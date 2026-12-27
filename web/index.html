@@ -728,7 +728,7 @@
         <span class="sr-only" role="status" id="codex-ide-find-options-status"></span>
       </div>
       <div class="codex-ide-find-actions">
-        <span id="codex-ide-find-status" role="status"></span>
+        <button type="button" id="codex-ide-find-jump" aria-haspopup="dialog" aria-controls="codex-ide-match-dialog" aria-keyshortcuts="Control+G Meta+G" aria-label="Jump to match number" aria-describedby="codex-ide-find-status" title="Jump to match number (Ctrl+G)" hidden disabled><span id="codex-ide-find-status" role="status"></span></button>
         <button type="button" id="codex-ide-find-prev" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
         <button type="button" id="codex-ide-find-next" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
         <button type="button" id="codex-ide-find-results-toggle" title="Browse matching messages (↑ or ↓ in Find)" aria-controls="codex-ide-find-results" aria-expanded="false" disabled>Results</button>
@@ -849,6 +849,20 @@
       <span id="codex-ide-compose-hint">Ctrl+Enter sends · Ctrl+F finds · Esc hides</span>
     </div>
   </form>
+  <dialog id="codex-ide-match-dialog" aria-labelledby="codex-ide-match-title">
+    <header>
+      <strong id="codex-ide-match-title">Jump to match number</strong>
+      <button id="codex-ide-match-cancel" type="button" title="Cancel (Esc)" aria-label="Cancel jump">×</button>
+    </header>
+    <div id="codex-ide-match-hint" role="status"></div>
+    <div>
+      <input id="codex-ide-match-number" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="32" aria-label="Match number" aria-describedby="codex-ide-match-hint" autofocus>
+      <button id="codex-ide-match-first" type="button" title="Jump to first match">First</button>
+      <button id="codex-ide-match-last" type="button" title="Jump to last match">Last</button>
+      <button id="codex-ide-match-accept" type="button" title="Jump to this match (Enter)">Jump</button>
+    </div>
+    <section id="codex-ide-match-preview" aria-label="Destination preview" aria-live="polite"></section>
+  </dialog>
   <dialog id="codex-ide-review" aria-labelledby="codex-ide-review-title">
     <header>
       <strong id="codex-ide-review-title">Approval details</strong>
