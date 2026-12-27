@@ -696,9 +696,9 @@ function cursorWidth(frame) {
   return frame.rows[frame.cursor_row][frame.cursor_col].width === 2 ? 2 : 1;
 }
 
-function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow, sourceRow = y) {
-  const before = previous.rows[sourceRow], after = frame.rows[y], cols = frame.cols;
-  const oldCol = sourceRow === oldCursorRow ? previous.cursor_col : -1;
+function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow) {
+  const before = previous.rows[y], after = frame.rows[y], cols = frame.cols;
+  const oldCol = y === oldCursorRow ? previous.cursor_col : -1;
   const newCol = y === newCursorRow ? frame.cursor_col : -1;
   const sameRow = before === after;
   const span = sameRow ? undefined : cellSpanForBase(after,before);
@@ -708,8 +708,8 @@ function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow
   const end = Math.max(endCell, oldCol+1, newCol+1);
   let first = -1, last = 0;
   // A distant pair of ordinary visible cursor cells has exactly two spans.
-  // Everything wider, nearby, hidden or copied keeps the general loop below.
-  if (sameRow && sourceRow === y && previous.cursor_visible && frame.cursor_visible &&
+  // Everything wider, nearby or hidden keeps the general loop below.
+  if (sameRow && previous.cursor_visible && frame.cursor_visible &&
       oldCol >= 0 && oldCol < cols && newCol >= 0 && newCol < cols &&
       Math.abs(oldCol-newCol)-1 >= MIN_CELL_DAMAGE_GAP && Object.isFrozen(after) &&
       rowCell(after,oldCol)?.width === 1 && rowCell(after,newCol)?.width === 1 &&
@@ -802,6 +802,11 @@ function appendFractionalBand(damage, previous, frame, top, bottom, oldCursorRow
     if (y === oldCursorRow) spans.push({first:previous.cursor_col,last:previous.cursor_col+1});
     if (y === newCursorRow) spans.push({first:frame.cursor_col,last:frame.cursor_col+1});
   }
+  appendBandSpans(damage,previous,frame,top,bottom,spans,step);
+}
+
+function appendBandSpans(damage, previous, frame, top, bottom, spans, step) {
+  const cols = frame.cols;
   // Expand each edge to a device pixel that also separates whole glyphs
   // in every row. A proven right edge bounds the next leftward expansion.
   if (spans.length>1) spans.sort((a,b)=>a.first-b.first);
@@ -916,13 +921,13 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const bandRows = (fractionalRows || !Number.isInteger(cellPixels)) && options?.ownedOpaqueContext === true &&
     Number.isInteger(scale*8) && !frame.selection && (!frame.images || !Object.keys(frame.images).length) &&
     cellBoundedCursorContext(canvas.getContext('2d')) ? alignedCells(rowPixels) : 0;
-  // At 125% a 12x24 grid has 15x30 device pixels per cell. The active
-  // terminal tracks font and text-layout changes via cursorLayerRevision
-  // even when it bakes the cursor into the grid. Only reuse an entire
-  // pixel-aligned row here, without enabling fractional atlas rendering.
-  const scrollAligned = mergeBackgrounds || (scale === deviceScale && !fractionalRows && Number.isInteger(cellPixels) &&
-    Number.isInteger(scale*8) && options?.ownedOpaqueContext === true && cursorLayerRevision > 0 &&
-    canvas.ownerDocument?.fonts?.status !== 'loading' && cellBoundedCursorContext(canvas.getContext('2d')));
+  // At 125% a 10x20 cell has 12.5x25 device pixels. A vertical copy
+  // preserves the horizontal sampling phase. Fractional columns still
+  // require a single-row damage band and tracked text layout.
+  const scrollAligned = mergeBackgrounds || (scale === deviceScale && cursorLayerRevision > 0 &&
+    canvas.ownerDocument?.fonts?.status !== 'loading' && (bandRows === 1 ||
+      (!fractionalRows && Number.isInteger(cellPixels) && Number.isInteger(scale*8) &&
+       options?.ownedOpaqueContext === true && cellBoundedCursorContext(canvas.getContext('2d')))));
   const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
     last.fontRevision !== fontRevision || last.scale !== scale || scrollAligned !== last.scrollAligned ||
     bandRows !== last.bandRows || (fractionalRows && !bandRows) ||
@@ -961,14 +966,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       return (image.timeline || image.stream) && playback.indices.get(image) !== last?.indices?.get(image);
     });
     const changed = full || advanced || before !== after || y === oldCursorRow || y === newCursorRow;
-    if (!full && bandRows) {
+    const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
+    if (!full && bandRows && !inMove) {
       if (!changed) continue;
       const start = y - y % bandRows, end = Math.min(start + bandRows,frame.rows.length);
       appendFractionalBand(damage,previous,frame,start,end,oldCursorRow,newCursorRow,alignedCells(cellPixels));
       y = end-1;
       continue;
     }
-    const inMove = canCopyRows && y >= move.to && y < move.to + move.count;
     if (inMove) {
       const from = move.from + y - move.to;
       // Private cursor-layer ownership pins fonts/context across this exact
@@ -978,20 +983,20 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
             options?.ownedOpaqueContext === true && (imageCopyReady ??= cellBoundedCursorContext(moveContext)) &&
             sameImagePaint(previous,frame,y,from))) &&
           !(frame.cursor_visible && frame.cursor_row === y)) {
-        const curves = scale !== 1 && !after.imageSlices?.length && curveSpan(after);
-        if (!(previous.cursor_visible && previous.cursor_row === from)) {
+        const cursor = previous.cursor_visible && previous.cursor_row === from;
+        if (!cursor || (after.length === frame.cols && options?.ownedOpaqueContext === true &&
+            last.cursorCellBounded && (cursorRepairReady ??= cellBoundedCursorContext(moveContext)))) {
           // Certified image rows already contain the exact composited pixels;
           // the same integer row translation preserves their sampling phase.
           copy ||= changed;
-          if (curves) damage.push({y,first:curves.first,last:curves.last});
-          continue;
-        }
-        if (!curves && canPaintCells && after.length === frame.cols && options?.ownedOpaqueContext === true &&
-            last.cursorCellBounded && (cursorRepairReady ??= cellBoundedCursorContext(moveContext))) {
-          // The copied row is unchanged except for its old cursor pixels.
-          // Repair the source cursor cell, widening to whole glyph boundaries.
-          copy ||= changed;
-          appendCellDamage(damage,previous,frame,y,previous.cursor_row,-1,from);
+          const curves = scale !== 1 && !after.imageSlices?.length && curveSpan(after);
+          if (curves || cursor) {
+            const spans = curves ? [curves] : [];
+            if (cursor) spans.push({first:previous.cursor_col,last:previous.cursor_col+1});
+            // The copied row is exactly the new row. Expand both repairs
+            // against its glyphs, never the overwritten destination.
+            appendBandSpans(damage,frame,frame,y,y+1,spans,alignedCells(cellPixels));
+          }
           continue;
         }
       }
@@ -1055,9 +1060,10 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const g = moveContext ?? canvas.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0);
   if (copy) {
-    // Transparent source rows must erase the old ink below them. Limit
-    // copy compositing to the destination so untouched rows are preserved.
-    if (paper !== undefined) {
+    // Even opaque backgrounds can have partial alpha where adjacent
+    // fractional columns meet. Replace the destination, including seams.
+    const replace = paper !== undefined || bandRows === 1;
+    if (replace) {
       g.save();
       g.beginPath();
       g.rect(0,move.to*rowPixels,width,move.count*rowPixels);
@@ -1068,7 +1074,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       g.drawImage(canvas,0,move.from*rowPixels,width,move.count*rowPixels,
         0,move.to*rowPixels,width,move.count*rowPixels);
     } finally {
-      if (paper !== undefined) g.restore();
+      if (replace) g.restore();
     }
   }
   // Main fallback ink can retain this font; atlas/mask setup writes only

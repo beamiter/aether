@@ -91,7 +91,7 @@ test('private cursor suppression preserves the exact v9 frame row-move identity'
 
 test('pixel-aligned fractional scrolling copies rows and repairs the baked wide cursor',()=>{
   const owner={session:'cursor',epoch:1},cols=80,height=24;
-  function scroll(down,curly=false){
+  function scroll(down,curly=false,cursorRowCurve=-1){
     const edge=down?0:height-1;
     const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
       screen:'primary',cursor_row:edge,cursor_col:14,cursor_shape:'beam',cursor_visible:true,pending_wrap:false};
@@ -100,6 +100,7 @@ test('pixel-aligned fractional scrolling copies rows and repairs the baked wide 
       if(y===edge){
         cells[13]={...cell('界'),width:2};
         cells[14]={...cell(' '),width:0};
+        if(cursorRowCurve>=0)cells[cursorRowCurve]={...cells[cursorRowCurve],underline:'curly'};
       }
       if(curly&&y===12){
         cells[5]={...cell('文'),width:2,underline:'curly'};
@@ -114,17 +115,24 @@ test('pixel-aligned fractional scrolling copies rows and repairs the baked wide 
     return {before,after,move};
   }
   function observe(scale,{before,after},change=()=>{}){
-    const h=fixture(),copies=[],glyphs=[],clears=[];
+    const h=fixture(),copies=[],glyphs=[],clears=[],modes=[],stack=[];
     h.g.moveTo=h.g.quadraticCurveTo=h.g.stroke=()=>{};
     h.scale(scale);
     h.cursor.paint(before);
-    h.g.drawImage=(source,...area)=>{assert.equal(source,h.canvas);copies.push(area);};
+    h.g.save=()=>stack.push(h.g.globalCompositeOperation);
+    h.g.restore=()=>{h.g.globalCompositeOperation=stack.pop();};
+    h.g.drawImage=(source,...area)=>{
+      assert.equal(source,h.canvas);
+      copies.push(area);
+      modes.push(h.g.globalCompositeOperation);
+    };
     h.g.fillText=text=>glyphs.push(text);
     h.g.clearRect=(...area)=>clears.push(area);
     change(h);
     h.cursor.paint(after);
     assert.equal(h.layer.hidden,true);
-    return {copies,glyphs,clears};
+    assert.equal(h.g.globalCompositeOperation,'source-over');
+    return {copies,glyphs,clears,modes};
   }
   for(const down of [false,true]){
     const pair=scroll(down),{from,to,count}=pair.move;
@@ -141,15 +149,27 @@ test('pixel-aligned fractional scrolling copies rows and repairs the baked wide 
   assert.equal(decorated.copies.length,1);
   assert.equal(decorated.glyphs.length,cols+2);
   assert.ok(decorated.clears.some(([x,y,w,h])=>x===75&&y===330&&w===30&&h===30),'repair moved wide curved ink');
+  // Half-pixel columns require replacement even with a solid background.
+  // Both repairs on the cursor row must land on two-column boundaries.
+  const half=observe(1.125,scroll(false,true,42));
+  assert.deepEqual(half.copies,[[0,27,1080,621,0,0,1080,621]]);
+  assert.deepEqual(half.modes,['copy']);
+  assert.deepEqual(half.clears,[[54,297,54,27],[162,594,54,27],[567,594,27,27],[0,621,1080,27]]);
+  assert.equal(half.glyphs.length,cols+8);
+  const overlap=observe(1.125,scroll(true,false,13));
+  assert.deepEqual(overlap.clears,[[0,0,1080,27],[162,27,54,27]]);
+  assert.equal(overlap.glyphs.length,cols+3,'curved wide glyph and its cursor are repaired once');
   const pair=scroll(false);
-  for(const change of [h=>{h.g.shadowBlur=2;},h=>{h.g.globalAlpha=.5;},h=>{h.g.isContextLost=()=>true;},
-    h=>{h.document.fonts.status='loading';},h=>{h.document.documentElement.lang='ja';}])
-    assert.equal(observe(1.25,pair,change).copies.length,0);
-  assert.equal(observe(1.125,pair).copies.length,0,'fractional cell edges');
-  assert.equal(observe(1.25,{...pair,before:{...pair.before,revision:'0'}}).copies.length,0,'missed base');
-  assert.equal(observe(1.25,{...pair,after:{...pair.after,images:undefined}}).copies.length,0,'uncertified new frame');
-  for(const images of [undefined,{'1':{}}])
-    assert.equal(observe(1.25,{...pair,before:{...pair.before,images}}).copies.length,0,'uncertified base images');
+  assert.equal(observe(1.2,pair).copies.length,0,'fractional row edges');
+  for(const scale of [1.125,1.25]){
+    for(const change of [h=>{h.g.shadowBlur=2;},h=>{h.g.globalAlpha=.5;},h=>{h.g.isContextLost=()=>true;},
+      h=>{h.document.fonts.status='loading';},h=>{h.document.documentElement.lang='ja';}])
+      assert.equal(observe(scale,pair,change).copies.length,0);
+    assert.equal(observe(scale,{...pair,before:{...pair.before,revision:'0'}}).copies.length,0,'missed base');
+    assert.equal(observe(scale,{...pair,after:{...pair.after,images:undefined}}).copies.length,0,'uncertified new frame');
+    for(const images of [undefined,{'1':{}}])
+      assert.equal(observe(scale,{...pair,before:{...pair.before,images}}).copies.length,0,'uncertified base images');
+  }
 });
 
 
