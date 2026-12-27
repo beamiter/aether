@@ -130,20 +130,31 @@ def exercise(driver,owned,backend):
     wait(lambda:state()['selected']=='remote','ordinary projected archive selection')
     driver.type('#history-copy','\ue007')
     wait(lambda:clipboard()==b'remote','native verified ordinary non-search projection copy')
-    # Verify both the helper and retaining host can relay page receipts.
-    # Observe only the response kind, page number and position.
+    # Count completed native search RPCs without logging any archive text.
     driver.execute("""
         const callbacks=window.__TAURI_INTERNALS__.callbacks, register=callbacks.set;
         const samples=window.sshHistorySamples=[];
         callbacks.set=function(id,handler) {
             return register.call(this,id,reply=>{
-                if(reply?.kind==='match'||reply?.kind==='page_match')
+                if(['more','match','page_match','end'].includes(reply?.kind))
                     samples.push([reply.kind,reply.page_id,reply.position]);
                 return handler(reply);
             });
         };
     """)
     try:
+        # A lone oldest-row hit and a miss both traverse 4,200 numbered rows.
+        sparse_requests=[]
+        for query,match in [('remote-row-0000',True),('remote-row-absent',False)]:
+            search(query)
+            if match:
+                wait(lambda:state()['selected']==query,'oldest sparse SSH match')
+            else:
+                wait(lambda:'No matches' in state()['find'],'sparse SSH miss')
+            kinds=driver.execute('return window.sshHistorySamples.splice(0).map(row=>row[0]);')
+            assert kinds[-1]==('match' if match else 'end') and all(k=='more' for k in kinds[:-1]),kinds
+            sparse_requests.append(len(kinds))
+        # Verify both the helper and retaining host can relay page receipts.
         search('remote-row-')
         wait(lambda:state()['selected']=='remote-row-','dense SSH match')
         for action,position in [('older',2),('newer',1)]:
@@ -227,7 +238,7 @@ def exercise(driver,owned,backend):
     assert all(native['birth'](pid)==birth for pid,birth in [local,first,second])
     assert not forbidden.exists()
     assert supplementary_entries, 'supplementary query path was not exercised'
-    print(json.dumps({'supplementary_query_native_entries':len(supplementary_entries),'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
+    print(json.dumps({'sparse_search_requests':sparse_requests,'supplementary_query_native_entries':len(supplementary_entries),'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,'local':local,'first':first,'second':second,
                       'checks':['negotiated exact helper history v1','4200 real PTY rows','older/newer projected pages','ordinary non-search projected selection copy','same-page SSH receipts','case-insensitive ANSI-row regex','Unicode search across archive pages','oldest/newest jumps and exact total','actual archive canvas pixels','verified OS clipboard','equal remote epoch isolation','park/reactivate/local switch preserves PTYs and draft']}),flush=True)
 
 

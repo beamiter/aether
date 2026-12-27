@@ -208,8 +208,10 @@ It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.
 
 `scripts/test-ssh-history-webkit.py` runs the history journey against two
-independent SSH PTYs. It verifies acknowledged pages through the SSH relay,
-Unicode search in the native canvas and both jump buttons. It reads
+independent SSH PTYs. The `sparse_search_requests` pair counts the native
+search replies needed to find the oldest numbered row and to confirm
+an absent query in a 4,200-row log. It verifies acknowledged pages through
+the SSH relay, Unicode search in the native canvas and both jump buttons. It reads
 the system clipboard after copying and checks that the
 active SSH view retains its own archive when switching through local and SSH
 tabs. Pass the desktop executable and its `aether-terminal-host` helper.

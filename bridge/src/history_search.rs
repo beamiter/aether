@@ -175,11 +175,12 @@ enum Target {
     End,
 }
 
-// Keep PTY input and cancellation responsive even when many matches share
-// a page. An engine page transition can yield sooner.
+// Bound each RPC, even if the cached text is very dense or the query is
+// absent. Poll workers separately. Never spin on a pending regex scan.
+const SCAN_WINDOWS: usize = 8;
 const SEEK_BATCH: usize = 256;
 const SEEK_QUANTUM: usize = 16;
-const SEEK_BUDGET: Duration = Duration::from_millis(4);
+const SCAN_BUDGET: Duration = Duration::from_millis(4);
 
 fn utf16_len(text: &str) -> usize {
     if text.is_ascii() {
@@ -461,39 +462,51 @@ impl HistorySearch {
         terminal: &Terminal,
         source_end: u64,
         direction: SearchDirection,
+        max_windows: usize,
     ) -> Result<Target, String> {
         if direction.seeks_edge() && self.selected.is_none() {
             return Err("Select a history match before jumping.".into());
         }
         match direction {
-            SearchDirection::Newest => Ok(Target::Index(0)),
-            SearchDirection::Newer => Ok(self
-                .selected
-                .and_then(|s| s.index.checked_sub(1))
-                .map_or(Target::End, Target::Index)),
+            SearchDirection::Newest => return Ok(Target::Index(0)),
+            SearchDirection::Newer => {
+                return Ok(self
+                    .selected
+                    .and_then(|s| s.index.checked_sub(1))
+                    .map_or(Target::End, Target::Index))
+            }
             SearchDirection::Older => {
                 let index = self.selected.map_or(0, |s| s.index + 1);
                 if index < self.matches.len() {
-                    Ok(Target::Index(index))
-                } else {
-                    self.scan_next(terminal, source_end)
+                    return Ok(Target::Index(index));
                 }
             }
-            SearchDirection::Oldest => {
-                let started = Instant::now();
-                for step in 1..=SEEK_BATCH {
-                    match self.scan_next(terminal, source_end)? {
-                        Target::End => return Ok(Target::Index(self.matches.len() - 1)),
-                        Target::More { pending } => return Ok(Target::More { pending }),
-                        Target::Index(_) => {}
-                    }
-                    if step % SEEK_QUANTUM == 0 && started.elapsed() >= SEEK_BUDGET {
+            SearchDirection::Oldest => {}
+        }
+
+        // A sparse literal miss used to cost a desktop and SSH round trip
+        // for every 64 rows. Yield on the work or time budget instead.
+        let oldest = matches!(direction, SearchDirection::Oldest);
+        let started = Instant::now();
+        let mut windows = 0;
+        for step in 1..=SEEK_BATCH {
+            match self.scan_next(terminal, source_end)? {
+                Target::More { pending: false } => {
+                    windows += 1;
+                    if windows >= max_windows || started.elapsed() >= SCAN_BUDGET {
                         break;
                     }
                 }
-                Ok(Target::More { pending: false })
+                Target::End if oldest => return Ok(Target::Index(self.matches.len() - 1)),
+                Target::Index(_) if oldest => {
+                    if step % SEEK_QUANTUM == 0 && started.elapsed() >= SCAN_BUDGET {
+                        break;
+                    }
+                }
+                target => return Ok(target),
             }
         }
+        Ok(Target::More { pending: false })
     }
 
     pub(crate) fn navigate(
@@ -504,6 +517,25 @@ impl HistorySearch {
         direction: SearchDirection,
         reuse_page: Option<NonZeroU32>,
     ) -> Result<HistorySearchResponse, String> {
+        self.navigate_with_limit(
+            terminal,
+            epoch,
+            projection,
+            direction,
+            reuse_page,
+            SCAN_WINDOWS,
+        )
+    }
+
+    fn navigate_with_limit(
+        &mut self,
+        terminal: &Terminal,
+        epoch: u32,
+        projection: Option<(Attachment, u8, bool)>,
+        direction: SearchDirection,
+        reuse_page: Option<NonZeroU32>,
+        max_windows: usize,
+    ) -> Result<HistorySearchResponse, String> {
         let id = self.id;
         let extent = terminal.history_extent();
         let source = self.source.get_or_insert_with(|| extent.clone());
@@ -511,7 +543,7 @@ impl HistorySearch {
             self.projection = None;
             return Err("History changed. Start a new search.".into());
         }
-        let target = self.target(terminal, extent.end, direction)?;
+        let target = self.target(terminal, extent.end, direction, max_windows)?;
         let complete = matches!(self.search, SearchCursor::Complete);
         let index = match target {
             Target::Index(index) => index,
@@ -1288,6 +1320,61 @@ mod tests {
     }
 
     #[test]
+    fn sparse_batches_bound_work_and_preserve_cross_window_matches_during_appends() {
+        // 17 full 64-row windows and one partial window to finish or match.
+        // "CDWX" spans the two oldest windows, crossing a soft wrap.
+        for limit in [1, SCAN_WINDOWS] {
+            for query in ["CDWX", "miss"] {
+                let mut terminal = history_with_boundary(b"ABCDWXYZ\r\n");
+                terminal.set_history_row_limit(2048);
+                terminal.feed(&b"n\r\n".repeat(1024)).unwrap();
+                let mut search = HistorySearch::new(1, query.into()).unwrap();
+                let mut calls = 0usize;
+                let response = loop {
+                    let reply = search
+                        .navigate_with_limit(
+                            &terminal,
+                            1,
+                            None,
+                            SearchDirection::Older,
+                            None,
+                            limit,
+                        )
+                        .unwrap();
+                    calls += 1;
+                    if !matches!(reply, HistorySearchResponse::More { pending: false, .. }) {
+                        break reply;
+                    }
+                    assert!(calls < 18);
+                    assert!(search.selected.is_none());
+                    assert!(search.matches.is_empty());
+                    terminal.feed(format!("{query}\r\n").as_bytes()).unwrap();
+                };
+                assert!(calls >= 18usize.div_ceil(limit));
+                match response {
+                    HistorySearchResponse::Match {
+                        snapshot,
+                        position: 1,
+                        start,
+                        end,
+                        ..
+                    } if query == "CDWX" => {
+                        assert_eq!(&snapshot.text[start..end], query);
+                        assert_eq!(snapshot.total_rows, terminal.history_rows());
+                        assert_eq!(snapshot.offset, terminal.history_rows() - 1);
+                    }
+                    HistorySearchResponse::End {
+                        found: 0,
+                        complete: true,
+                        ..
+                    } if query == "miss" => {}
+                    _ => panic!("a sparse scan left the original archive"),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn projected_match_carries_the_raster_from_the_same_immutable_raw_window() {
         let mut terminal = Terminal::new(3, 20).unwrap();
         terminal.enable_inline_graphics((12, 24), |_, _, _| None);
@@ -1342,7 +1429,9 @@ mod tests {
         let hard = history_with_boundary(b"ABCD\r\nWXYZ\r\n");
         let mut wraps = HistorySearch::new(1, "CDWX".into()).unwrap();
         assert!(matches!(
-            wraps.step(&soft, 2, None).unwrap(),
+            wraps
+                .navigate_with_limit(&soft, 2, None, SearchDirection::Older, None, 1)
+                .unwrap(),
             HistorySearchResponse::More { .. }
         ));
         soft.feed(b"newer\r\n").unwrap();
@@ -1359,7 +1448,9 @@ mod tests {
         assert_eq!(&snapshot.text[start..end], "CDWX");
         let mut preserves_newline = HistorySearch::new(1, "CDWX".into()).unwrap();
         assert!(matches!(
-            preserves_newline.step(&hard, 2, None).unwrap(),
+            preserves_newline
+                .navigate_with_limit(&hard, 2, None, SearchDirection::Older, None, 1)
+                .unwrap(),
             HistorySearchResponse::More { .. }
         ));
         assert!(matches!(
@@ -1432,14 +1523,14 @@ mod tests {
             terminal.feed(format!("{body}\r\n").as_bytes()).unwrap();
         }
         let mut search = HistorySearch::new(7, "needle".into()).unwrap();
-        assert!(matches!(
-            search.step(&terminal, 4, None).unwrap(),
-            HistorySearchResponse::More { .. }
-        ));
-        assert!(matches!(
-            search.step(&terminal, 4, None).unwrap(),
-            HistorySearchResponse::More { .. }
-        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                search
+                    .navigate_with_limit(&terminal, 4, None, SearchDirection::Older, None, 1)
+                    .unwrap(),
+                HistorySearchResponse::More { .. }
+            ));
+        }
         let HistorySearchResponse::Match {
             snapshot,
             start,
@@ -1469,10 +1560,13 @@ mod tests {
         let mut search = HistorySearch::new(1, "needle".into()).unwrap();
         assert!(matches!(
             search
-                .step(
+                .navigate_with_limit(
                     &terminal,
                     1,
-                    Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION, true))
+                    Some((owner.clone(), crate::protocol_v4::IMAGE_VERSION, true)),
+                    SearchDirection::Older,
+                    None,
+                    1,
                 )
                 .unwrap(),
             HistorySearchResponse::More { .. }

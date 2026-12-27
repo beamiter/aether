@@ -665,8 +665,11 @@ Jumps require an up-to-date helper and terminal owner on SSH.
 The status shows the selected position and known match
 count, with `+` while older rows remain unsearched. Reaching the oldest match
 establishes the exact total. **Find** starts a fresh search, and **Cancel** stops
-between batches of history rows or matches. Navigation retains shared immutable text with an
-8 MiB text limit and a 65,536-match limit. Exceeding either shows an error.
+between batches of history rows or matches. For sparse literal searches
+the terminal can scan up to eight 64-row windows in one request. It checks
+a 4 ms budget between windows to keep other work responsive. Navigation
+retains shared immutable text with an 8 MiB text limit and a 65,536-match
+limit. Exceeding either shows an error.
 When several matches share a page, Aether can reuse up to 256 KiB of encoded
 page data within the same 8 MiB budget. On an unchanged page F3 sends only
 the new match location and selection details back to the view. New output,
