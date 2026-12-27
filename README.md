@@ -939,13 +939,17 @@ query browses the records in the selected scope. Each occurrence has its own
 result. Use the line and column to distinguish occurrences within one
 output. Select a row or use `F3` and `Shift+F3` to open the matching record
 and bring the selected text into view, including in wrapped output.
-In the query field, Up and Down cycle through results
-and keep the selected row visible without moving keyboard focus. When using
-an input method, search waits until you commit the text. **Reset search**
-clears the query and search options.
 
-After a broad search, rapid edits can share one scan. The previous results
-disappear as soon as the query changes. Press `Enter` to search immediately.
+In the query field, Up and Down cycle through results and keep the selected
+row visible without moving keyboard focus. `F3` and `Shift+F3` stop at the
+ends. You can press these keys while a search runs. Aether opens the final
+match once the results arrive. Editing the query or leaving the field
+cancels those pending moves.
+
+With an input method, search waits until you commit the text. After a broad
+search, rapid edits can share one scan. The previous results disappear as
+soon as the query changes. Press `Enter` to search immediately. **Reset
+search** clears the query and search options.
 
 Use `Ctrl+Shift+Alt+F` to search across non-private local jsh panes.
 Each result shows a snippet for the first match in that record.

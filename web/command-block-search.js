@@ -4,6 +4,13 @@ import {freezeBlockMatches,installBlockPreview} from './command-match-preview.js
 import {searchRecall} from './search-recall.js';
 import {bindFilterInput} from './filter-input.js';
 
+const MAX_HITS=500;
+function stepIndex(index,count,step){
+  if(step==='ArrowDown')return (index+1)%count;
+  if(step==='ArrowUp')return index<0?count-1:(index-1+count)%count;
+  return index+(step==='previous'?-1:1);
+}
+
 const defaults=()=>({matchCase:false,regex:false,wholeWord:false,scope:'all',failed:false,bookmarked:false});
 const decimal=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffffffffffffffffn;
 const revision=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -98,13 +105,15 @@ export function openBlockHit(document,card,hit,{focus=true,scroll=true,view,onRa
 export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,copyText,onBookmark,onRefresh,onClose,onSelection}){
   const panel=document.querySelector('#command-block-panel'),form=document.querySelector('#command-block-search');
   const view=outputMatchView(document),tools=form.closest?.('details');
-  tools?.addEventListener('toggle',()=>{if(!tools.open)view.clear();});
-  document.defaultView?.addEventListener?.('blur',view.clear);
+  function leaveSearch(){if(request)request.steps=null;view.clear();}
+  tools?.addEventListener('toggle',()=>{if(!tools.open)leaveSearch();});
+  document.defaultView?.addEventListener?.('blur',leaveSearch);
   document.defaultView?.addEventListener?.('resize',()=>view.reflow());
   document.addEventListener?.('aether-terminal-font',()=>view.reflow(true));
   document.fonts?.addEventListener?.('loadingdone',()=>view.reflow(true));
   const input=document.querySelector('#command-block-query'),results=document.querySelector('#command-block-matches');
   panel.addEventListener('focusout',event=>{
+    if(event.target===input&&request)request.steps=null;
     if(!form.contains(event.relatedTarget)&&!results.contains(event.relatedTarget))view.clear();
   });
   const status=document.querySelector('#command-block-search-status');
@@ -235,6 +244,29 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       else drainScan();
     });
   }
+  function queueStep(value,step){
+    // Keep only directions on the current query. An explicit navigation
+    // request ends the short wait for more edits without starting a second scan.
+    const steps=value.steps??=[];
+    if(steps.length<MAX_HITS)steps.push(step);
+    if(queuedScan?.value===value&&queuedScan.timer!=null){
+      clearTimeout(queuedScan.timer);
+      drainScan();
+    }
+  }
+  function applySteps(value){
+    const steps=value.steps;
+    value.steps=null;
+    if(!steps?.length||!value.hits.length||panel.hidden||composition.composing||
+        document.activeElement!==input||document.hasFocus?.()===false)return;
+    // Resolve against the verified list once, opening only the final card.
+    let index=value.index;
+    for(const step of steps){
+      const next=stepIndex(index,value.hits.length,step);
+      if(next>=0&&next<value.hits.length)index=next;
+    }
+    if(index>=0&&index!==value.index)select(value,index,{focus:false});
+  }
   let activeRange=null;
   function releaseRange(){
     if(!activeRange)return;
@@ -264,7 +296,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     refreshingCards=false;refreshFocus=null;status.textContent=String(error?.message??error);
   }
   function validateResult(value){
-    if(!Array.isArray(value?.hits)||value.hits.length>500||typeof value.scanIncomplete!=='boolean'||
+    if(!Array.isArray(value?.hits)||value.hits.length>MAX_HITS||typeof value.scanIncomplete!=='boolean'||
         value.capped!==undefined&&typeof value.capped!=='boolean'||value.scanLimited!==undefined&&typeof value.scanLimited!=='boolean'||
         value.unavailableOutputs!==undefined&&(!Number.isInteger(value.unavailableOutputs)||value.unavailableOutputs<0||value.unavailableOutputs>65536))throw Error('Invalid completed-command search response.');
     const seen=new Set();
@@ -357,6 +389,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         choose(value,index);
         status.textContent=selectionStatus(value);
       }
+      applySteps(value);
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
   }
   function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
@@ -421,11 +454,18 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       else void refresh();
       return;
     }
-    if(!current(value)||!value.hits.length)return;
+    if(!current(value))return;
+    const step=event.key==='F3'?(event.shiftKey?'previous':'next'):
+      (inQuery||inResults)&&(event.key==='ArrowDown'||event.key==='ArrowUp')?event.key:null;
+    if(!value.hits.length){
+      if(inQuery&&step&&!value.validated&&!value.invalid){
+        event.preventDefault();
+        queueStep(value,step);
+      }
+      return;
+    }
     let index;
-    if(event.key==='F3')index=value.index+(event.shiftKey?-1:1);
-    else if((inQuery||inResults)&&event.key==='ArrowDown')index=(value.index+1)%value.hits.length;
-    else if((inQuery||inResults)&&event.key==='ArrowUp')index=value.index<0?value.hits.length-1:(value.index-1+value.hits.length)%value.hits.length;
+    if(step)index=stepIndex(value.index,value.hits.length,step);
     else if(inResults&&event.key==='Home')index=0;
     else if(inResults&&event.key==='End')index=value.hits.length-1;
     else if(inResults&&event.key==='PageDown')index=Math.min(value.hits.length-1,Math.max(0,value.index)+10);

@@ -259,6 +259,85 @@ test('one active scan plus latest queued intent bounds burst input and option ch
  assert.equal(f.results.children.length,1);f.next.click();assert.deepEqual(f.textareas[1].selection,[0,5]);
 });
 
+test('directions typed with a pending query open only the final validated card',async()=>{
+ const pending=deferred(),opened=[];
+ const f=fixture({scan:()=>pending.promise,cardFor:({sequence})=>{
+  opened.push(sequence);return {querySelector:()=>f.textareas[sequence]};
+ }});
+ f.document.activeElement=f.input;
+ const found=f.search();await tick();
+ for(const changes of [{key:'ArrowUp'},{key:'F3'},{key:'ArrowDown'},{key:'F3',shiftKey:true},{key:'F3'}]){
+  assert.equal(f.press(f.input,changes),true);
+ }
+ assert.equal(f.scans(),1);assert.deepEqual(opened,[]);
+ pending.resolve(done(f.hits));await found;
+ assert.deepEqual(opened,['2']);
+ assert.deepEqual(f.textareas[2].selection,[0,4]);
+ assert.match(f.status.textContent,/Match 2 of 2/);
+ assert.equal(f.focus(),null,'selecting from the query never takes keyboard focus');
+});
+
+test('pending navigation ends a broad edit delay without duplicating scans',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ t.mock.method(performance,'now',()=>0);
+ const broad=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:async(_owner,query)=>done(query==='x'?broad:[hit(1,'word',3)])});
+ f.document.activeElement=f.input;
+ await f.search('x');
+ f.input.value='word';const next=f.input.events.input();
+ await tick();assert.equal(f.scans(),1);
+ assert.equal(f.press(f.input,{key:'ArrowDown'}),true);
+ await tick();assert.equal(f.scans(),2);
+ await next;
+ assert.deepEqual(f.textareas[1].selection,[3,7]);
+ t.mock.timers.tick(100);await tick();
+ assert.equal(f.scans(),2);
+});
+
+test('navigation belongs to the committed IME query and ignores candidate keys',async()=>{
+ const pending=deferred(),f=fixture({scan:()=>pending.promise});
+ f.document.activeElement=f.input;
+ const events=f.input.events;
+ events.compositionstart();
+ f.input.value='ni';events.input({isComposing:true});
+ assert.equal(f.press(f.input,{key:'ArrowUp'}),false);
+ assert.equal(f.scans(),0);
+ f.input.value='你';
+ events.input({isComposing:true});
+ const committed=events.compositionend({data:'你'});
+ await events.input({isComposing:false});
+ assert.equal(f.press(f.input,{key:'ArrowDown',keyCode:229}),false);
+ assert.equal(f.press(f.input,{key:'ArrowUp',isComposing:true}),false);
+ assert.equal(f.press(f.input,{key:'ArrowDown'}),true);
+ f.textareas[1].value='你你';
+ pending.resolve(done([hit(1,'你'),hit(1,'你',1)]));await committed;
+ assert.deepEqual(f.calls.map(row=>row[1]),['你']);
+ assert.deepEqual(f.textareas[1].selection,[0,1]);
+});
+
+test('edited, unfocused, invalid and replaced queries cannot apply delayed navigation',async()=>{
+ for(const reason of ['edited','blur','focus','owner','generation','suspend','composition','refresh','error','empty']){
+  const pending=deferred(),f=fixture({scan:()=>pending.promise});
+  f.document.activeElement=f.input;
+  const found=f.search();await tick();
+  assert.equal(f.press(f.input),true);
+  let replacement;
+  if(reason==='edited'){f.input.value='next';replacement=f.input.events.input();}
+  if(reason==='blur')f.get('#command-block-panel').events.focusout({target:f.input,relatedTarget:f.form});
+  if(reason==='focus')f.document.activeElement={};
+  if(reason==='owner')f.changeOwner();
+  if(reason==='generation')f.changeOwner({session:'source',epoch:1,generation:2});
+  if(reason==='suspend')f.controller.suspend();
+  if(reason==='composition')f.input.events.compositionstart();
+  if(reason==='refresh'){f.controller.invalidateForRefresh();replacement=f.controller.refresh();}
+  if(reason==='error')pending.reject(Error('invalid search'));
+  else pending.resolve(done(reason==='empty'?[]:f.hits));
+  await Promise.all([found,replacement]);
+  assert.equal(f.textareas[1].selection,undefined,reason);
+  if(['error','empty'].includes(reason))assert.equal(f.press(f.input),false);
+ }
+});
+
 test('rapid edits after a broad result retire all old actions and only scan the latest query',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  let now=0;
