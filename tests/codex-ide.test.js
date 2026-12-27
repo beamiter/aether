@@ -3433,3 +3433,129 @@ test('file filters wait through empty GTK composition ends and refreshes before 
  t.mock.timers.tick(250);
  assert.equal(filter.value,'');assert.equal(list.children.length,2);
 });
+
+test('Find intersects question ranges and message types with the active scope and follows new groups',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const tool=(id,item_type,details='needle')=>({...message(id,'Tool','activity'),item_type,details});
+ const rows=[message(50,'needle','user'),tool(51,'commandExecution'),message(20,'needle','user'),
+  tool(21,'activityGroup'),tool(22,'commandExecution','needle NEEDLE'),tool(23,'fileChange'),
+  message(24,'needle'),{...message(25,'needle'),item_type:'plan'},message(26,'needle','status'),
+  message(0,'needle','user')];
+ const render=revision=>api.render(view({revision,entries:[...rows],thread_id:'types'}));
+ render(1);
+ const expect=(q,count)=>{find(h,q);assert.equal(get('find-status').textContent,count?'1 / '+count:'No matches',q);};
+ expect('in:question needle',2);
+ expect('类型：问题，通知 needle',3);
+ expect('in:reply needle',2);
+ expect('in:reply -in:plan needle',1);
+ expect('in:activity -in:group,change needle',3);
+ expect('#last IN:command,CHANGE needle',3);
+ assert(items.children[4].open&&!items.children[3].open);
+ scope(h,'changes');assert.equal(get('find-status').textContent,'1 / 1');
+ assert(!items.children[4].open&&items.children[5].open);
+ scope(h,'assistant');assert.equal(get('find-status').textContent,'No matches');
+ scope(h,'all');
+ expect('#2..last 类型：命令、分组 -类型：变更',2);
+ assert(items.children[3].dataset.findCurrent);
+ expect('#last in:command needle',2);
+ rows[4]={...rows[4],item_type:'activityGroup'};render(2);
+ assert.equal(get('find-status').textContent,'No matches');
+ expect('#last 类型：分组 needle',3);
+ rows.push(message(31,'new','user'),tool(32,'commandExecution'));render(3);
+ assert.equal(get('find-status').textContent,'No matches');
+ expect('#2..last 类型：命令、分组 needle',4);
+});
+
+test('Find requires phrases in the same message across rendered blocks and excludes a whole activity',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const code='## Build **status**\n\n~~~js\nconst result = "核对";\n~~~\n\nERROR error';
+ const command={...message(4,'Build status','activity'),item_type:'commandExecution',details:'src/main.rs\nerror Error'};
+ const rows=[message(1,'Question','user'),message(2,code),message(3,'retry'),
+  command,{...command,id:5,details:'src/main.rs\nerror\nretry'},
+  {...message(6,'error only'),paths:['src/main.rs']}];
+ api.render(view({entries:rows,approval:{token:3,kind:'file',text:'Private approval'}}));
+ get('input').value='private draft';
+ const expect=(q,count)=>{find(h,q);assert.equal(get('find-status').textContent,count?'1 / '+count:'No matches',q);};
+ expect('has:"build status" has:"const result" -has:retry error',2);
+ expect('含：「Build status」 含：核对 -含：“retry” ERROR',2);
+ expect('has:"Build status const" error',0);
+ expect('has:"Quote code" error',0);
+ expect('has:"private approval" error',0);
+ expect('has:"private draft" error',0);
+ expect('#last has:src/main.rs -has:retry error',2);
+ assert(items.children[3].open&&!items.children[4].open);
+ expect('#last in:command has:"build status" -has:retry error',2);
+ expect('in:command -has:src/main.rs',0);
+ expect('in:command has:ERROR',2);
+ assert(items.children[3].open);
+ get('find-prev').click();assert(!items.children[3].open&&items.children[4].open);
+ assert(key(h,'Enter',get('find'),{altKey:true}));
+ assert(items.children[4].open&&items.children[4].dataset.contextCurrent);
+ assert.equal(get('input').value,'private draft');assert(!get('approval').hidden);
+});
+
+test('Find keeps punctuation and spaces literal and invalid filters never broaden results or allow jumps',()=>{
+ const h=transcriptHarness(),{api,get}=h;
+ api.render(view({entries:[message(1,'in:reply   alpha'),message(2,'-has:retry'),message(3,'含：abc'),
+  message(4,'A  B has:test'),message(5,'[a+b] 🧪'),message(6,'aab 🧪')]}));
+ const field=get('find'),status=get('find-status');
+ for(const q of ['\\in:reply   alpha','\\-has:retry','\\含：abc','A  B has:test','in:reply A  B has:test',
+                  'in:reply \\in:reply','has:[a+b] 🧪',"has:'A  B' has:test"]){
+  find(h,q);assert.equal(status.textContent,'1 / 1',q);
+ }
+ for(const q of ['has:', '-has:', 'in:reply,nonsense', 'in:,reply', '-in:command,', '类型：无效',
+                  '含：「未完成','has:"a"x', "has:''", '-has:" "', 'in:reply '.repeat(17)+'a','a'.repeat(513)]){
+  find(h,q);assert.equal(field.attributes['aria-invalid'],'true',q);
+  assert(get('find-go').disabled&&get('find-next').disabled&&get('find-prev').disabled);
+  assert(status.textContent&&!status.textContent.includes('/'));
+  assert(!key(h,'Enter',field,{altKey:true}));
+ }
+ find(h,'in:reply '.repeat(16)+'alpha');assert.equal(status.textContent,'1 / 1');
+ assert.equal(field.attributes['aria-invalid'],'false');
+ find(h,'in:');get('find-clear').click();assert.equal(field.attributes['aria-invalid'],'false');
+ assert.equal(status.textContent,'');
+});
+
+test('phrase filters rescan changed messages only and reject a pending jump when streaming adds excluded text',()=>{
+ const h=transcriptHarness(),{get,api,items}=h,go=get('find-go');
+ const render=(revision,text)=>api.render(view({revision,thread_id:'stream',running:true,
+  entries:[message(1,'Build','user'),message(2,text),message(3,'src/test.rs ERROR')]}));
+ render(1,'src/main.rs Error');find(h,'#last has:src/ -has:retry ERROR');
+ assert.equal(get('find-status').textContent,'1 / 2');
+ // Keep the geometry mock from reading the paragraph to estimate its height.
+ items.children[2].testHeight=100;
+ const body=items.children[2].querySelectorAll('pre')[0];
+ const unchanged=body.textContent;
+ let reads=0;
+ Object.defineProperty(body,'textContent',{get(){reads++;return unchanged;}});
+ go.handlers.pointerdown();
+ render(2,'src/main.rs Error retry');
+ assert.equal(reads,0);
+ assert.equal(get('find-status').textContent,'1 / 1');assert(items.children[2].dataset.findCurrent);
+ go.handlers.click({detail:1});assert(get('find').value);
+ render(3,'src/main.rs Error Error');assert.equal(get('find-status').textContent,'3 / 3');
+ assert.equal(reads,0);
+});
+
+test('Find waits for GTK commit before changing filters, jumping, or closing, and cancels pending work on switch',t=>{
+ const h=transcriptHarness(),{api,get}=h;
+ get('open').click();
+ const render=(revision,thread_id)=>api.render(view({revision,thread_id,entries:[message(1,'确认 确认'),message(2,'测试')]}));
+ render(1,'a');get('find-toggle').click();
+ const field=get('find'),go=get('find-go'),status=get('find-status');
+ find(h,'确认');assert.equal(status.textContent,'1 / 2');
+ go.handlers.pointerdown();field.handlers.compositionstart();find(h,'类型：');
+ field.handlers.compositionend({data:''});field.handlers.input({isComposing:false});
+ assert(go.disabled&&get('find-prev').disabled&&get('find-next').disabled);
+ assert(key(h,'Escape',field));assert(!get('panel').hidden&&!get('find-bar').hidden);
+ render(2,'a');assert.equal(status.textContent,'1 / 2');
+ assert(!key(h,'Enter',field,{altKey:true}));
+ field.value='类型：回复 测试';field.handlers.input({isComposing:true});field.handlers.keyup({});
+ assert.equal(status.textContent,'1 / 1');assert(!go.disabled);
+ go.handlers.click({detail:1});assert.equal(field.value,'类型：回复 测试');
+ field.handlers.compositionstart();field.handlers.compositionend({data:''});
+ t.mock.timers.tick(200);assert(!go.disabled&&!get('find-next').disabled);
+ field.handlers.compositionstart();find(h,'in:notice');field.handlers.compositionend({data:''});
+ render(3,'b');t.mock.timers.tick(200);
+ assert.equal(field.value,'');assert.equal(status.textContent,'');assert(go.disabled);
+});

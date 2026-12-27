@@ -42,7 +42,7 @@ EXERCISE = r"""
   }));
   entries[5].paths.push('src/new.rs:2');
   entries[20].paths.push('src/new.rs:3:2');
-  entries.push({kind:'activity', id:161, text:'Check output',
+  entries.push({kind:'activity', id:161, item_type:'commandExecution', text:'Check output',
     details:'before\n'.repeat(35)+'needle\n'+'after\n'.repeat(25), paths:[]});
   const code = 'let value = "'+'\x60'.repeat(3)+'";';
   const tail = {kind:'assistant', id:162, text:'Example\n~~~rust\n'+code+'\n~~~\n', paths:[]};
@@ -133,8 +133,38 @@ EXERCISE = r"""
   get('find-prev').click();
   check(get('find-status').textContent === '3 / 3' &&
         items.children[7].dataset.findCurrent === 'true', 'range search did not wrap within its bounds');
-  query.value = '#last needle';
+  const draftAtSearch = input.value;
+  query.value = '#2..4 in:reply has:Review -has:retry long reply body';
+  selection.selectAllChildren(first);
   query.dispatchEvent(new Event('input'));
+  check(get('find-status').textContent === '1 / 570' && selection.toString() === first.textContent,
+        'message filters lost a selection or a Markdown block '+JSON.stringify([get('find-status').textContent,selection.toString(),first.textContent]));
+  selection.removeAllRanges();
+  query.value = '#last 类型：命令 含：「Check output」 -含：before needle';
+  query.dispatchEvent(new Event('input'));
+  check(get('find-status').textContent === 'No matches' && get('find-go').disabled,
+        'negative phrase ignored in activity output');
+  query.value = '#last 类型：命令 含：「Check output」 -含：retry needle';
+  query.dispatchEvent(new Event('input'));
+  check(get('find-status').textContent === '1 / 1' && !get('find-go').disabled,
+        'title and output in one activity did not match');
+  query.dispatchEvent(new CompositionEvent('compositionstart'));
+  query.value = '#last 类型：';
+  query.dispatchEvent(new InputEvent('input', {isComposing:true}));
+  query.dispatchEvent(new CompositionEvent('compositionend', {data:''}));
+  check(get('find-go').disabled && get('find-status').textContent === '1 / 1' &&
+        !query.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})),
+        'GTK preedit changed the active search or dismissed Find');
+  query.value = '#last in:command has:needle';
+  query.dispatchEvent(new Event('input'));
+  query.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter'}));
+  check(!get('find-go').disabled && !get('find-bar').hidden && input.value === draftAtSearch,
+        'commit disabled navigation or changed the draft');
+  if (CSS.highlights && window.Highlight) {
+    const activeHit = CSS.highlights.get('codex-conversation-hit');
+    check(activeHit?.size === 1 && activeHit.values().next().value.toString() === 'needle',
+          'filter-only search should highlight the required phrase');
+  }
   const tool = items.querySelector('[data-find-current] pre');
   const range = document.createRange(), start = tool.textContent.indexOf('needle');
   range.setStart(tool.firstChild, start);

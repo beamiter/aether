@@ -79,6 +79,36 @@ Both endpoints must be loaded and in ascending order. The numbers follow
 the loaded questions and may change when older history loads. Use `##3`,
 `##last` or `##2..5` to search for the literal text.
 
+### Narrow a search by message
+
+Put filters after an optional question range, before the text to
+highlight. For example, `#2..last in:command,change has:"src/" -has:retry error`
+finds each occurrence of `error` in a command or file change that mentions
+`src/` and omits `retry`. You can also write `#last 类型：命令，变更 含：编译 -含：重试 错误`.
+The dropdown still applies to the filtered messages.
+
+- Use `in:` for a comma-separated list of alternatives. Choose from
+  `question`, `reply`, `plan`, `activity`, `command`, `change`, `group` and
+  `notice`. Their Chinese names are `问题`, `回复`, `计划`, `活动`, `命令`,
+  `变更`, `分组` and `通知`. Questions must be confirmed. Replies include
+  plans. Try `in:reply -in:plan` to omit them. Use `in:activity` to cover
+  all tools. A grouped activity can mix tools, so `in:command` only
+  matches individual command records. Use `in:command,group` to include
+  groups as well.
+- Repeat `has:` to require several phrases in the **same message**.
+  A title and its folded output count as one message. Different phrases
+  can match different paragraphs or code blocks. Each individual phrase
+  stays within one block. Use quotes for spaces, as in
+  `has:"build failed" -has:"retry later" src/main.rs`.
+- Without trailing text, each qualifying message has one stop. The
+  first required phrase is highlighted, or the first visible word if
+  there is no required phrase. For example, `#last in:activity has:failed`
+  jumps directly to the first `failed` in each qualifying activity.
+
+Use up to 16 leading filters. Once ordinary text starts, the rest of
+the query is one literal phrase. To search for a filter prefix itself,
+start with a backslash, as in `\in:reply` or `\-has:retry`.
+
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
 output waits until you resume following. Pending prompts cannot be jump

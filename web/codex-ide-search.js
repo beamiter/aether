@@ -1,4 +1,6 @@
-import {firstIndex, parseQuestionQuery, readingPosition, readingTop} from './codex-ide-navigation.js';
+import {firstIndex, readingPosition, readingTop} from './codex-ide-navigation.js';
+import {conversationQuery} from './codex-ide-find-query.js';
+import {bindFilterInput} from './filter-input.js';
 
 // Search displayed text, including syntax tokens and inline Markdown, without
 // rewriting message nodes or disturbing a selection, copy button or approval.
@@ -13,11 +15,17 @@ function searchableBlocks(row) {
   return Array.from(row.bodyBox.querySelectorAll('p, h2, h3, h4, h5, h6, li, td, th, blockquote, pre, .codex-ide-code-body'));
 }
 
-function scan(row, pattern) {
+function scan(row, {pattern, kinds, phrases}) {
+  if (!kinds.every(test => test(row))) return {pattern, count:0};
+  const nodes = searchableBlocks(row);
+  // Read each rendered block once. Different requirements can match
+  // different blocks, but a single phrase cannot cross a block boundary.
+  const texts = phrases.length ? nodes.map(node => node.textContent) : null;
+  if (texts && !phrases.every(test => test(texts))) return {pattern, count:0};
   const blocks = [];
   let count = 0, length = 0;
-  for (const block of searchableBlocks(row)) {
-    const text = block.textContent;
+  for (let i = 0; i < nodes.length; i++) {
+    const block = nodes[i], text = texts ? texts[i] : block.textContent;
     const starts = [];
     pattern.lastIndex = 0;
     let match;
@@ -67,9 +75,13 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const win = document.defaultView;
   const highlights = win?.CSS?.highlights;
   const name = 'codex-conversation-hit';
-  let rows = [], term = '', pattern = null, total = 0, index = 0;
-  let bounds, questionStarts = null, hits = [];
-  let selected = null, autoOpened = null, origin = null, composing = false;
+  let rows = [], term = '', compiled = null, total = 0, index = 0;
+  let questionStarts = null, hits = [];
+  let selected = null, autoOpened = null, origin = null, pressed = null;
+  const input = bindFilterInput(query, find, () => { pressed = null; updateControls(); });
+  query.title = (query.title ? query.title + '\n' : '') +
+    'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
+    'Types include question, reply, plan, activity, command, group, change and notice.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -94,9 +106,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       (row.kind === scope.value && (row.kind !== 'user' || row.id > 0));
   }
   function updateControls() {
-    const label = !term ? '' : total ? `${index + 1} / ${total}` : 'No matches';
+    const label = compiled?.error ?? (!term ? '' : total ? `${index + 1} / ${total}` : 'No matches');
     if (status.textContent !== label) status.textContent = label;
-    previous.disabled = next.disabled = !total;
+    previous.disabled = next.disabled = !total || input.composing;
+    go.disabled = input.composing || !(selected?.row.id > 0);
     clear.disabled = !term && scope.value === 'all';
   }
   function release() {
@@ -137,7 +150,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!reveal && !moved && selected?.matches === matches && selected.ordinal === ordinal) return;
     const {block, starts, offset:blockOffset} = containing(matches.blocks, ordinal);
     release();
-    go.disabled = !(row.id > 0);
+    go.disabled = input.composing || !(row.id > 0);
     row.node.dataset.findCurrent = 'true';
     if (row.isActivity && block !== row.heading && !row.node.open) {
       autoOpened = row.node;
@@ -154,7 +167,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     rows = entries;
     if (!term) return;
     hits.length = total = 0;
-    let start = 0, end = rows.length;
+    const {bounds, pattern, error} = compiled;
+    let start = 0, end = error ? 0 : rows.length;
     if (bounds) {
       // Use loaded document order, just like Questions. Streaming changes
       // text in place but replaces the row array when the order or kind changes.
@@ -174,7 +188,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     for (let i = start; i < end; i++) {
       const row = rows[i];
       if ((bounds && !(row.id > 0)) || !inScope(row)) continue;
-      if (row.matches?.pattern !== pattern) row.matches = scan(row, pattern);
+      if (row.matches?.pattern !== pattern) row.matches = scan(row, compiled);
       if (!row.matches.count) continue;
       // Older turns can be prepended and the server can evict old messages.
       if (row.key === selected?.row.key && selected.ordinal < row.matches.count)
@@ -189,9 +203,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     release();
     for (const row of rows) row.matches = null;
     scope.value = 'all';
-    bounds = null; questionStarts = null; hits = [];
-    pattern = null; term = query.value = ''; total = index = 0;
-    composing = false;
+    compiled = null; questionStarts = null; hits = [];
+    term = query.value = ''; total = index = 0;
+    input.reset();
+    query.setAttribute('aria-invalid', 'false');
     updateControls();
   }
   function reset(restore = false, hide = true) {
@@ -207,7 +222,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function locate() {
     const hit = selected;
-    if (!hit || composing || go.disabled || entryCache.get(hit.row.key) !== hit.row) return;
+    if (!hit || input.composing || go.disabled || entryCache.get(hit.row.key) !== hit.row) return;
     // Keep an explicitly chosen activity open. Ordinary search navigation
     // and cancellation still restore the user's previous disclosure state.
     if (hit.row.isActivity) {
@@ -229,27 +244,32 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     onNavigate();
   }
   function find() {
-    if (composing || query.value === term) return;
+    if (query.value === term) { updateControls(); return; }
     if (!query.value) { reset(true, false); return; }
     // The match and the place the reader left may move independently when
     // older messages load, activities expand or the oldest rows are evicted.
     if (!term) origin = readingPosition(items, rows);
     release();
     term = query.value;
-    const parsed = parseQuestionQuery(term);
-    bounds = parsed.bounds;
-    pattern = parsed.needle ?
-      new RegExp(parsed.needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : /\S{1,24}/u;
+    compiled = conversationQuery(term);
+    query.setAttribute('aria-invalid', String(!!compiled.error));
     rescan();
   }
   function move(step) {
-    if (!total || composing) return;
+    if (!total || input.composing) return;
     index = (index + total + step) % total;
     show(true);
     onNavigate();
   }
   function keydown(event) {
-    if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229) return false;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+    if (input.composing) {
+      // An unmarked Escape can arrive after GTK's empty compositionend.
+      // Keep it from clearing the field or closing the entire panel.
+      if (event.target !== query || event.key !== 'Escape') return false;
+      event.preventDefault();
+      return true;
+    }
     if (event.altKey) {
       if (event.target !== query || event.key !== 'Enter' || event.ctrlKey || event.metaKey ||
           event.shiftKey || go.disabled) return false;
@@ -268,9 +288,6 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     } else return false;
     return true;
   }
-  query.addEventListener('compositionstart', () => { composing = true; });
-  query.addEventListener('compositionend', () => { composing = false; find(); });
-  query.addEventListener('input', event => { if (!event?.isComposing) find(); });
   scope.addEventListener('change', () => {
     if (term) rescan();
     else updateControls();
@@ -278,9 +295,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   });
   // Keep the same occurrence through streaming updates, but never activate
   // a replacement hit after eviction, a scope change or a thread switch.
-  let pressed = null;
   function arm() {
-    pressed = selected && {key:selected.row.key, ordinal:selected.ordinal, pattern, scope:scope.value};
+    pressed = selected && {key:selected.row.key, ordinal:selected.ordinal, compiled, scope:scope.value};
   }
   go.addEventListener('pointerdown', arm);
   go.addEventListener('pointercancel', () => { pressed = null; });
@@ -292,7 +308,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     pressed = null;
     if (!target && event?.detail > 0) return;
     if (target && (target.key !== selected?.row.key || target.ordinal !== selected?.ordinal ||
-        target.pattern !== pattern || target.scope !== scope.value)) return;
+        target.compiled !== compiled || target.scope !== scope.value)) return;
     locate();
   });
   previous.addEventListener('click', () => move(-1));
