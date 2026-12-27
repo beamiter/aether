@@ -218,6 +218,14 @@ presses F3 eight times without waiting between matches, then retraces those
 steps with Shift+F3. It checks all 16 trusted key presses, the exact reply
 order and the selected line numbers at both ends.
 
+For the same archive across a tab switch, add `--parked-zoom` with a
+fresh output directory. The test pauses four pixels into a 24-pixel
+row, closes History and switches tabs. Output continues in the first
+shell while the second increases the font and splits the workspace.
+Returning to the first pane must show the same archive source five
+pixels into the new 30-pixel row. The terminal must be narrower and the
+same row must stay at the top through at least three more status replies.
+
 The workbench restart journey also edits a palette under a new Unicode name.
 It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.

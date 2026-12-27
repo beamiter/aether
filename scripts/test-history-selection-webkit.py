@@ -355,6 +355,90 @@ def search_same_page(driver, wait, env):
         driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.historySearchSamples;')
 
 
+def parked_zoom(driver, wait, env, owned, producer):
+    """Keep an archive source while another tab changes both font and terminal width."""
+    driver.execute("""
+        const callbacks = window.__TAURI_INTERNALS__.callbacks, register = callbacks.set;
+        callbacks.set = function(id, handler) {
+            return register.call(this, id, reply => {
+                const page = typeof reply === 'string' && reply.startsWith('{') ? JSON.parse(reply) : null;
+                if (page?.rows && page.text?.includes('aether-archive-')) {
+                    window.archivePage = {cols:page.cols, sources:page.rows.map(row => row.source)};
+                }
+                return handler(reply);
+            });
+        };
+    """)
+
+    def state():
+        return driver.execute("""
+            const get = id => document.getElementById(id);
+            const viewport = get('history-viewport'), style = document.documentElement.style;
+            const height = parseFloat(style.getPropertyValue('--terminal-cell-height')) || 24;
+            const row = Math.floor(viewport.scrollTop / height);
+            const canvas = get('history-canvas'), first = Number(canvas.dataset.firstRow);
+            return {
+                height, row, offset:viewport.scrollTop % height, visible:viewport.clientHeight > 0,
+                painted:first <= row && row < first + parseFloat(canvas.style.height) / height,
+                source:window.archivePage?.sources[row], cols:window.archivePage?.cols,
+                pane:document.querySelector('#local-tab-list [aria-current=true]')?.dataset.epoch,
+                width:parseInt(get('cursor-status').textContent, 10), ready:!get('input').disabled,
+                open:get('terminal-history').open, fit:get('fit-size').checked,
+                split:get('split-local').getAttribute('aria-pressed') === 'true'
+            };
+        """)
+
+    driver.click('#show-history')
+    wait(lambda: state().get('source') and state()['visible'], 'archive did not paint')
+    driver.execute("""
+        const sources = window.archivePage.sources;
+        const row = sources.findIndex((source, i) => i >= 60 && source.column === 0);
+        if (row < 0) throw new Error('archive is missing a complete middle row');
+        document.getElementById('history-viewport').scrollTop = row * 24 + 4;
+    """)
+    first = wait(lambda: (s := state())['row'] >= 60 and s['offset'] == 4 and s['painted'] and s, 'archive scroll failed')
+    assert first['height'] == 24 and not first['fit']
+    driver.type('#history-find-query', '\ue00c')
+    wait(lambda: not state()['open'], 'archive did not close')
+    driver.type('#new-local-tab', '\ue007')
+    wait(lambda: (s := state())['pane'] and s['pane'] != first['pane'] and s['ready'], 'new tab unavailable')
+    (owned / 'start-live').touch()
+    wait(lambda: producer()['replies'] >= 3, 'parked shell did not consume new output')
+    for _ in range(4):
+        old = state()['height']
+        driver.execute("document.getElementById('ime-input').focus()")
+        if env['GDK_BACKEND'] == 'wayland':
+            subprocess.run(['wtype', '-s', '150', '-M', 'ctrl', '-k', 'equal', '-m', 'ctrl', '-s', '50'],
+                           env=env, check=True, timeout=5)
+        else:
+            driver.keys('\ue009', '=')
+            driver.command('DELETE', '/actions')
+        wait(lambda: state()['height'] > old, 'font shortcut did not resize the terminal')
+    driver.click('#fit-size')
+    driver.click('#split-local')
+    wait(lambda: state()['split'], 'split layout unavailable')
+    driver.click('#focus-peer-pane')
+    wait(lambda: (s := state())['pane'] == first['pane'] and s['ready'] and s['fit'] and
+         s.get('width') and s['width'] != first['width'] and s['cols'] == s['width'], 'archive did not reflow')
+    driver.click('#show-history')
+    def at_source():
+        s = state()
+        return (s['visible'] and s['painted'] and s.get('source') == first['source'] and
+                s['height'] == 30 and s['offset'] == 5 and s)
+
+    wait(at_source, 'return changed the visible archive source')
+    count = producer()['replies']
+    wait(lambda: producer()['replies'] >= count + 3, 'return interrupted live output')
+    restored = at_source()
+    assert restored, 'subsequent updates displaced the reader'
+    driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.archivePage;')
+    driver.type('#history-find-query', '\ue00c')
+    (owned / 'finish-live').touch()
+    wait((owned / 'tail-written').is_file, 'producer did not finish in the returning pane')
+    driver.close_terminal()
+    return {'original': first, 'restored': restored, 'live_replies': producer()['replies']}
+
+
 def run(args):
     binary = args.binary.absolute()
     assert binary.is_file() and not binary.is_symlink() and digest(binary) == args.sha256
@@ -483,14 +567,19 @@ def run(args):
             driver.click('#send')
             initial = wait(producer, 'real PTY producer did not finish archive setup')
             assert initial['tty'].startswith('/dev/pts/')
-            if args.sparse_keys:
-                assert initial['replies'] == 1
-                steps = search_sparse_keys(driver, wait, env)
+            if args.parked_zoom or args.sparse_keys:
+                if args.parked_zoom:
+                    case = 'PRODUCT.HISTORY.PARKED.ZOOM'
+                    details = parked_zoom(driver, wait, env, owned, producer)
+                else:
+                    assert initial['replies'] == 1
+                    case = 'PRODUCT.HISTORY.SPARSE.KEYS'
+                    details = search_sparse_keys(driver, wait, env)
                 driver.close_terminal()
                 wait(lambda: driver.execute(NATIVE['READ'])['status'].startswith('Terminal closed'), 'terminal did not close')
                 assert digest(binary) == args.sha256
-                result = {'case_id': 'PRODUCT.HISTORY.SPARSE.KEYS', 'result': 'passed', 'backend': args.backend,
-                          'binary_sha256': args.sha256, 'fixture_sha256': digest(Path(__file__).resolve()), **steps}
+                result = {'case_id': case, 'result': 'passed', 'backend': args.backend,
+                          'binary_sha256': args.sha256, 'fixture_sha256': digest(Path(__file__).resolve()), **details}
                 (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
                 print(json.dumps(result))
                 return
@@ -656,5 +745,7 @@ if __name__ == '__main__':
     parser.add_argument('--sha256', required=True)
     parser.add_argument('--backend', required=True, choices=('x11', 'wayland'))
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--sparse-keys', action='store_true', help='check rapid F3 steps in 65,536 colored output rows')
+    journey = parser.add_mutually_exclusive_group()
+    journey.add_argument('--sparse-keys', action='store_true', help='check rapid F3 steps in 65,536 colored output rows')
+    journey.add_argument('--parked-zoom', action='store_true', help='restore an archive after zooming another split pane')
     run(parser.parse_args())
