@@ -498,3 +498,156 @@ test('appearance supplies optional native backend and refresh metadata without r
   assert.deepEqual(applied[0],[saved,opacity_status?.backend,opacity_status?.refresh_rate_millihz]);
  }
 });
+
+async function openSettings() {
+  const h={},writes=[],fonts=[];
+  let state={...defaultSettings,eva_startup:'disabled',organism_available:true,preferences:{
+    ...preferences(),vim_workbench:false,shared_eva:false,
+    organism:{enabled:true,expanded:true,motion:'automatic',care:false},
+  }};
+  Object.assign(h,setup(async(command,args)=>{
+    if(command!=='read_appearance')writes.push([command,args]);
+    if(command==='set_appearance')state={...state,selected:args.theme,theme};
+    if(command==='set_terminal_preferences')state={...state,preferences:args.preferences};
+    if(h.gate)await h.gate.promise;
+    return h.receipt??structuredClone(state);
+  },font=>fonts.push(font)));
+  assert.equal(await h.appearance.ready,true);
+  h.control('open').handlers.click();await tick();
+  const el=id=>h.document.querySelector('#'+id);
+  const save=()=>el('terminal-preferences-form').handlers.submit({preventDefault(){}});
+  const apply=()=>h.control('form').handlers.submit({preventDefault(){}});
+  return Object.assign(h,{writes,fonts,el,save,apply,stored:()=>state});
+}
+
+test('applying a theme and refreshing its catalog preserve unsaved preferences field by field',async()=>{
+  const h=await openSettings(),{el}=h;
+  el('terminal-local-shell').value='/bin/sh';
+  el('terminal-font-size').value='';
+  el('terminal-vim-workbench').checked=true;
+  el('shared-eva-enabled').checked=true;
+  el('organism-motion').value='calm';
+  h.control('theme').value='dracula';
+  await h.apply();
+  assert.equal(el('terminal-font-size').value,'');
+  h.stored().preferences.scrollback_rows=3072;
+  await h.control('refresh').handlers.click();
+  assert.equal(el('terminal-scrollback').value,'3072');
+  assert.equal(el('terminal-local-shell').value,'/bin/sh');
+  assert.equal(el('terminal-vim-workbench').checked,true);
+  assert.equal(el('shared-eva-enabled').checked,true);
+  assert.match(el('shared-eva-status').textContent,/Restart/);
+  assert.equal(el('organism-motion').value,'calm');
+  assert.deepEqual(h.writes,[['set_appearance',{theme:'dracula'}]]);
+  assert.equal(h.fonts.at(-1).local_shell,'/bin/bash');
+});
+
+test('live zoom, companion changes and Save settings keep the open theme preview separate',async()=>{
+  const h=await openSettings(),{el}=h;
+  h.control('theme').value='dracula';
+  el('terminal-font-family').value='Draft';
+  await h.appearance.zoomIn();
+  await h.appearance.toggleCare();
+  assert.equal(el('terminal-font-size').value,'19');
+  assert.equal(el('organism-care').checked,true);
+  assert.equal(el('terminal-font-family').value,'Draft');
+  assert.equal(h.stored().preferences.font_family,'DejaVu Sans Mono');
+  await h.save();
+  assert.equal(h.control('theme').value,'dracula');
+  assert.equal(h.stored().selected,'aether-default');
+  assert.equal(h.stored().preferences.font_family,'Draft');
+  h.stored().themes=['aether-default'];
+  await h.control('refresh').handlers.click();
+  assert.equal(h.control('theme').value,'aether-default');
+});
+
+test('a preference save applies only the submitted snapshot without overwriting subsequent input',async()=>{
+  const h=await openSettings(),{el}=h;
+  h.gate=deferred();
+  el('terminal-font-size').value='22';
+  el('terminal-font-family').value=' Mono ';
+  el('organism-care').checked=true;
+  const saving=h.save();
+  await tick();
+  el('terminal-font-size').value='18';
+  el('organism-care').checked=false;
+  el('terminal-local-shell').value='/bin/sh';
+  h.gate.resolve();await saving;
+  assert.equal(h.fonts.at(-1).font_size,22);
+  assert.equal(h.fonts.at(-1).organism.care,true);
+  assert.equal(el('terminal-font-size').value,'18');
+  assert.equal(el('terminal-font-family').value,'Mono');
+  assert.equal(el('terminal-local-shell').value,'/bin/sh');
+  assert.equal(el('organism-care').checked,false);
+  assert.match(h.control('status').textContent,/unsaved/);
+  await h.save();
+  assert.equal(h.stored().preferences.font_size,18);
+  assert.equal(h.stored().preferences.organism.care,false);
+});
+
+test('only a new dialog opening resets edits, even across an earlier pending save',async()=>{
+  const h=await openSettings(),{el}=h;
+  h.gate=deferred();
+  el('terminal-font-size').value='21';
+  const saving=h.save();
+  await tick();
+  el('terminal-font-size').value='33';
+  el('terminal-local-shell').value='/bin/sh';
+  el('appearance').close();h.control('open').handlers.click();
+  el('terminal-font-family').value='Next draft';
+  el('appearance').handlers.close();
+  h.gate.resolve();await saving;
+  assert.equal(el('terminal-font-size').value,'21');
+  assert.equal(el('terminal-local-shell').value,'/bin/bash');
+  assert.equal(el('terminal-font-family').value,'Next draft');
+});
+
+test('unconfirmed theme, preference and companion receipts never change live controls',async()=>{
+  const h=await openSettings(),{el}=h;
+  const initial=h.fonts.length;
+  h.receipt=structuredClone(h.stored());
+  h.control('theme').value='dracula';await h.apply();
+  assert.match(h.control('status').textContent,/confirm/);
+  el('terminal-font-size').value='20';await h.save();
+  assert.match(h.control('status').textContent,/confirm/);
+  assert.equal(el('terminal-font-size').value,'20');
+  assert.equal(h.fonts.length,initial);
+  h.receipt.preferences={...h.stored().preferences,organism:{...h.stored().preferences.organism,motion:'full'}};
+  h.receipt.preferences.font_size++;
+  assert.equal(await h.appearance.zoomIn(),false);
+  assert.equal(h.fonts.length,initial);
+  assert.equal(el('organism-motion').value,'automatic');
+  h.receipt.preferences.organism.care=true;
+  await assert.rejects(h.appearance.toggleCare(),/not confirmed/);
+  assert.equal(el('organism-care').checked,false);
+});
+
+test('editing before a delayed opening read keeps the new field and refreshes untouched ones',async()=>{
+  const h=await openSettings(),{el}=h;
+  el('terminal-local-shell').value='/bin/draft';
+  el('appearance').close();
+  h.gate=deferred();
+  h.stored().preferences.font_family='New native font';
+  h.stored().preferences.font_size=21;
+  h.control('open').handlers.click();await tick();
+  el('terminal-font-family').value='My typing';
+  h.gate.resolve();await tick();
+  assert.equal(el('terminal-font-family').value,'My typing');
+  assert.equal(el('terminal-font-size').value,'21');
+  assert.equal(el('terminal-local-shell').value,'/bin/bash');
+  assert.equal(h.fonts.at(-1).font_family,'New native font');
+  assert.deepEqual(h.writes,[]);
+});
+
+test('terminal preferences cannot submit preedit between an empty GTK composition end and commit',async()=>{
+  const h=await openSettings(),font=h.el('terminal-font-family');
+  font.handlers.compositionstart?.();font.value='zi';font.handlers.input?.({isComposing:true});
+  await h.save();
+  font.handlers.compositionend?.({data:''});font.value='字体';font.handlers.input?.({});
+  await h.save();
+  assert.equal(h.writes.length,0);
+  font.handlers.keyup?.({});
+  await h.save();
+  assert.equal(h.writes.length,1);
+  assert.equal(h.stored().preferences.font_family,'字体');
+});

@@ -1,5 +1,12 @@
 import {applyTheme,renderThemePreview} from './theme.js';
 import {installThemeEditor} from './theme-editor.js';
+import {bindFilterInput} from './filter-input.js';
+
+function preferencesMatch(saved,expected){
+  return !!saved && Object.keys(expected).every(key=>key==='organism'&&expected.organism
+    ? Object.keys(expected.organism).every(name=>saved.organism?.[name]===expected.organism[name])
+    : saved[key]===expected[key]);
+}
 
 export function installAppearance(document, invoke, applyTerminalFont=()=>{}, report=()=>{}, configureCompanion=()=>{}, setWallpaperPalette=()=>{}) {
   const dialog = document.querySelector('#appearance');
@@ -28,6 +35,17 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   let editable = [];
   let pending = false;
   let queued = 0, tail = null;
+  const inputs = new Map([fontFamily,fontSize,shell,scrollback].map(field=>
+    [field,bindFilterInput(field,saveControls,saveControls)]));
+  const switches = new Set([vimWorkbench,sharedEva,companion('enabled'),companion('expanded'),companion('care')]);
+  const fields = [...inputs.keys(),companion('motion'),...switches];
+  const property = field=>switches.has(field)?'checked':'value';
+  const snapshot = ()=>new Map(fields.map(field=>[field,field[property(field)]]));
+  let confirmed = snapshot(), session = 0;
+
+  function saveControls(){
+    savePreferences.disabled=pending||[...inputs.values()].some(input=>input.composing);
+  }
 
   function serialize(operation) {
     queued++;setPending(true);
@@ -59,7 +77,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
         }
         const updated={...preferences,font_size:size};
         const saved=await invoke('set_terminal_preferences',{preferences:updated});
-        if(!saved?.preferences||['font_family','font_size','local_shell','scrollback_rows','vim_workbench','shared_eva'].some(key=>saved.preferences[key]!==updated[key])){
+        if(!preferencesMatch(saved?.preferences,updated)){
           throw Error('Font size save receipt changed.');
         }
         accept(saved);
@@ -137,7 +155,8 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
 
   function setPending(value) {
     pending = value;
-    select.disabled = apply.disabled = refresh.disabled = savePreferences.disabled = value;
+    select.disabled = apply.disabled = refresh.disabled = value;
+    saveControls();
     customize.disabled = value||!editable.length||!previews.has(select.value);
   }
 
@@ -175,7 +194,8 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   }
   sharedEva.addEventListener('change',showEvaStartup);
 
-  function accept(settings) {
+  function accept(settings,submission) {
+    const themeDraft = dialog.open&&select.value!==selected ? select.value : null;
     applyTheme(document.documentElement.style,settings.theme);
     setWallpaperPalette(settings.theme?.terminal?.background);
     selected = settings.selected;
@@ -184,21 +204,33 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     customize.hidden = !editable.length;
     select.replaceChildren();
     for (const name of settings.themes) appendTheme(name);
-    select.value = selected;
+    select.value = previews.has(themeDraft)?themeDraft:selected;
     preview();
     if (settings.preferences) {
       const preferences = settings.preferences;
-      fontFamily.value = preferences.font_family;
-      fontSize.value = String(preferences.font_size);
-      shell.value = preferences.local_shell ?? '';
-      scrollback.value = String(preferences.scrollback_rows);
-      vimWorkbench.checked = preferences.vim_workbench === true;
+      // Every native operation returns the whole settings document. Keep
+      // fields edited since the last confirmation, or since this save was
+      // submitted. Only the confirmed values reach the running terminal.
+      const previous=submission?.session===session?submission.values:confirmed;
+      companionSettings = preferences.organism;
+      confirmed=new Map([
+        [fontFamily,preferences.font_family],[fontSize,String(preferences.font_size)],
+        [shell,preferences.local_shell??''],[scrollback,String(preferences.scrollback_rows)],
+        [vimWorkbench,preferences.vim_workbench===true],[sharedEva,preferences.shared_eva===true],
+        [companion('enabled'),companionSettings?.enabled===true],
+        [companion('expanded'),companionSettings?.expanded!==false],
+        [companion('care'),companionSettings?.care===true],
+        [companion('motion'),companionSettings?.motion??'automatic'],
+      ]);
+      for(const [field,value] of confirmed){
+        const key=property(field);
+        if(dialog.open&&(field[key]!==previous.get(field)||inputs.get(field)?.composing))continue;
+        if(field[key]!==value)field[key]=value;
+      }
       evaStartup=settings.eva_startup;
-      sharedEva.checked=preferences.shared_eva===true;
       sharedEva.disabled=!evaStartup||evaStartup==='safe_mode';
       document.querySelector('#shared-eva-startup').hidden=sharedEva.disabled;
       showEvaStartup();
-      companionSettings = preferences.organism;
       const available = settings.organism_available === true;
       // Local preferences can be edited for the next launch. Only the
       // native startup mode decides whether to paint them in this window.
@@ -207,10 +239,6 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
         evaStartup === 'launcher_on' ? 'The launcher forces Shared Eva on. Start Aether with EVA_COMPANION_MODE=off to use the local companion.' :
         evaStartup === 'enabled' ? 'Local settings apply when Shared Eva is off. Save and restart Aether to switch.' :
         'The local companion is unavailable in safe mode.';
-      companion('enabled').checked = companionSettings?.enabled === true;
-      companion('expanded').checked = companionSettings?.expanded !== false;
-      companion('care').checked = companionSettings?.care === true;
-      companion('motion').value = companionSettings?.motion ?? 'automatic';
       configureCompanion(available ? companionSettings : undefined);
       applyTerminalFont(preferences,settings.opacity_status?.backend,settings.opacity_status?.refresh_rate_millihz);
     }
@@ -242,7 +270,16 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   }
   document.querySelector('#appearance-open').addEventListener('click', () => {
     // Reopening can precede delivery of the previous native close event.
-    if (!dialog.open) {discardDrag();dialog.showModal();}
+    if (!dialog.open) {
+      session++;
+      discardDrag();
+      for(const input of inputs.values())input.reset();
+      for(const [field,value] of confirmed)field[property(field)]=value;
+      select.value=selected;
+      preview();
+      showEvaStartup();
+      dialog.showModal();
+    }
     void load();
   });
   dialog.addEventListener('close',()=>{if(!dialog.open)discardDrag();});
@@ -261,7 +298,9 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     const theme=select.value;
     return serialize(async()=>{
       try {
-        accept(await invoke('set_appearance', {theme}));
+        const saved=await invoke('set_appearance', {theme});
+        if(saved?.selected!==theme)throw Error('The selected theme was not confirmed.');
+        accept(saved);
         status.textContent = 'Theme saved and applied to local terminals.';
       } catch (error) {
         select.value = selected;
@@ -272,7 +311,8 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   });
   document.querySelector('#terminal-preferences-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending) return;
+    if (savePreferences.disabled||event.isComposing) return;
+    const submission={session,values:snapshot()};
     const preferences = {
       font_family: fontFamily.value.trim(), font_size: Number(fontSize.value),
       local_shell: shell.value.trim() || null, scrollback_rows: Number(scrollback.value),
@@ -287,8 +327,12 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     } else if (companionSettings) preferences.organism=companionSettings;
     return serialize(async()=>{
       try {
-        accept(await invoke('set_terminal_preferences', {preferences}));
-        if (!status.textContent) status.textContent = evaStatus.textContent ?
+        const saved=await invoke('set_terminal_preferences', {preferences});
+        if(!preferencesMatch(saved?.preferences,preferences))throw Error('Terminal preferences were not confirmed.');
+        accept(saved,submission);
+        if(dialog.open&&fields.some(field=>field[property(field)]!==confirmed.get(field))){
+          status.textContent='Saved. Newer edits are still unsaved.';
+        }else if (!status.textContent) status.textContent = evaStatus.textContent ?
           'Saved. '+evaStatus.textContent : 'Saved. Shell, scrollback and Vim changes apply to new local terminals.';
       } catch (error) { status.textContent = String(error?.message ?? error); }
     });
@@ -313,7 +357,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       const old=current.preferences.organism;
       const preferences={...current.preferences,organism:{...old,care:!old.care}};
       const saved=await invoke('set_terminal_preferences',{preferences});
-      if(saved?.preferences?.organism?.care!==!old.care)throw Error('The reminder setting was not confirmed.');
+      if(!preferencesMatch(saved?.preferences,preferences))throw Error('The reminder setting was not confirmed.');
       accept(saved);
       return !old.care;
     });
