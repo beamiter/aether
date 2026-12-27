@@ -1,4 +1,4 @@
-import {acceptHistoryProjection,CHANNEL_RENDITION_VERSION,MAX_PROJECTED_HISTORY_ROWS,channelCounter} from './frames-v4.js';
+import {acceptHistoryProjection,CHANNEL_RENDITION_VERSION,MAX_PROJECTED_HISTORY_ROWS,channelCounter,historySourceIndex} from './frames-v4.js';
 import {CELL_WIDTH,CELL_HEIGHT,clearPaint,paint} from './frames.js';
 import {terminalCellAt} from './viewport.js';
 import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
@@ -102,12 +102,7 @@ function remapSelection(previous,next,start,end){
 function reflowedScrollTop(previous,next,scrollTop){
   const source=previous?.sources[Math.floor(scrollTop/CELL_HEIGHT)];
   if(!source||!next?.sources.length)return null;
-  const row=channelCounter(source.row);
-  // A width change can move the old source into the middle of a new row.
-  const index=next.sources.findLastIndex(anchor=>{
-    const candidate=channelCounter(anchor.row);
-    return candidate<row||candidate===row&&anchor.column<=source.column;
-  });
+  const index=historySourceIndex(next.sources,source);
   return index<0?0:index*CELL_HEIGHT+scrollTop%CELL_HEIGHT;
 }
 

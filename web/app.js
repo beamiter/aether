@@ -365,6 +365,8 @@ const inlineHistory=installInlineHistory({
   fetchHistory:(attachment,options)=>invokeAttached('history_shell',{epoch:attachment.epoch,...options},attachment),
   focus:()=>focusTerminalSurface(!!owner&&!keyQueue.locked),
 });
+// A selection begun on the live grid wins over a pending history reply.
+canvas.addEventListener('pointerdown',()=>{if(historyCanvas.hidden)inlineHistory.reset();},true);
 const visibleGridSelection=()=>historyCanvas.hidden ? liveSelection : inlineHistory;
 const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,getEpoch:()=>changingTab?null:epoch,getSession:()=>changingTab?null:owner?.session,
   getOwner:()=>!changingTab&&!recovery&&owner?JSON.stringify([owner.session,owner.epoch,owner.generation]):null,isLocalTerminal:()=>!sshSession&&!remoteShellTabs.has(epoch),
@@ -2011,9 +2013,11 @@ function showShellStatus(info,mode){
     if(info.history_oldest_row!==undefined)history.updateRetained(owner,info.history_oldest_row);
     // Antigravity shares the primary-screen history canvas only. It never
     // enables Codex-specific transcript parsing or fullscreen input behavior.
-    const agyHistory=info.inline_agy_history===true&&!remoteShellTabs.has(epoch)&&
+    const inlineAgent=info.inline_codex_history===true?'codex':info.inline_agy_history===true?'agy':null;
+    const localReader=inlineAgent&&!remoteShellTabs.has(epoch)&&
       !info.exited&&!info.mouse&&!info.alternate_scroll&&['running','passthrough'].includes(info.chat?.surface);
-    inlineHistory.update(owner,typeof Channel==='function'&&(info.inline_codex_history===true||agyHistory),info.history_oldest_row);
+    inlineHistory.update(owner,typeof Channel==='function'&&(inlineAgent==='codex'||!!localReader),
+      info.history_oldest_row,localReader?`${inlineAgent}:${info.chat.newest_completed??''}`:null);
     codexReader.update(owner,typeof Channel==='function'&&info.inline_codex_history===true&&
       !remoteShellTabs.has(epoch)&&!document.querySelector('#active-pane')?.hidden);
   }
@@ -2408,6 +2412,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,afterC
   captureVisibleGroup();
   paneIntent.cancel();
   history.park();
+  inlineHistory.park();
   changingTab={source:owner,targetEpoch,preserveInput,resizeDisabled:resize.disabled,hadChannel:localStream!==null||localTransport==='recovery',focusTerminal,configuration,
     previousFrame:state,busy:false,view:null,afterClose,splitOnActivate,pointerReference,folderLaunchToken,freshLocal,previousSshView,groupMetadata};
   if(owner)rememberLocalDraft(owner);
@@ -2755,6 +2760,7 @@ async function parkCurrentTerminalView(){
   const previousPoll=sshPoll,resizeDisabled=resize.disabled;
   const draft=captureCommandDraft();
   paneIntent.cancel();
+  if(!record)inlineHistory.park();
   generation++;transport++;polling=null;stopTransport();
   input.disabled=send.disabled=resize.disabled=close.disabled=detach.disabled=true;
   try{
@@ -3068,7 +3074,7 @@ async function detachView(){
 detach.addEventListener('click',detachView);
 function forgetClosedLocalTab(attachment){
   const {session,epoch:number}=attachment;
-  history.forget(attachment);blocks.forget(attachment);terminalChat.forget(session);
+  history.forget(attachment);inlineHistory.forget(attachment);blocks.forget(attachment);terminalChat.forget(session);
   localTabEpochs.delete(number);localTabOwners.delete(number);localTabMetadata.delete(number);remoteShellTabs.delete(number);
   localTabGeometry.delete(number);localTabDirectories.delete(number);localTabTitles.delete(number);localDrafts.delete(session);
   viewportPositions.delete(session);

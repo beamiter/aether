@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installInlineHistory} from '../web/inline-history.js';
-import {CHANNEL_RENDITION_VERSION} from '../web/frames-v4.js';
+import {CHANNEL_RENDITION_VERSION, historySourceIndex} from '../web/frames-v4.js';
+import {MAX_LOCAL_SHELLS} from '../web/local-layout.js';
 import {packedRow} from './fixtures/packed-channel.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -222,7 +223,162 @@ test('inline history stays open during unrelated eviction and continues across p
  assert.equal(canvas.hidden,true,'a stale receipt cannot reopen the expired reader even if part of its page remains retained');
 });
 
-async function selectionReader(getWindowBackend) {
+function tabReader() {
+  const first = {session:'first',epoch:1,generation:2};
+  let owner, frame, waiting, archive='ABCDEFGHIJ';
+  const requests=[];
+  const viewport={clientHeight:72,addEventListener(_,fn){this.wheel=fn;}};
+  const context={setTransform(){},clearRect(){},save(){},restore(){},beginPath(){},rect(){},clip(){},
+    fillRect(){},fillText(){},drawImage(){}};
+  const canvas={style:{},addEventListener(){},getContext:()=>context};
+  const reader=installInlineHistory({canvas,viewport,getOwner:()=>owner,getFrame:()=>frame,
+    async fetchHistory(attachment,request) {
+      requests.push({attachment,...request});
+      const size=6, latest=archive.length-size;
+      const start=request.anchor?Math.max(0,Math.min(latest,Number(request.anchor.row)-1+request.shift)):latest;
+      const characters=[...archive.slice(start,start+size)];
+      const result=JSON.stringify({
+        owner:attachment,version:CHANNEL_RENDITION_VERSION,revision:'1',cols:1,total_rows:archive.length,
+        offset:latest-start,text:characters.join('\n'),rows:characters.map((text,index)=>({
+          source:{row:String(start+index+1),column:0},text_offset_runs:[[1,1]],
+          paint:packedRow({cells:[cell(text)],wrapped:false}),
+        })),
+      });
+      if (waiting) await waiting;
+      return result;
+    },
+  });
+  function attach(next) {
+    owner=next;
+    frame={session:owner.session,epoch:owner.epoch,layout:'1',cols:1,rows:['x','y','z'].map(text=>[cell(text)])};
+  }
+  function update(scope='agy:1',oldest='1') {reader.update(owner,!!scope,oldest,scope);}
+  attach(first);
+  update();
+  return {
+    first,canvas,reader,requests,attach,update,
+    text:()=>reader.visibleFrame()?.rows.map(row=>row[0].text).join(''),
+    park(){reader.park();reader.update(null,false);},
+    resize(layout){frame={...frame,layout};update();},
+    append(text){archive+=text;},
+    wheel(deltaY){viewport.wheel({deltaX:0,deltaY,deltaMode:0,preventDefault(){}});},
+    async up(){assert.equal(reader.page({key:'PageUp'}),true);await settle();},
+    pause(){
+      let release;
+      waiting=new Promise(resolve=>{release=resolve;});
+      return ()=>{waiting=null;release();};
+    },
+  };
+}
+
+test('a rewrapped source maps to its containing row without rounding wide archive counters',()=>{
+  const row='9007199254740993';
+  const sources=[{row:'9007199254740992',column:8},{row,column:0},{row,column:7},
+    {row:'9007199254740994',column:0}];
+  assert.equal(historySourceIndex(sources,{row,column:6}),1);
+  assert.equal(historySourceIndex(sources,{row,column:7}),2);
+  assert.equal(historySourceIndex(sources,{row:'9007199254740992',column:12}),0);
+  assert.equal(historySourceIndex(sources,{row:'9007199254740992',column:0}),-1);
+});
+
+test('local inline tabs independently restore source rows and fractional movement after more output',async()=>{
+  const h=tabReader();
+  await h.up();
+  h.wheel(-6);h.wheel(-3);
+  assert.equal(h.text(),'HIJx');
+  assert.equal(h.canvas.style.transform,'translateY(-15px)');
+  h.park();
+  assert.equal(h.canvas.hidden,true);
+  const second={session:'second',epoch:2,generation:1};
+  h.attach(second);h.update('codex:5');await h.up();await h.up();
+  assert.equal(h.text(),'GHI');
+  h.park();
+  h.append('KLMNOPQRST');
+  h.attach({...h.first,generation:3});h.update();await settle();
+  assert.deepEqual(h.requests.at(-1).anchor,{row:'8',column:0});
+  assert.equal(h.requests.at(-1).attachment.generation,3);
+  assert.equal(h.text(),'HIJK');
+  assert.equal(h.canvas.style.transform,'translateY(-15px)');
+  h.park();
+  h.attach({...second,generation:2});h.update('codex:5');await settle();
+  assert.deepEqual(h.requests.at(-1).anchor,{row:'7',column:0});
+  assert.equal(h.text(),'GHI');
+  h.reader.reset();
+  h.park();
+  h.attach({...second,generation:3});h.update('codex:5');await settle();
+  assert.equal(h.text(),undefined,'typing retires the saved view');
+});
+
+test('closing a local shell, a new command, expiration and early input retire the parked position',async()=>{
+  for (const reason of ['close','epoch','generation','agent','command','exit','expired','cleared','early-input']) {
+    const h=tabReader();
+    await h.up();h.park();
+    const next={...h.first,generation:3};
+    if(reason==='close')h.reader.forget(h.first);
+    if(reason==='epoch')next.epoch++;
+    if(reason==='generation')next.generation=1;
+    h.attach(next);
+    if(reason==='early-input')h.reader.reset();
+    h.update(reason==='agent'?'codex:1':reason==='command'?'agy:2':reason==='exit'?null:'agy:1',
+      reason==='expired'?'10':reason==='cleared'?null:'1');
+    await settle();
+    assert.equal(h.requests.length,1,reason);
+    assert.equal(h.reader.active(),false,reason);
+    h.update();await settle();
+    assert.equal(h.requests.length,1,'no resurrection after '+reason);
+  }
+});
+
+test('inactive inline locations are bounded by the local shell limit',async()=>{
+  const h=tabReader();
+  await h.up();h.park();
+  for(let i=0;i<MAX_LOCAL_SHELLS;i++){
+    h.attach({session:'other'+i,epoch:i+2,generation:1});
+    h.update();await h.up();h.park();
+  }
+  h.attach({...h.first,generation:3});h.update();await settle();
+  assert.equal(h.reader.active(),false);
+  h.attach({session:'other0',epoch:2,generation:2});h.update();await settle();
+  assert.equal(h.text(),'IJx');
+});
+
+test('reflow coalesces intermediate layouts and applies paging relative to the old source',async()=>{
+  const h=tabReader();
+  await h.up();await h.up();
+  assert.equal(h.text(),'GHI');
+  const release=h.pause();
+  h.resize('2');h.resize('3');h.resize('4');
+  assert.equal(h.requests.length,2,'only one projection in flight');
+  assert.equal(h.canvas.hidden,true);
+  await h.up();
+  release();await settle();
+  assert.equal(h.requests.length,3);
+  assert.equal(h.reader.visibleFrame().layout,'4');
+  assert.equal(h.text(),'EFG');
+});
+
+test('late inline restore replies cannot paint over a live key, eviction, replacement or a hidden tab',async()=>{
+  for(const reason of ['input','expired','replaced','hidden']){
+    const h=tabReader();
+    await h.up();h.park();
+    const release=h.pause();
+    h.attach({...h.first,generation:3});h.update();
+    assert.equal(h.requests.length,2);
+    if(reason==='input')h.reader.reset();
+    if(reason==='expired')h.update('agy:1','10');
+    if(reason==='replaced')h.update('codex:1');
+    if(reason==='hidden')h.park();
+    release();await settle();
+    assert.equal(h.canvas.hidden,true,reason);
+    assert.equal(h.reader.active(),false,reason);
+    if(reason==='hidden'){
+      h.attach({...h.first,generation:4});h.update();await settle();
+      assert.equal(h.text(),'IJx','switching again during a request keeps the original location');
+    }
+  }
+});
+
+async function selectionReader(getWindowBackend,scope=null) {
   const owner = {session:'reader', epoch:1, generation:2};
   const values = [
     ['older', false], ['note', false], ['src/ ', true], ['界.rs', false], ['a b', false],
@@ -268,13 +424,29 @@ async function selectionReader(getWindowBackend) {
     mouse('pointermove',...b,attrs);
     mouse('pointerup',...b,attrs);
   };
-  reader.update(owner,true,'1');
+  reader.update(owner,true,'1',scope);
   assert.equal(reader.page({key:'PageUp'}),true);
   await settle();
   assert.equal(canvas.hidden,false);
   return {reader,mouse,drag,overlay,owner,viewport,canvas,document,
     change(value){frame={...frame,...value};}, state:()=>({captured,available,focused,cleared})};
 }
+
+test('inline reflow keeps the row but drops the previous selection and pointer capture',async()=>{
+  const {reader,change,mouse,drag,owner,state}=await selectionReader(undefined,'codex:1');
+  drag([0,0],[1,1]);
+  assert.equal(reader.selectionText(),'src/界');
+  mouse('pointerdown',0,0);mouse('pointermove',1,1);
+  assert.equal(state().captured,37);
+  change({layout:'2'});
+  reader.update(owner,true,'1','codex:1');await settle();
+  assert.equal(reader.visibleFrame().layout,'2');
+  assert.equal(reader.snapshot(),null);
+  assert.equal(state().captured,undefined);
+  assert.equal(state().available,false);
+  drag([0,0],[1,1]);
+  assert.equal(reader.selectionText(),'src/界');
+});
 
 test('Codex history selects exact archived text and isolates live updates', async()=>{
   const {reader,overlay,drag,state,owner,change}=await selectionReader();

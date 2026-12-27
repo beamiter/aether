@@ -1,8 +1,12 @@
 import {cssColor} from './cell-colors.js';
-import {acceptHistoryProjection, channelCounter, CHANNEL_RENDITION_VERSION} from './frames-v4.js';
+import {acceptHistoryProjection, channelCounter, CHANNEL_RENDITION_VERSION, historySourceIndex} from './frames-v4.js';
 import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
+import {MAX_LOCAL_SHELLS} from './local-layout.js';
 import {installTerminalSelection, wrappedCopyEnd} from './terminal-selection.js';
 import {terminalCellAt} from './viewport.js';
+
+// Arithmetic at a row boundary must not manufacture an extra painted row.
+const snapRow = value => Math.abs(value - Math.round(value)) < 1e-12 ? Math.round(value) : value;
 
 // A fractional viewport paints one extra row and translates both the canvas
 // and its selection overlay by the same pixel offset. Pointer coordinates use
@@ -39,6 +43,8 @@ function readerFrame(frame, page, start, count, height = frame.rows.length) {
 export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetchHistory, focus,
     overlay, document, onSelection = () => {}, clearLiveSelection, getWindowBackend = () => null}) {
   let owner = null;
+  let scope = null;
+  const parked = new Map();
   let oldest;
   let reader = null;
   const surface = canvas.parentElement;
@@ -67,6 +73,41 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
 
   const pageStart = page => page.total_rows - page.offset - page.rows.length;
   const retained = source => oldest === undefined || oldest !== null && channelCounter(source.row) >= oldest;
+
+  function readingPosition() {
+    if (!scope || !reader) return null;
+    if (reader.resume) return reader.resume;
+    const painted = reader.painted;
+    return painted && {source:painted.page.sources[painted.top - painted.first], offset:painted.fraction};
+  }
+
+  function forget(attachment) {
+    if (attachment && parked.get(attachment.session)?.epoch === attachment.epoch)
+      parked.delete(attachment.session);
+  }
+
+  function park() {
+    const position = readingPosition();
+    if (position) {
+      // Only the source and scalar identities survive a tab change. Never
+      // keep old output, selection text, images or an input attachment.
+      const {session, epoch, generation} = owner;
+      parked.delete(session);
+      parked.set(session, {epoch, generation, scope, position});
+      if (parked.size > MAX_LOCAL_SHELLS) parked.delete(parked.keys().next().value);
+    }
+    reset();
+  }
+
+  function takePosition(attachment, localScope) {
+    if (!attachment || !parked.size) return;
+    const saved = parked.get(attachment.session);
+    if (!saved) return;
+    parked.delete(attachment.session);
+    // Returning after a failed switch can reuse the current generation.
+    if (saved.epoch === attachment.epoch && saved.generation <= attachment.generation && saved.scope === localScope)
+      return saved.position;
+  }
 
   function reset() {
     // Every typed key returns to the live frame. Once there, leave the
@@ -98,7 +139,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
         const frame = current.frame;
         const height = frame.rows.length;
         const page = current.page;
-        let position = {};
+        let position = current.resume ? {anchor:current.resume.source, shift:0} : {};
         if (page) {
           const first = pageStart(page);
           const retainedIndex = page.sources.findIndex(retained);
@@ -133,7 +174,10 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
               transform:canvas.style.transform, clipPath:canvas.style.clipPath,
               height:`${shownHeight * CELL_HEIGHT}px`,
             });
-            if (previous?.page === page && previous.top === top && previous.frame.rows.length === shownHeight) return;
+            if (previous?.page === page && previous.top === top && previous.frame.rows.length === shownHeight) {
+              previous.fraction = fraction;
+              return;
+            }
             const archived = end - top;
             const shown = readerFrame(frame, page, top - first, archived, shownHeight);
             // Retained rows may still use the width at which they were written.
@@ -151,7 +195,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             if (previous) selection?.reset();
             else clearLiveSelection?.();
             paint(canvas, shown, undefined, retained);
-            current.painted = {page,frame:shown,top,first,archived};
+            current.painted = {page,frame:shown,top,first,archived,fraction};
             canvas.hidden = false;
             canvas.style.display = 'block';
             selection?.present(shown, current.owner.generation);
@@ -172,10 +216,28 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           frameVersion: CHANNEL_RENDITION_VERSION, compactOffsets: true, offset: 0, ...position,
         });
         if (!isCurrent()) return;
+        // A resize drag may deliver multiple layouts while the request is
+        // outstanding. Only fetch the latest one after this reply.
+        if (current.resume && frame !== current.frame) continue;
         const next = acceptHistoryProjection(value, current.owner, false, CHANNEL_RENDITION_VERSION);
         if (!next.rows.length) {
           reset();
           return;
+        }
+        if (current.resume) {
+          const {source, offset} = current.resume;
+          const index = historySourceIndex(next.sources, source);
+          if (index < 0 || !retained(source) || !retained(next.sources[index])) {
+            reset();
+            return;
+          }
+          current.resume = null;
+          current.edge = next.total_rows;
+          current.distance = snapRow(current.edge - pageStart(next) - index - offset);
+          if (current.distance <= 0) {
+            reset();
+            return;
+          }
         }
         // Once the history origin moves, indices in a fresh page are no
         // longer measured from the initial archive. Rebase only when the
@@ -215,9 +277,12 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       if (rows > 0) return true;
       reader = {owner, frame: getFrame(), distance: 0, loading: false};
     }
-    reader.distance = Math.max(0, Math.min(reader.edge ?? Number.MAX_SAFE_INTEGER, reader.distance - rows));
-    // Arithmetic at a row boundary must not manufacture an extra painted row.
-    if (Math.abs(reader.distance - Math.round(reader.distance)) < 1e-12) reader.distance = Math.round(reader.distance);
+    if (reader.resume) {
+      // Paging during a reflow is relative to the bookmarked row.
+      reader.resume.offset += rows;
+      return true;
+    }
+    reader.distance = snapRow(Math.max(0, Math.min(reader.edge ?? Number.MAX_SAFE_INTEGER, reader.distance - rows)));
     if (!reader.distance) reset();
     else void render(reader);
     return true;
@@ -316,16 +381,35 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       }
       return {frame:page,row,col:point.col};
     },
-    reset,
-    update(attachment, enabled, firstRetained) {
+    park,
+    forget,
+    reset() {
+      // A key can arrive after the tab attaches but before its first status.
+      if (parked.size) forget(getOwner());
+      reset();
+    },
+    update(attachment, enabled, firstRetained, localScope = null) {
       const next = enabled ? attachment : null;
       if (owner !== next) oldest = undefined;
       if (firstRetained !== undefined) oldest = firstRetained === null ? null : channelCounter(firstRetained);
       const painted = reader?.painted;
-      const source = painted?.page.sources[painted.top - painted.first];
-      if (owner !== next || (reader && oldest === null) || (source && !retained(source)) ||
-          (reader && reader.frame.layout !== getFrame()?.layout)) reset();
+      const source = reader?.resume?.source ?? painted?.page.sources[painted.top - painted.first];
+      let resume = takePosition(attachment, localScope);
+      if (owner !== next || scope !== localScope || (reader && oldest === null) || (source && !retained(source))) {
+        reset();
+      } else if (reader && reader.frame.layout !== getFrame()?.layout) {
+        if (reader.resume && ready()) reader.frame = getFrame();
+        else {
+          resume = readingPosition();
+          reset();
+        }
+      }
       owner = next;
+      scope = localScope;
+      if (resume && oldest != null && ready() && retained(resume.source)) {
+        reader = {owner, frame:getFrame(), distance:0, resume, loading:false};
+        void render(reader);
+      }
     },
     page(event) {
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||

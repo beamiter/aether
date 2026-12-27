@@ -772,6 +772,16 @@ function matchesHistoryCell(text, offset, length, {text:glyph,width}) {
   return length === 1 ? text[offset] === glyph : text.startsWith(glyph,offset);
 }
 
+// Projection sources are ordered by input row and column. After a resize the
+// old first cell can be in the middle of a newly wrapped row.
+export function historySourceIndex(sources, source) {
+  const row = channelCounter(source.row);
+  return sources.findLastIndex(anchor => {
+    const candidate = channelCounter(anchor.row);
+    return candidate < row || candidate === row && anchor.column <= source.column;
+  });
+}
+
 // The browser selects from the same immutable text that supplied these paint
 // rows. A search window can also carry a short prefix of the following window.
 export function acceptHistoryProjection(encoded, owner, search = false, expectedVersion) {
