@@ -5,6 +5,7 @@ import {installWorkspaceTools} from './workspace-tools.js';
 import {installWorkspaceQueue} from './workspace-queue.js';
 import {installNativeRepair} from './workspace-native-repair.js';
 import {installNativeRecovery} from './workspace-native-recovery.js';
+import {bindFilterInput} from './filter-input.js';
 
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const decimal=value=>typeof value==='string'&&/^[0-9]{1,20}$/.test(value);
@@ -90,9 +91,13 @@ export function installNativeTasks(document,invoke){
   const acceptReviewed=byId('native-accept-reviewed');
   let request=0,active=null,busy=false,cursor=null,catalogLoaded=false,polling=null;
   let evaDraft=null;
+  const authorFields=[repository,title,goal,recipe,verificationShell];
+  let sharedFields=null,sharedMessage=null;
+  const authorInputs=[repository,title,goal,recipe].map(field=>bindFilterInput(field,editDraft,editDraft));
+  const messageInput=bindFilterInput(followUpInput,editMessage,editMessage);
   const confirmedTask=()=>active?.confirmed?active.task:null;
   const repair=installNativeRepair(document,{owner:confirmedTask,sameIdentity:same,call,work,status,
-    retireResult(){if(active){active.review=null;resultPanel.hidden=true;}},
+    retireResult(){if(active)retireResult(active);},
   });
   const recovery=installNativeRecovery(document,{owner:confirmedTask,sameIdentity:same,call,work,status,
     unconfirmed(selected,error){
@@ -111,8 +116,9 @@ export function installNativeTasks(document,invoke){
   const queue=installWorkspaceQueue(document,{
     invoke,source:confirmedTask,
     launch(identity,revision){
-      if(busy||!same(confirmedTask()?.identity,identity))throw new Error('The selected saved task changed.');
-      return work(()=>decide({kind:'launch_draft',queue_revision:revision,consent:true}),error=>{throw error;});
+      const expected=confirmedTask();
+      if(busy||!same(expected?.identity,identity))throw new Error('The selected saved task changed.');
+      return work(()=>decide({kind:'launch_draft',queue_revision:revision,consent:true},expected),error=>{throw error;});
     },
   });
   const context=installWorkspaceContext(document,{
@@ -150,17 +156,25 @@ export function installNativeTasks(document,invoke){
     select.disabled=refresh.disabled||!select.options.length;
     open.disabled=select.disabled||!select.value||!!evaDraft;
     detach.disabled=busy||!active;
-    start.disabled=busy||!!active||!!evaDraft||!consent.checked;
-    saveDraft.disabled=busy||!!active;
+    const composing=authorInputs.some(input=>input.composing);
+    if(!consent.checked||!sharedFields||authorFields.some((field,i)=>field.value!==sharedFields[i])){
+      consent.checked=false;sharedFields=null;
+    }
+    saveDraft.disabled=busy||!!active||composing;
+    start.disabled=saveDraft.disabled||!!evaDraft||!consent.checked;
     discardEva.hidden=!evaDraft;
     discardEva.disabled=busy;
-    for(const field of [repository,title,goal,recipe,verificationShell,consent])field.disabled=busy||!!active;
+    for(const field of authorFields)field.disabled=busy||!!active;
+    consent.disabled=saveDraft.disabled;
     stop.disabled=busy||!task?.can_stop;
     finish.disabled=busy||!task?.can_finish;
     const canFollowUp=!busy&&task?.follow_up_ready===true;
     followUpInput.disabled=!canFollowUp&&!followUpInput.value;
     followUpInput.readOnly=!canFollowUp;
-    followUpConsent.disabled=!canFollowUp||!followUpInput.value.trim();
+    if(!followUpConsent.checked||sharedMessage!==followUpInput.value){
+      followUpConsent.checked=false;sharedMessage=null;
+    }
+    followUpConsent.disabled=!canFollowUp||messageInput.composing||!followUpInput.value.trim();
     followUpSend.disabled=followUpConsent.disabled||!followUpConsent.checked;
     inspect.disabled=busy||!active?.task.can_inspect;
     verify.disabled=busy||!task?.verification.can_start;
@@ -197,6 +211,13 @@ export function installNativeTasks(document,invoke){
     if(element.textContent!==value)element.textContent=value;
   }
 
+  function retireResult(view){
+    view.review=null;
+    resultPanel.hidden=true;
+    text('native-validation','');
+    text('native-diff','');
+  }
+
   async function list(before=null){
     const reply=await call({operation:'list',before});
     if(reply?.kind!=='catalog'||!Array.isArray(reply.rows)||reply.rows.length>24||
@@ -218,13 +239,10 @@ export function installNativeTasks(document,invoke){
     view.task=task;
     if(sameView&&previous.sequence===task.sequence&&previous.controlled===task.controlled&&
        previous.pending_repair_operation===task.pending_repair_operation)return;
-    if(!sameView||previous?.sequence!==task.sequence||previous.pending_repair_operation!==task.pending_repair_operation){
-      repair.invalidate();
-      recovery.invalidate();
-      view.review=null;
-      resultPanel.hidden=true;
-      followUpConsent.checked=false;
-    }
+    repair.invalidate();
+    recovery.invalidate();
+    retireResult(view);
+    followUpConsent.checked=false;
     if(previous&&!sameView)context.reset();
     followUp.hidden=task.follow_up_ready===null&&!followUpInput.value;
     if(followUp.hidden)resetFollowUp();
@@ -253,10 +271,13 @@ export function installNativeTasks(document,invoke){
         if(approval.command)card.append(node('pre',approval.command));
         if(approval.cwd)card.append(node('p',approval.cwd));
         if(approval.reason)card.append(node('p',approval.reason));
-        for(const file of approval.file_changes)card.append(node('pre',`${file.path}\n${file.diff}`));
+        for(const file of approval.file_changes){
+          const move=file.move_path==null?'':` → ${JSON.stringify(file.move_path)}`;
+          card.append(node('pre',`${file.kind} ${JSON.stringify(file.path)}${move}\n${file.diff}`));
+        }
         const decline=node('button','Decline request');decline.type='button';
         decline.addEventListener('click',()=>{
-          if(!decline.disabled)void work(()=>decide({kind:'decline',approval:approval.id}));
+          if(approvals.contains(decline))requestDecision(decline,{kind:'decline',approval:approval.id});
         });
         card.append(decline);
         return card;
@@ -311,18 +332,28 @@ export function installNativeTasks(document,invoke){
     recovery.invalidate();
     context.invalidatePreview();
     view.confirmed=false;
-    view.review=null;
-    resultPanel.hidden=true;
+    retireResult(view);
     followUpConsent.checked=false;
     const message=`Host runtime state is unconfirmed. ${String(error?.message??error)}`;
     if(connection.textContent!==message)connection.textContent=message;
     controls();
   }
 
-  async function decide(decision){
+  function requestDecision(button,decision){
+    if(button.disabled)return;
+    const expected=confirmedTask();
+    return work(()=>decide(decision,expected));
+  }
+
+  async function decide(decision,expected){
     const view=active,task=confirmedTask();
     if(!task?.controlled)throw new Error('Wait for confirmation of the current native task before acting.');
-    if(['verify','accept_verified','accept_manual'].includes(decision.kind))view.review=null;
+    // work() waits for any in-flight observation. Never move the click to
+    // a newer sequence, even if it offers a similarly labelled action.
+    if(!same(task.identity,expected?.identity)||task.sequence!==expected.sequence){
+      throw new Error('The native task changed. Review its current state before acting.');
+    }
+    if(['verify','accept_verified','accept_manual'].includes(decision.kind))retireResult(view);
     try{
       const reply=await call({
         operation:'decide',identity:task.identity,sequence:task.sequence,operation_id:operationId(),decision,
@@ -347,7 +378,7 @@ export function installNativeTasks(document,invoke){
     const view=active;
     if(view?.task.can_inspect&&!view.confirmed)await refreshCurrent(view);
     if(!confirmedTask()?.can_inspect)throw new Error('Wait for confirmation of the current native task before inspecting.');
-    view.review=null;
+    retireResult(view);
     const reply=await call({operation:'result',identity:view.task.identity});
     if(active!==view)return;
     const result=reply?.result;
@@ -384,15 +415,20 @@ export function installNativeTasks(document,invoke){
   function clearView(view){
     repair.invalidate();
     recovery.invalidate();
-    clearInterval(view.timer);active=null;panel.hidden=true;resultPanel.hidden=true;
-    approvals.replaceChildren();text('native-output','');
-    text('native-verification-command','');text('native-verification-output','');
+    clearInterval(view.timer);active=null;panel.hidden=true;
+    retireResult(view);
+    approvals.replaceChildren();
+    for(const id of ['task-title','worktree','lifecycle','detail','draft-goal','output','connection',
+                     'verification-shell','verification-command','verification-status','verification-output']){
+      text('native-'+id,'');
+    }
     resetFollowUp();
     context.reset();
     notifyWorkspaceChange(document);
   }
 
   function resetFollowUp(){
+    messageInput.reset();
     followUp.reset();
     followUpInput.setCustomValidity('');
   }
@@ -448,25 +484,36 @@ export function installNativeTasks(document,invoke){
   select.addEventListener('change',controls);
   open.addEventListener('click',()=>work(()=>choose({operation:'open',task:select.value})));
   detach.addEventListener('click',()=>work(release));
-  consent.addEventListener('change',controls);
-  verificationShell.addEventListener('change',controls);
-  followUpInput.addEventListener('input',()=>{
+  function editDraft(){
+    consent.checked=false;
+    controls();
+  }
+  function editMessage(){
     followUpConsent.checked=false;
     const size=new TextEncoder().encode(followUpInput.value).length;
     followUpInput.setCustomValidity(size>16384?'Keep the message within 16 KiB.':'');
     controls();
+  }
+  consent.addEventListener('change',()=>{
+    sharedFields=consent.checked?authorFields.map(field=>field.value):null;
+    controls();
   });
-  followUpConsent.addEventListener('change',controls);
+  verificationShell.addEventListener('change',editDraft);
+  followUpConsent.addEventListener('change',()=>{
+    sharedMessage=followUpConsent.checked?followUpInput.value:null;
+    controls();
+  });
   followUp.addEventListener('submit',event=>{
     event.preventDefault();
-    if(followUpSend.disabled)return;
-    const view=active,sequence=view.task.sequence,message=followUpInput.value;
+    controls();
+    if(event.isComposing||followUpSend.disabled||!followUpInput.reportValidity())return;
+    const expected=confirmedTask(),message=followUpInput.value;
     followUpConsent.checked=false;
     void work(async()=>{
-      if(active!==view||!confirmedTask()||view.task.sequence!==sequence||view.task.follow_up_ready!==true){
+      if(confirmedTask()?.follow_up_ready!==true){
         throw new Error('The native turn changed. Review the current task before sending.');
       }
-      await decide({kind:'follow_up',text:message,consent:true});
+      await decide({kind:'follow_up',text:message,consent:true},expected);
       resetFollowUp();
     },error=>{
       status.textContent=`Follow-up unconfirmed. Review the current task before sending again. ${String(error?.message??error)}`;
@@ -474,11 +521,12 @@ export function installNativeTasks(document,invoke){
   });
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    if(!start.disabled)void work(()=>choose({
-      operation:'start',repository:repository.value,title:title.value,goal:goal.value,consent:consent.checked,
-      verification:recipe.value.trim()?recipe.value:null,
-      verification_shell:verificationShell.value,
-    }));
+    controls();
+    if(event.isComposing||start.disabled)return;
+    const [repository,title,goal,command,verification_shell]=sharedFields;
+    consent.checked=false;
+    void work(()=>choose({operation:'start',repository,title,goal,consent:true,
+      verification:command.trim()?command:null,verification_shell}));
   });
   saveDraft.addEventListener('click',()=>{
     if(saveDraft.disabled||![repository,title,goal].every(field=>field.reportValidity()))return;
@@ -497,12 +545,12 @@ export function installNativeTasks(document,invoke){
       status.textContent='Eva task draft discarded.';
     });
   });
-  stop.addEventListener('click',()=>work(()=>decide({kind:'stop'})));
-  finish.addEventListener('click',()=>work(()=>decide({kind:'finish'})));
+  stop.addEventListener('click',()=>requestDecision(stop,{kind:'stop'}));
+  finish.addEventListener('click',()=>requestDecision(finish,{kind:'finish'}));
   inspect.addEventListener('click',()=>work(inspectResult));
-  verify.addEventListener('click',()=>work(()=>decide({kind:'verify'})));
-  accept.addEventListener('click',()=>work(()=>decide({kind:'accept_verified'})));
-  acceptReviewed.addEventListener('click',()=>work(()=>decide({kind:'accept_manual'})));
+  verify.addEventListener('click',()=>requestDecision(verify,{kind:'verify'}));
+  accept.addEventListener('click',()=>requestDecision(accept,{kind:'accept_verified'}));
+  acceptReviewed.addEventListener('click',()=>requestDecision(acceptReviewed,{kind:'accept_manual'}));
   controls();
 }
 

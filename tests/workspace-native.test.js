@@ -64,7 +64,8 @@ function authoringHarness(respond){
     append(...children){this.children.push(...children);},
     replaceChildren(...children){this.children=children;},
     reportValidity(){return true;},setCustomValidity(){},scrollIntoView(){},focus(){},reset(){},
-    fire(name){return this.events.get(name)?.({preventDefault(){}});}});
+    contains(node){return this===node||this.children.some(child=>child.contains(node));},
+    fire(name,fields={}){return this.events.get(name)?.({preventDefault(){},...fields});}});
   const get=id=>{if(!fields.has(id))fields.set(id,Object.assign(element(),{id}));return fields.get(id);};
   const document={getElementById:get,createElement:element,dispatchEvent(){}};
   get('native-verification-shell-choice').value='posix';
@@ -186,4 +187,164 @@ test('Eva authoring preserves its operation while the user explicitly chooses js
   assert.equal(h.actions[0].operation_id,'op-reviewed');
   assert.equal(h.actions[0].verification_shell,'jsh');
   assert.equal(h.actions[0].verification,'printf authored');
+});
+
+const settle=()=>new Promise(setImmediate);
+const ready={...task,status:'Ready for review',can_stop:false,can_inspect:true,approvals:[],follow_up_ready:null};
+const turn={...task,approvals:[],status:'Running',follow_up_ready:true,can_finish:true};
+async function openedTask(t,first,respond){
+  let observe;
+  t.mock.method(globalThis,'setInterval',callback=>{observe=callback;});
+  const h=authoringHarness(action=>action.operation==='open'?{kind:'task',task:first}:respond(action));
+  h.get('native-select').value=first.identity.task;
+  h.get('native-open').fire('click');
+  await settle();
+  return {...h,observe};
+}
+
+test('task decisions queued during polling never target a different sequence',async t=>{
+  for(const [first,button] of [
+    [turn,'native-stop'],[turn,'native-finish'],[task,'decline'],
+    [{...ready,verification:{...ready.verification,recipe:'test',shell:'/bin/sh',can_start:true}},'native-verify'],
+  ]){
+    let finish;
+    const h=await openedTask(t,first,action=>{
+      if(action.operation==='observe')return new Promise(resolve=>{finish=()=>resolve({kind:'task',task:{...first,sequence:'7'}});});
+      throw new Error('Stale action reached the host');
+    });
+    const target=button==='decline'?h.get('native-approvals').querySelectorAll('button')[0]:h.get(button);
+    assert.equal(target.disabled,false);
+    h.observe();target.fire('click');finish();
+    await settle();
+    assert.deepEqual(h.actions.map(action=>action.operation),['open','observe'],button);
+    assert.match(h.get('native-status').textContent,/changed/i);
+    assert.equal(target.disabled,false);
+  }
+});
+
+test('a poll of the same sequence keeps a queued button decision valid exactly once',async t=>{
+  const h=await openedTask(t,task,action=>({kind:'task',task:action.operation==='observe'?
+    structuredClone(task):{...turn,sequence:'7'}}));
+  h.observe();
+  const button=h.get('native-approvals').querySelectorAll('button')[0];
+  button.fire('click');button.fire('click');
+  await settle();
+  assert.deepEqual(h.actions.map(action=>action.operation),['open','observe','decide']);
+  assert.deepEqual(h.actions.at(-1).decision,{kind:'decline',approval:approval.id});
+  assert.equal(h.actions.at(-1).sequence,'6');
+});
+
+test('a changed inspection sequence cannot inherit either acceptance decision',async t=>{
+  for(const manual of [true,false]){
+    const h=await openedTask(t,ready,action=>{
+      if(action.operation==='result')return {kind:'result',result:{
+        identity:ready.identity,sequence:ready.sequence,status:'',diff:'Reviewed change',
+        truncated:false,validation:'Passed',can_accept:!manual,can_accept_review:manual,detail:null,
+      }};
+      if(action.operation==='observe')return {kind:'task',task:{...ready,sequence:'7'}};
+      throw Error('Unexpected decision');
+    });
+    await h.get('native-inspect').fire('click');
+    const accept=h.get(manual?'native-accept-reviewed':'native-accept-verified');
+    assert.equal(accept.disabled,false);
+    h.observe();await accept.fire('click');
+    assert.deepEqual(h.actions.map(action=>action.operation),['open','result','observe']);
+    assert.ok(accept.disabled&&h.get('native-result').hidden);
+    assert.equal(h.get('native-diff').textContent,'');
+  }
+});
+
+test('a changed turn keeps unsent follow-up text but withdraws its sharing consent',async t=>{
+  const h=await openedTask(t,turn,()=>({kind:'task',task:{...turn,sequence:'7'}}));
+  const field=h.get('native-followup-input'),consent=h.get('native-followup-consent');
+  field.value='Retained prompt';field.fire('input');
+  consent.checked=true;consent.fire('change');
+  h.observe();h.get('native-follow-up').fire('submit');
+  await settle();
+  assert.deepEqual(h.actions.map(action=>action.operation),['open','observe']);
+  assert.equal(field.value,'Retained prompt');
+  assert.ok(!field.readOnly&&!consent.checked&&h.get('native-followup-send').disabled);
+});
+
+test('file-change approvals show the operation and move target, and retired cards cannot decline',async t=>{
+  const move={...approval,kind:'FileChange',command:null,file_changes:[
+    {kind:'Update',path:'old.txt',move_path:'new <name>.txt',diff:'-old\n+new'},
+  ]};
+  const h=await openedTask(t,{...task,approvals:[move]},()=>({kind:'task',task:{...turn,sequence:'7'}}));
+  const panel=h.get('native-approvals'),decline=panel.querySelectorAll('button')[0];
+  const content=panel.children[0].children.map(node=>node.textContent).join('\n');
+  assert.match(content,/Update/);assert.match(content,/old\.txt/);assert.match(content,/new <name>\.txt/);
+  assert.match(content,/-old\n\+new/);
+  h.observe();await settle();
+  decline.fire('click');await settle();
+  assert.deepEqual(h.actions.map(action=>action.operation),['open','observe']);
+});
+
+test('task sharing is bound to the reviewed fields and blocked during preedit',async()=>{
+  const h=authoringHarness();
+  const confirm=h.get('native-consent'),start=h.get('native-start'),create=h.get('native-create');
+  const approve=()=>{confirm.checked=true;confirm.fire('change');};
+  for(const name of ['repository','title','goal','verification-recipe','verification-shell-choice']){
+    const field=h.get('native-'+name);
+    approve();assert.equal(start.disabled,false);
+    field.value+='edited';field.fire(name==='verification-shell-choice'?'change':'input');
+    assert.ok(!confirm.checked&&start.disabled,name);
+    create.fire('submit');
+  }
+  approve();
+  h.get('native-goal').value='changed without an input event';
+  create.fire('submit');
+  const goal=h.get('native-goal');
+  approve();goal.fire('compositionstart');
+  goal.value='zh';goal.fire('input',{isComposing:true});goal.fire('compositionend',{data:''});
+  assert.ok(confirm.disabled&&start.disabled&&h.get('native-save-draft').disabled);
+  await h.save();create.fire('submit');
+  goal.value='中';goal.fire('input');assert.ok(start.disabled);
+  goal.fire('keyup');assert.ok(!confirm.disabled&&!confirm.checked);
+  await settle();assert.deepEqual(h.actions,[]);
+  approve();create.fire('submit');await settle();
+  assert.equal(h.actions.length,1);assert.equal(h.actions[0].goal,'中');
+  assert.equal(goal.value,'中','keep the draft if admission fails');
+});
+
+test('follow-up composition blocks sharing until commit and edits require a fresh confirmation',async t=>{
+  const h=await openedTask(t,turn,()=>({kind:'task',task:{...turn,sequence:'7'}}));
+  const field=h.get('native-followup-input'),consent=h.get('native-followup-consent'),send=h.get('native-followup-send');
+  const confirm=()=>{consent.checked=true;consent.fire('change');};
+  const submit=()=>h.get('native-follow-up').fire('submit');
+  field.value='hello';field.fire('input');confirm();assert.equal(send.disabled,false);
+  field.fire('compositionstart');
+  assert.ok(send.disabled&&consent.disabled&&!consent.checked);
+  field.value='zh';field.fire('input',{isComposing:true});submit();
+  field.fire('compositionend',{data:''});field.value='中';field.fire('input');
+  assert.ok(send.disabled&&consent.disabled);
+  field.fire('keyup');
+  assert.ok(send.disabled&&!consent.disabled&&!consent.checked);
+  confirm();
+  field.value='another message';
+  submit();await settle();
+  assert.equal(h.actions.length,1);
+  assert.ok(!consent.checked);
+  confirm();submit();await settle();
+  assert.deepEqual(h.actions[1].decision,{kind:'follow_up',text:'another message',consent:true});
+});
+
+test('a failed reinspection retires the old diff and detach clears task evidence',async t=>{
+  let attempts=0;
+  const h=await openedTask(t,{...ready,detail:'Private task detail'},action=>{
+    if(action.operation==='detach')return {kind:'ack'};
+    if(attempts++)throw Error('Inspect failed');
+    return {kind:'result',result:{identity:ready.identity,sequence:ready.sequence,status:'',diff:'Reviewed change',
+      truncated:false,validation:'Not run',can_accept:false,can_accept_review:true,detail:null}};
+  });
+  const click=async id=>{h.get('native-'+id).fire('click');await settle();};
+  await click('inspect');
+  assert.equal(h.get('native-diff').textContent,'Reviewed change');
+  await click('inspect');
+  assert.ok(h.get('native-result').hidden);assert.equal(h.get('native-diff').textContent,'');
+  assert.ok(h.get('native-accept-reviewed').disabled);
+  await click('detach');
+  for(const id of ['task-title','lifecycle','draft-goal','worktree','detail','output','verification-status','diff','validation']){
+    assert.equal(h.get('native-'+id).textContent,'',id);
+  }
 });

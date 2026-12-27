@@ -1312,7 +1312,11 @@ local Git repository. The shared worktree service creates an isolated
 checkout, and the Workspace host owns the provider runtime. Aether displays
 the provider's output and pending review evidence.
 The current native approval policy allows the controlling view to decline a
-request. Closing the view lets a later attachment recover the same pending
+request. File reviews include the operation and any move destination. If the
+task changes while a decision is waiting, review the updated task before
+acting again. Editing a goal, repository, title, verification settings or a
+follow-up clears the corresponding sharing confirmation.
+Closing the view lets a later attachment recover the same pending
 request. When a task you control reaches a review point, enter a follow-up,
 confirm sharing, and choose **Send follow-up** to continue the same running
 Agent. **Finish native session** releases an idle provider, and **Inspect result**
