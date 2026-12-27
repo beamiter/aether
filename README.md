@@ -1514,6 +1514,13 @@ Enter a number or press **Esc** to cancel. Aether and the four native
 frontends also accept these flags locally. A session that has restarted
 or acquired another writer cannot be selected from a stale menu.
 
+Add `--filter "codex release"` to either the list or picker command to
+find a specific session. Each word must appear in its provider, title
+or runtime epoch. The filter ignores case and never reads terminal output.
+For example, `aether --jterm-reattach --pick --filter "codex release"`
+numbers the matching detached sessions from 1. Enter a number to confirm
+even when there is only one match.
+
 Use **Remove from Workspace** on an idle local CLI conversation to review and
 remove its catalog entry and indexed evidence. The original transcript belongs
 to the CLI provider.

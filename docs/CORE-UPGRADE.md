@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## a8184aa · 2026-12-27
+
+The session, bridge and desktop use `a8184aa1274a2749fab1b06729316fbd5d12f073` for local filtering of live terminal lists and numbered reattachment menus.
+
 ## 592a714 · 2026-12-27
 
 The session, bridge and desktop use `592a714abc99d4ed0af2bf687ddb613d0217d813` for the shared Codex preview queue, source excerpts and WebKit HTML viewer.
