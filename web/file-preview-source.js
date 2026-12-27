@@ -1,5 +1,16 @@
 const MATCH_LIMIT = 4096;
 const MAX_FIND_LENGTH = 4096;
+const MAX_WRAPPED_LINE = 32768;
+
+// Even plain text can stall WebKit when it reflows a very long marked line.
+export function needsHorizontalScroll(text) {
+  for (let start = 0; start + MAX_WRAPPED_LINE < text.length;) {
+    const end = text.indexOf('\n', start);
+    if (end < 0 || end - start > MAX_WRAPPED_LINE) return true;
+    start = end + 1;
+  }
+  return false;
+}
 
 const WORD = /[\p{L}\p{M}\p{N}_]/u;
 function lastCharacterStart(text) {

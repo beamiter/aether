@@ -1,5 +1,9 @@
+import {needsHorizontalScroll} from './file-preview-source.js';
+
 const MAX_SOURCE = 1024 * 1024;
 const POLL_DELAY = 160;
+const MATCH_LIMIT = 4096;
+const TEXT_CHUNK = 16384;
 const isRunning = run => run?.outcome.kind === 'running';
 
 export async function readNotebookFile(file) {
@@ -35,7 +39,161 @@ function outcomeLabel(outcome) {
   return `${outcome.kind === 'stopped' ? 'Stopped' : 'Exited'} (${receipt})`;
 }
 
-function installNotebook(document, invoke) {
+// Offsets belong to one displayed source part. Never search generated
+// headings, interpreter labels, run output, or across a fence boundary.
+export function notebookMatches(parts, query, scope = 'all') {
+  const hits = [];
+  const pattern = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  for (const [part, block] of parts.entries()) {
+    const prose = block.kind === 'text';
+    if (prose && (scope !== 'all' || !query)) continue;
+    if (scope === 'runnable' && !block.interpreter) continue;
+    // With no query the arrows visit each code cell once, including empty ones.
+    if (!pattern) {
+      hits.push({part});
+      continue;
+    }
+    const text = prose ? block.text : block.source;
+    let match;
+    while ((match = pattern.exec(text))) {
+      if (hits.length === MATCH_LIMIT) return {hits, truncated: true};
+      hits.push({part, start: match.index, end: pattern.lastIndex});
+    }
+  }
+  return {hits, truncated: false};
+}
+
+function notebookNavigation(document, root) {
+  const get = id => document.getElementById('notebook-' + id);
+  const query = get('query'), scope = get('scope'), count = get('matches');
+  const previous = get('prev'), next = get('next');
+  const win = document.defaultView, highlights = win?.CSS?.highlights;
+  const highlight = 'notebook-current';
+  let blocks = [], entries = [], hits = [], index = -1, truncated = false, composing = false;
+  let term, filter;
+
+  function clearMark() {
+    if (index < 0) return;
+    const {part, start} = hits[index];
+    const entry = entries[part];
+    if (start === undefined) delete entry.section.dataset.current;
+    else if (!highlights?.delete(highlight)) entry.pre.textContent = entry.text;
+    index = -1;
+  }
+
+  // Editing even one text node can reflow a whole 1 MiB section. Use a
+  // range on the original text for large sources. Reveal it in both the
+  // independently scrolling code block and the enclosing workbench.
+  function revealRange(pre, start, end) {
+    const range = document.createRange();
+    let node = pre.firstChild, offset = 0;
+    while (offset + node.length <= start) {
+      offset += node.length;
+      node = node.nextSibling;
+    }
+    range.setStart(node, start - offset);
+    while (offset + node.length < end) {
+      offset += node.length;
+      node = node.nextSibling;
+    }
+    range.setEnd(node, end - offset);
+    highlights.set(highlight, new win.Highlight(range));
+    const hit = range.getBoundingClientRect(), box = pre.getBoundingClientRect();
+    pre.scrollTop += hit.top - box.top - (pre.clientHeight - hit.height) / 2;
+    pre.scrollLeft += hit.left - box.left - Math.max(0, (pre.clientWidth - hit.width) / 2);
+    pre.scrollIntoView({block: 'center', inline: 'nearest'});
+    const panel = root.closest('.panel-content');
+    const top = get('find').getBoundingClientRect().bottom;
+    const bottom = panel.getBoundingClientRect().bottom;
+    panel.scrollTop += range.getBoundingClientRect().top - (top + bottom - hit.height) / 2;
+  }
+
+  function describe() {
+    if (index >= 0) count.textContent = (index + 1) + ' / ' + hits.length + (truncated ? '+' : '');
+    else if (query.value) count.textContent = 'No matches';
+    else count.textContent = hits.length === 1 ? '1 cell' : hits.length + ' cells';
+    previous.disabled = next.disabled = composing || !hits.length;
+  }
+
+  function step(direction) {
+    if (composing || !hits.length) return;
+    const target = index < 0 ? (direction > 0 ? 0 : hits.length - 1) :
+      (index + direction + hits.length) % hits.length;
+    if (hits[target].part !== hits[index]?.part) clearMark();
+    index = target;
+    const {part, start, end} = hits[index];
+    const {section, pre, title, text} = entries[part];
+    describe();
+    if (start === undefined) {
+      section.dataset.current = 'true';
+      title.scrollIntoView({block: 'center'});
+    } else if (text.length > 32768 && highlights && win.Highlight) {
+      revealRange(pre, start, end);
+    } else {
+      // Keep only the current mark in the DOM, even in dense captures.
+      const marker = document.createElement('mark');
+      marker.textContent = text.slice(start, end);
+      pre.replaceChildren(text.slice(0, start), marker, text.slice(end));
+      marker.scrollIntoView({block: 'center', inline: 'nearest'});
+    }
+  }
+
+  function search() {
+    if (composing) return;
+    if (term === query.value && filter === scope.value) return describe();
+    term = query.value;
+    filter = scope.value;
+    clearMark();
+    ({hits, truncated} = notebookMatches(blocks, term, filter));
+    if (query.value && hits.length) step(1);
+    else describe();
+  }
+
+  previous.addEventListener('click', () => step(-1));
+  next.addEventListener('click', () => step(1));
+  scope.addEventListener('change', search);
+  query.addEventListener('compositionstart', () => {
+    composing = true;
+    previous.disabled = next.disabled = true;
+  });
+  query.addEventListener('compositionend', () => {
+    composing = false;
+    search();
+  });
+  query.addEventListener('input', event => { if (!event.isComposing) search(); });
+  function keydown(event) {
+    if (!root.open || get('document').hidden || composing || event.isComposing || event.keyCode === 229 ||
+        event.defaultPrevented || event.altKey || event.metaKey) return;
+    if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      query.focus();
+      query.select();
+    } else if (!event.ctrlKey && (event.key === 'F3' || (event.target === query && event.key === 'Enter'))) {
+      event.preventDefault();
+      // A jump can scroll a focused Run button out of view. The next
+      // Enter must stay in Find even if the previous cell is still live.
+      if (event.target !== query) query.focus({preventScroll: true});
+      if (!event.repeat) step(event.shiftKey ? -1 : 1);
+    }
+  }
+  root.addEventListener('keydown', keydown);
+  document.getElementById('center-heading').addEventListener('keydown', event => {
+    if (document.getElementById('terminal-tools').dataset.center === 'local-notebook') keydown(event);
+  });
+  return (source, items) => {
+    highlights?.delete(highlight);
+    blocks = source;
+    entries = items;
+    term = null;
+    index = -1;
+    composing = false;
+    query.value = '';
+    scope.value = 'all';
+    search();
+  };
+}
+
+export function installNotebook(document, invoke) {
   const byId = id => document.getElementById(id);
   const root = byId('local-notebook');
   const picker = byId('notebook-file');
@@ -45,6 +203,9 @@ function installNotebook(document, invoke) {
   const content = byId('notebook-document');
   const parts = byId('notebook-parts');
   const result = byId('notebook-run-result');
+  const resetNavigation = notebookNavigation(document, root);
+  const showOutput = byId('notebook-show-output');
+  const cells = new Map();
   let current = null, run = null, busy = false, stopPending = false, timer = null;
   const copying = new Set();
   const request = (action, fields = {}) => invoke('local_notebook', {request: {action, ...fields}});
@@ -56,9 +217,10 @@ function installNotebook(document, invoke) {
     open.disabled = locked || picker.files.length !== 1;
     close.disabled = locked || !current;
     for (const lane of ['stdout', 'stderr']) byId('notebook-copy-' + lane).disabled = !run || busy || copying.has(lane);
-    for (const button of parts.querySelectorAll('button[data-notebook-run]')) button.disabled = locked;
-    for (const button of parts.querySelectorAll('button[data-notebook-stop]')) {
-      button.disabled = busy || stopPending || !isRunning(run) || Number(button.dataset.notebookStop) !== run.cell;
+    for (const [cell, {start, stop}] of cells) {
+      if (!start) continue;
+      start.disabled = locked;
+      stop.disabled = busy || stopPending || !isRunning(run) || cell !== run.cell;
     }
   }
 
@@ -66,6 +228,25 @@ function installNotebook(document, invoke) {
     const node = document.createElement(tag);
     node.textContent = value;
     return node;
+  }
+
+  function setText(pre, text) {
+    const long = needsHorizontalScroll(text);
+    pre.toggleAttribute('data-long-line', long);
+    if (!long) {
+      pre.textContent = text;
+      return;
+    }
+    // WebKit can return zero-width ranges near the end of a very long
+    // text node. Keep adjacent text nodes without changing the source.
+    const chunks = [];
+    for (let start = 0; start < text.length;) {
+      let end = start + TEXT_CHUNK;
+      if (/[\udc00-\udfff]/.test(text[end])) end--;
+      chunks.push(text.slice(start, end));
+      start = end;
+    }
+    pre.replaceChildren(...chunks);
   }
 
   function cellButton(label, action, cell, number, handler) {
@@ -81,25 +262,37 @@ function installNotebook(document, invoke) {
     current = value;
     content.hidden = !value;
     parts.replaceChildren();
+    cells.clear();
+    const entries = [];
+    byId('notebook-title').textContent = value?.name ?? '';
+    byId('notebook-source-id').textContent = value ? 'Local snapshot · SHA-256 ' + value.sha256 : '';
     if (value) {
-      byId('notebook-title').textContent = value.name;
-      byId('notebook-source-id').textContent = `Local snapshot · SHA-256 ${value.sha256}`;
       let cellNumber = 0;
       for (const part of value.parts) {
+        const pre = document.createElement('pre');
+        const text = part.kind === 'text' ? part.text : part.source;
+        setText(pre, text);
         if (part.kind === 'text') {
-          parts.append(element('pre', part.text));
+          parts.append(pre);
+          entries.push({text, pre});
           continue;
         }
         const number = ++cellNumber;
         const section = document.createElement('section');
         section.dataset.notebookCell = String(part.index);
         const label = part.info || part.interpreter || 'Read-only code';
-        section.append(element('h3', `Cell ${number} · ${label}`), element('pre', part.source));
+        const title = element('h3', 'Cell ' + number + ' · ' + label);
+        title.tabIndex = -1;
+        const entry = {text, section, title, pre};
+        entries.push(entry);
+        cells.set(part.index, entry);
+        section.append(title, entry.pre);
         if (part.interpreter) {
-          section.append(
-            cellButton('Run cell', 'notebookRun', part.index, number, () => void startCell(part.index)),
-            cellButton('Stop cell', 'notebookStop', part.index, number, () => void stopCell(part.index)),
-          );
+          entry.start = cellButton('Run cell', 'notebookRun', part.index, number,
+            () => { if (current === value) void startCell(part.index); });
+          entry.stop = cellButton('Stop cell', 'notebookStop', part.index, number,
+            () => { if (current === value) void stopCell(part.index); });
+          section.append(entry.start, entry.stop);
           const interpreter = element('span', part.interpreter);
           interpreter.className = 'note';
           section.append(interpreter);
@@ -107,22 +300,35 @@ function installNotebook(document, invoke) {
         parts.append(section);
       }
     }
+    resetNavigation(value?.parts ?? [], entries);
     showRun(active);
   }
 
+  function reveal(title) {
+    if (!title) return;
+    title.focus({preventScroll: true});
+    title.scrollIntoView({block: 'center'});
+  }
+  showOutput.addEventListener('click', () => { if (run) reveal(byId('notebook-run-title')); });
+  byId('notebook-show-cell').addEventListener('click', () => { if (run) reveal(cells.get(run.cell)?.title); });
+
   function showRun(value) {
     clearTimeout(timer);
-    run = value;
-    result.hidden = !value;
-    if (value) {
-      const title = parts.querySelector(`[data-notebook-cell="${value.cell}"] h3`);
-      byId('notebook-run-title').textContent = `${title?.textContent || 'Cell'} · ${outcomeLabel(value.outcome)}`;
+    // Incremental polls only change output. Keep an untouched lane's
+    // selection and skip writes to every cell's controls on each tick.
+    const streaming = isRunning(run) && isRunning(value) && value.runId === run.runId;
+    if (!streaming) {
+      showOutput.hidden = result.hidden = !value;
+      const title = cells.get(value?.cell)?.title.textContent ?? 'Cell';
+      byId('notebook-run-title').textContent = value ? title + ' · ' + outcomeLabel(value.outcome) : '';
     }
-    byId('notebook-stdout').textContent = value?.stdout ?? '';
-    byId('notebook-stderr').textContent = value?.stderr ?? '';
+    for (const lane of ['stdout', 'stderr']) {
+      if (run?.[lane] !== value?.[lane]) setText(byId('notebook-' + lane), value?.[lane] ?? '');
+    }
+    run = value;
     byId('notebook-output-limit').hidden = !value?.truncated;
     if (!isRunning(value)) stopPending = false;
-    controls();
+    if (!streaming) controls();
     if (isRunning(value)) timer = setTimeout(() => void poll(value), POLL_DELAY);
   }
 

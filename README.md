@@ -2002,6 +2002,12 @@ In **Notebook**, choose a UTF-8 `.jtnb.md` file up to 1 MiB, then click
 Opening, closing, and reopening the file never run its cells. Reopen the file
 to read changes on disk.
 
+With focus in the notebook, press `Ctrl+F` to find literal text in the
+snapshot. Search all source, just code cells or just runnable cells.
+Use `F3` and `Shift+F3` to cycle through up to 4,096 matches. With a blank
+query these keys step through cells. Navigation never runs a cell.
+**Latest output** and **Back to cell** connect the latest run to its source.
+
 Each supported shell fence has **Run cell** and **Stop cell** controls.
 Unlabelled and `shell` fences use `/bin/sh`. The panel shows the latest run,
 including stdout and stderr separately, a combined 256 KiB output limit, and

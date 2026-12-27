@@ -1,5 +1,5 @@
 import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell,selectedReferenceAtCompletedText} from './file-preview.js';
-import {nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
+import {needsHorizontalScroll, nextSourceMatch, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from './file-preview-syntax.js';
@@ -10,17 +10,6 @@ const FONT_STORAGE_KEY = 'aether.previewFontSize';
 const DEFAULT_FONT_SIZE = 12.5;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
-const MAX_WRAPPED_LINE = 32768;
-
-// Even plain text can stall WebKit when it reflows a very long marked line.
-function needsHorizontalScroll(text) {
- for(let start=0; start+MAX_WRAPPED_LINE<text.length;){
-  const end=text.indexOf('\n',start);
-  if(end<0||end-start>MAX_WRAPPED_LINE)return true;
-  start=end+1;
- }
- return false;
-}
 
 function readStoredWidth() {
  try {

@@ -4750,6 +4750,16 @@ def exercise_notebook(driver, owned):
           document.querySelectorAll('[data-notebook-run]').length === 2 &&
           document.querySelector('#notebook-run-result').hidden;
     """)
+    driver.type("#notebook-query", "partial_out")
+    wait_for(lambda: driver.execute("""
+        return document.querySelector('[data-notebook-cell="3"] mark')?.textContent === 'PARTIAL_OUT';
+    """), "notebook search did not jump to the original source")
+    driver.type("#notebook-query", "\ue007")
+    assert driver.execute("""
+        return document.activeElement.id === 'notebook-query' &&
+            document.querySelector('#notebook-run-result').hidden;
+    """)
+    assert not ran.exists() and not late.exists()
 
     def result():
         return driver.execute("""
@@ -4795,7 +4805,11 @@ def exercise_notebook(driver, owned):
     driver.type("#notebook-file", str(source))
     driver.click("#notebook-open")
     wait_for(lambda: driver.execute(
-        f"return !document.querySelector('#notebook-document').hidden && document.querySelector('#notebook-run-result').hidden && document.querySelector('#notebook-source-id').textContent.includes('{fingerprint}')"),
+        f"""return !document.querySelector('#notebook-document').hidden &&
+             document.querySelector('#notebook-run-result').hidden &&
+             document.querySelector('#notebook-query').value === '' &&
+             !document.querySelector('#notebook-parts mark') &&
+             document.querySelector('#notebook-source-id').textContent.includes('{fingerprint}')"""),
         "notebook did not reopen with unchanged source and no run")
     assert not ran.exists() and not late.exists()
     driver.click("#notebook-close")

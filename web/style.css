@@ -1252,7 +1252,27 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #local-notebook {margin-top: 14px;}
 #local-notebook > summary {cursor: pointer; font-weight: 650;}
 #notebook-open-form {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px;}
-#notebook-parts {display: grid; gap: 12px;}
+#notebook-find, .notebook-steps {display: flex; gap: 6px; align-items: center;}
+#notebook-find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex-wrap: wrap;
+  padding: 7px 0;
+  margin-bottom: 8px;
+  background: var(--terminal-bg);
+  border-bottom: 1px solid var(--border);
+}
+#notebook-query {flex: 1 1 12rem; min-width: 0;}
+#notebook-find :is(button,input) {padding: 5px 7px;}
+#notebook-scope {padding-block: 5px; padding-inline-start: 7px;}
+.notebook-steps button {display: grid; place-items: center;}
+#notebook-matches {color: var(--muted); font-variant-numeric: tabular-nums;}
+#notebook-parts {display: grid; grid-template-columns: minmax(0,1fr); gap: 12px;}
+#notebook-parts [data-current] {box-shadow: inset 3px 0 var(--accent);}
+#notebook-parts mark {background: var(--accent); color: var(--terminal-bg);}
+#notebook-parts pre::highlight(notebook-current) {background-color: var(--accent); color: var(--terminal-bg);}
+#notebook-parts :is(h3,button), #notebook-run-result {scroll-margin-top: 7rem;}
 #notebook-parts > section, #notebook-run-result {
   padding: 12px 14px;
   border: 1px solid var(--border);
@@ -1261,6 +1281,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 #notebook-parts h3, #notebook-run-result h3, .notebook-streams h4 {margin: 0 0 8px;}
 #notebook-parts pre, .notebook-streams pre {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18em; overflow: auto;}
+#notebook-document pre[data-long-line] {white-space: pre;}
 #notebook-parts > pre {margin: 0; padding: 5px 0;}
 #notebook-parts button {margin-right: 8px;}
 #notebook-source-id {overflow-wrap: anywhere;}
