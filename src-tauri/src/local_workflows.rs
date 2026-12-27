@@ -44,10 +44,13 @@ fn search_spec(executable: Option<&Path>) -> SearchPathSpec {
     // Only binaries running from this build tree get the development tier.
     // Never scan the caller's working directory or a builder's checkout
     // from an installed copy.
-    let dev = executable
-        .and_then(Path::parent)
-        .zip(cargo_profile(Path::new(env!("OUT_DIR"))))
-        .and_then(|(bin, profile)| built_here(bin, profile).then(source_library));
+    let dev = executable.and_then(Path::parent).and_then(|bin| {
+        [env!("OUT_DIR"), env!("AETHER_WORKFLOW_BUILD_OUT")]
+            .into_iter()
+            .filter_map(|out| cargo_profile(Path::new(out)))
+            .any(|profile| built_here(bin, profile))
+            .then(source_library)
+    });
     SearchPathSpec::for_app("aether", dev)
 }
 
@@ -308,6 +311,17 @@ mod tests {
             .unwrap()
             .join("tauri-terminal-lab");
         assert_eq!(search_spec(Some(&direct)), spec);
+        // Exercise the actual physical path even if Cargo's configured
+        // target directory contains a symlink.
+        let physical = Path::new(env!("OUT_DIR")).canonicalize().unwrap();
+        assert_eq!(physical, Path::new(env!("AETHER_WORKFLOW_BUILD_OUT")));
+        let profile = cargo_profile(&physical).unwrap();
+        assert_eq!(search_spec(Some(&profile.join("deps/test"))), spec);
+        for suffix in ["other/test", "build/foreign/abc/out/test"] {
+            assert!(search_spec(Some(&profile.join(suffix)))
+                .dev_root()
+                .is_none());
+        }
         for path in [
             "/usr/bin/aether",
             "/other/target/release/tauri-terminal-lab",
