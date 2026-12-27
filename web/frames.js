@@ -747,7 +747,26 @@ function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow
 
 function cellBoundedCursorContext(g) {
   return g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' && g.lineWidth === 1 &&
-    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY &&
+    !g.isContextLost?.();
+}
+
+// WebKit can rasterize the same quadratic stroke differently at a new
+// device Y. Cache the affected columns once per immutable channel row.
+const curveSpans = new WeakMap();
+function curveSpan(row) {
+  const cached = curveSpans.get(row);
+  if (cached !== undefined) return cached;
+  let first = row.length, last = 0;
+  for (let x = 0; x < row.length; x++) {
+    const cell = rowCell(row,x);
+    if (cell.underline !== 'curly' || !cell.width) continue;
+    first = Math.min(first,x);
+    last = x + cell.width;
+  }
+  const span = last ? {first,last} : null;
+  if (Object.isFrozen(row)) curveSpans.set(row,span);
+  return span;
 }
 
 // The caller only admits scales in eighths. At 125% a 10x19 cell needs
@@ -897,8 +916,16 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const bandRows = (fractionalRows || !Number.isInteger(cellPixels)) && options?.ownedOpaqueContext === true &&
     Number.isInteger(scale*8) && !frame.selection && (!frame.images || !Object.keys(frame.images).length) &&
     cellBoundedCursorContext(canvas.getContext('2d')) ? alignedCells(rowPixels) : 0;
+  // At 125% a 12x24 grid has 15x30 device pixels per cell. The active
+  // terminal tracks font and text-layout changes via cursorLayerRevision
+  // even when it bakes the cursor into the grid. Only reuse an entire
+  // pixel-aligned row here, without enabling fractional atlas rendering.
+  const scrollAligned = mergeBackgrounds || (scale === deviceScale && !fractionalRows && Number.isInteger(cellPixels) &&
+    Number.isInteger(scale*8) && options?.ownedOpaqueContext === true && cursorLayerRevision > 0 &&
+    canvas.ownerDocument?.fonts?.status !== 'loading' && cellBoundedCursorContext(canvas.getContext('2d')));
   const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
-    last.fontRevision !== fontRevision || last.scale !== scale || bandRows !== last.bandRows || (fractionalRows && !bandRows) ||
+    last.fontRevision !== fontRevision || last.scale !== scale || scrollAligned !== last.scrollAligned ||
+    bandRows !== last.bandRows || (fractionalRows && !bandRows) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -917,8 +944,11 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     retainedRows.from >= 0 && retainedRows.to >= 0 && retainedRows.count > 0 &&
     retainedRows.from + retainedRows.count <= previous.rows.length &&
     retainedRows.to + retainedRows.count <= frame.rows.length ? retainedRows : undefined;
-  const move = !full && mergeBackgrounds && !frame.selection
-    ? rowMoveForBase(sourceFrame,previous.revision) ?? retained : undefined;
+  let move = !full && scrollAligned && !frame.selection
+    ? rowMoveForBase(sourceFrame,previous.revision) ?? (mergeBackgrounds ? retained : undefined) : undefined;
+  if (move && !mergeBackgrounds && (!previous.images || !frame.images ||
+      Object.keys(previous.images).length || Object.keys(frame.images).length))
+    move = undefined;
   // Only an already-sized backing can have a matching row-copy base.
   const moveContext = move ? canvas.getContext('2d') : null;
   const canCopyRows = typeof moveContext?.drawImage === 'function';
@@ -948,13 +978,15 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
             options?.ownedOpaqueContext === true && (imageCopyReady ??= cellBoundedCursorContext(moveContext)) &&
             sameImagePaint(previous,frame,y,from))) &&
           !(frame.cursor_visible && frame.cursor_row === y)) {
+        const curves = scale !== 1 && !after.imageSlices?.length && curveSpan(after);
         if (!(previous.cursor_visible && previous.cursor_row === from)) {
           // Certified image rows already contain the exact composited pixels;
           // the same integer row translation preserves their sampling phase.
           copy ||= changed;
+          if (curves) damage.push({y,first:curves.first,last:curves.last});
           continue;
         }
-        if (canPaintCells && after.length === frame.cols && options?.ownedOpaqueContext === true &&
+        if (!curves && canPaintCells && after.length === frame.cols && options?.ownedOpaqueContext === true &&
             last.cursorCellBounded && (cursorRepairReady ??= cellBoundedCursorContext(moveContext))) {
           // The copied row is unchanged except for its old cursor pixels.
           // Repair the source cursor cell, widening to whole glyph boundaries.
@@ -975,7 +1007,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Keep the original public frame for replay. The private comparison frame
   // can contain dense backing rows without array indexing and a hidden cursor.
   // Copy only primitive options so repeated replays never retain older states.
-  const state = {frame,source:sourceFrame,scale,deviceScale,bandRows,fontRevision,cursorLayer,cursorLayerRevision,cursorInk,
+  const state = {frame,source:sourceFrame,scale,deviceScale,bandRows,scrollAligned,fontRevision,cursorLayer,cursorLayerRevision,cursorInk,
     ownedOpaqueContext:options?.ownedOpaqueContext === true,cursorCellBounded:last?.cursorCellBounded === true};
   if (!damage.length && !copy) {
     rememberPaint(canvas,state,playback);
@@ -1153,7 +1185,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       paintCursorGlyph(g,frame.rows[frame.cursor_row][frame.cursor_col],x,y,cursorInk);
     }
     else g.strokeRect(x+.5,y+.5,width-1,ch-1);
-    cursorCellBounded = options?.ownedOpaqueContext === true && mergeBackgrounds && cellBoundedCursorContext(g);
+    cursorCellBounded = options?.ownedOpaqueContext === true && scrollAligned && cellBoundedCursorContext(g);
   }
   state.cursorCellBounded = cursorCellBounded;
   rememberPaint(canvas,state,playback);

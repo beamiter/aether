@@ -89,6 +89,69 @@ test('private cursor suppression preserves the exact v9 frame row-move identity'
  h.cursor.paint(before);h.reset();h.cursor.paint(after);assert.equal(copies,1,'original source frame keeps its WeakMap move certificate');assert.equal(after.cursor_visible,true);
 });
 
+test('pixel-aligned fractional scrolling copies rows and repairs the baked wide cursor',()=>{
+  const owner={session:'cursor',epoch:1},cols=80,height=24;
+  function scroll(down,curly=false){
+    const edge=down?0:height-1;
+    const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
+      screen:'primary',cursor_row:edge,cursor_col:14,cursor_shape:'beam',cursor_visible:true,pending_wrap:false};
+    const rows=Array.from({length:height},(_,y)=>{
+      const cells=Array(cols).fill(cell(String.fromCharCode(65+y)));
+      if(y===edge){
+        cells[13]={...cell('界'),width:2};
+        cells[14]={...cell(' '),width:0};
+      }
+      if(curly&&y===12){
+        cells[5]={...cell('文'),width:2,underline:'curly'};
+        cells[6]={...cell(' '),width:0};
+      }
+      return packedRow({wrapped:false,cells});
+    });
+    const before=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols,rows}),owner);
+    const move={from:down?0:1,to:down?1:0,count:height-1};
+    const after=acceptChannelFrame(before,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
+      base_revision:'1',moves:[move],rows:[{index:edge,row:packedRow({wrapped:false,cells:Array(cols).fill(cell('Z'))})}]}),owner);
+    return {before,after,move};
+  }
+  function observe(scale,{before,after},change=()=>{}){
+    const h=fixture(),copies=[],glyphs=[],clears=[];
+    h.g.moveTo=h.g.quadraticCurveTo=h.g.stroke=()=>{};
+    h.scale(scale);
+    h.cursor.paint(before);
+    h.g.drawImage=(source,...area)=>{assert.equal(source,h.canvas);copies.push(area);};
+    h.g.fillText=text=>glyphs.push(text);
+    h.g.clearRect=(...area)=>clears.push(area);
+    change(h);
+    h.cursor.paint(after);
+    assert.equal(h.layer.hidden,true);
+    return {copies,glyphs,clears};
+  }
+  for(const down of [false,true]){
+    const pair=scroll(down),{from,to,count}=pair.move;
+    for(const scale of [1.25,1.5,1.75]){
+      const {copies,glyphs,clears}=observe(scale,pair);
+      const width=cols*12*scale,row=24*scale;
+      assert.deepEqual(copies,[[0,from*row,width,count*row,0,to*row,width,count*row]]);
+      assert.equal(glyphs.length,cols+1);
+      assert.equal(glyphs.filter(text=>text==='界').length,1);
+      assert.ok(clears.some(([x,y,w,h])=>x===13*12*scale&&y===(down?1:height-2)*row&&w===24*scale&&h===row));
+    }
+  }
+  const decorated=observe(1.25,scroll(false,true));
+  assert.equal(decorated.copies.length,1);
+  assert.equal(decorated.glyphs.length,cols+2);
+  assert.ok(decorated.clears.some(([x,y,w,h])=>x===75&&y===330&&w===30&&h===30),'repair moved wide curved ink');
+  const pair=scroll(false);
+  for(const change of [h=>{h.g.shadowBlur=2;},h=>{h.g.globalAlpha=.5;},h=>{h.g.isContextLost=()=>true;},
+    h=>{h.document.fonts.status='loading';},h=>{h.document.documentElement.lang='ja';}])
+    assert.equal(observe(1.25,pair,change).copies.length,0);
+  assert.equal(observe(1.125,pair).copies.length,0,'fractional cell edges');
+  assert.equal(observe(1.25,{...pair,before:{...pair.before,revision:'0'}}).copies.length,0,'missed base');
+  assert.equal(observe(1.25,{...pair,after:{...pair.after,images:undefined}}).copies.length,0,'uncertified new frame');
+  for(const images of [undefined,{'1':{}}])
+    assert.equal(observe(1.25,{...pair,before:{...pair.before,images}}).copies.length,0,'uncertified base images');
+});
+
 
 test('exact unclamped 2x keeps cursor geometry logical and all cursor-only pixels off Canvas',()=>{
  for(const shape of ['block','beam','underline']){

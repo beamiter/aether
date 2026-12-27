@@ -1639,11 +1639,12 @@ test('owned cursor-free row moves reuse exact composited image pixels in either 
  const [before,after]=frames('up');
  for(const [label,setup,scale,opts]of [
   ['unowned',()=>{},1,{cursorLayer:true}],['baked',()=>{},1,{ownedOpaqueContext:true}],
-  ['fractional',()=>{},1.25,options],['alpha',g=>{g.globalAlpha=.5;},1,options],
+  ['fractional',()=>{},1.25,{...options,cursorLayerRevision:1}],['alpha',g=>{g.globalAlpha=.5;},1,options],
   ['blend',g=>{g.globalCompositeOperation='copy';},1,options],['filter',g=>{g.filter='blur(1px)';},1,options],['shadow',g=>{g.shadowOffsetX=1;},1,options],
  ]){
   const current=surface();paint(current.canvas,before,scale,undefined,opts);setup(current.g);current.reset();paint(current.canvas,after,scale,undefined,opts);
   assert.ok(current.stats.image>0,label+' retains image painting');
+  if(scale===1.25)assert.equal(current.stats.copy,0,'fractional image move retains normal painting');
  }
  const changed={...before,images:{...before.images,'1':{...before.images['1']}}},current=surface();
  paint(current.canvas,changed,1,undefined,options);current.reset();paint(current.canvas,after,1,undefined,options);
