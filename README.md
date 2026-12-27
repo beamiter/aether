@@ -633,6 +633,13 @@ hold limit is reached.
 Open **History** to read the active shell's archive. The history
 viewport displays retained styles and images at the current terminal width.
 Select cells in the viewport or use the text field to copy its snapshot.
+Use **First rows** or **Latest rows** to jump across a long log. With the
+archive grid or text focused, press `Alt+PageUp` or `Alt+PageDown`.
+Each jump gets the current end of the archive and keeps it still for
+reading as more output arrives. Jump again to see newly archived rows.
+Jumping ends navigation through the current search results and keeps the
+query in its field. **Back to terminal** returns to the live screen.
+
 Press `Ctrl+Shift+F` in the terminal to search inside the active pane.
 The query and results appear above the archive tools. If session controls
 would cover the query in a narrow pane, Aether dismisses the overlay.

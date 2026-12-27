@@ -195,7 +195,10 @@ of the original text. Alt+Enter must expand the correct occurrence of a
 repeated word into its surrounding archive and preserve F3 navigation.
 The fixture then drags across styled rows, changes the terminal
 width while live output continues, pages back and checks the system
-clipboard twice. Use an unbundled debug build and a fresh output directory.
+clipboard twice. Alt+PageUp and Alt+PageDown must reach the first and
+latest retained rows in both views while preserving focus. The raw PTY
+accepts only status replies throughout these jumps. Use an unbundled debug
+build and a fresh output directory.
 
 ```sh
 app="$CARGO_TARGET_DIR/debug/tauri-terminal-lab"
@@ -213,7 +216,12 @@ It checks the 19 colors, invalid hex rejection, cancellation, private file mode,
 duplicate refusal and that live Canvas pixels change only on explicit Apply.
 
 `scripts/test-ssh-history-webkit.py` runs the history journey against two
-independent SSH PTYs. The `sparse_search_requests` pair counts the native
+independent SSH PTYs. The archive buttons must jump to the earliest page
+and return to the bottom of the newest page with the grid focused.
+On the second SSH PTY the fixture clears history, verifies an empty page,
+then writes 10,560 numbered rows. The first and last retained row numbers
+must differ by exactly 9,999 after the archive rolls over.
+The `sparse_search_requests` pair counts the native
 search replies needed to find the oldest numbered row and to confirm
 an absent query in a 4,200-row log. It verifies acknowledged pages through
 the SSH relay, Unicode whole words including combining marks in the native

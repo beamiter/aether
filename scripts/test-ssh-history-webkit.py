@@ -113,6 +113,14 @@ def exercise(driver,owned,backend,legacy_navigation=False):
     assert state()['text']!=newest
     driver.type('#history-newer','\ue007')
     wait(lambda:state()['text']==newest,'newer archived SSH page')
+    driver.type('#history-first','\ue007')
+    wait(lambda:'remote-row-0000' in state()['text'] and 'archived rows 1–' in state()['label'],
+         'first retained SSH archive page')
+    driver.type('#history-latest','\ue007')
+    wait(lambda:state()['text']==newest and driver.execute("""
+        const view=document.querySelector('#history-viewport');
+        return document.activeElement===view&&Math.abs(view.scrollHeight-view.clientHeight-view.scrollTop)<=1;
+    """),'latest SSH archive row and restored focus')
     row=next(i for i,line in enumerate(state()['text'].splitlines()) if line.startswith('remote-row-'))
     driver.execute("const v=document.querySelector('#history-viewport');v.scrollIntoView({block:'center'});v.scrollTop=Math.max(0,(arguments[0]-1)*24)",[row])
     def selection_points():
@@ -247,6 +255,27 @@ def exercise(driver,owned,backend,legacy_navigation=False):
     driver.type('#history-refresh','\ue007')
     search(NEEDLE)
     wait(lambda:'No matches' in state()['find'],'SSH archive isolation from equal numeric epoch')
+    if not legacy_navigation:
+        def visible(marker):
+            driver.type('#copy-visible','\ue007')
+            return marker in state()['text']
+
+        send("stty -echo; printf '\\033[3J\\033[2J\\033[HEDGE_%s\\r\\n' EMPTY")
+        wait(lambda:visible('EDGE_EMPTY'),'empty archive marker on second SSH screen')
+        driver.type('#history-first','\ue007')
+        wait(lambda:'no archived rows' in state()['label'] and not state()['text'],'empty second SSH archive')
+        command="for i in range(10560): print('edge-row-%05d'%i)"
+        send('/usr/bin/python3 -c '+shlex.quote(command))
+        wait(lambda:visible('edge-row-10559'),'last SSH marker before eviction check')
+        driver.type('#history-first','\ue007')
+        wait(lambda:'archived rows 1–' in state()['label'] and ' of 10000 ' in state()['label'],
+             'bounded 10,000-row archive after SSH rollover')
+        beginning=state()['text'].splitlines()[0]
+        assert beginning.startswith('edge-row-') and 0<int(beginning[9:])<10560-10000, beginning
+        driver.type('#history-latest','\ue007')
+        wait(lambda:'–10000 of 10000 ' in state()['label'],'newest page after SSH rollover')
+        ending=state()['text'].splitlines()[-1]
+        assert ending.startswith('edge-row-') and int(ending[9:])==int(beginning[9:])+9999, (beginning,ending)
     driver.type('#history-back-live','\ue007')
     driver.type('#return-to-local-view','\ue007')
     wait(lambda:state()['writable'] and not state().get('remote'),'return to local view')
@@ -269,7 +298,8 @@ def exercise(driver,owned,backend,legacy_navigation=False):
     if legacy_navigation:
         checks.append('full responses and unavailable controls with an older helper or owner')
     else:
-        checks.extend(['same-page SSH receipts','Unicode whole words and combining marks','oldest/newest jumps and exact total'])
+        checks.extend(['same-page SSH receipts','Unicode whole words and combining marks','oldest/newest jumps and exact total',
+                       'empty archive and exact retained endpoints after 10560 rows on a second SSH PTY'])
     print(json.dumps({'sparse_search_requests':sparse_requests,'supplementary_query_native_entries':len(supplementary_entries),
                       'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,
                       'local':local,'first':first,'second':second,'checks':checks}),flush=True)

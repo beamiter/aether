@@ -1250,9 +1250,15 @@
   <div class="panel-content">
   <div class="terminal-controls" id="history-actions">
   <button id="history-back-live" type="button">Back to terminal</button>
-  <button id="copy-visible">Snapshot visible text</button> <button id="copy-selection" type="button" disabled>Snapshot selection</button> <button id="history-older">Older 20 rows</button> <button id="history-newer">Newer 20 rows</button> <button id="history-refresh">Refresh history / copy snapshot</button>
+  <button id="copy-visible">Snapshot visible text</button> <button id="copy-selection" type="button" disabled>Snapshot selection</button>
   <button id="history-copy" type="button" disabled>Copy selection</button>
   <button id="history-replace" type="button" aria-haspopup="dialog" aria-controls="selection-replace" disabled>Replace in selection…</button>
+  <div class="terminal-controls" role="group" aria-label="Browse archived rows">
+    <button id="history-first" type="button" aria-keyshortcuts="Alt+PageUp" title="Start of retained history (Alt+PageUp in the archive)">First rows</button>
+    <button id="history-older">Older 20 rows</button> <button id="history-newer">Newer 20 rows</button>
+    <button id="history-latest" type="button" aria-keyshortcuts="Alt+PageDown" title="End of retained history (Alt+PageDown in the archive)">Latest rows</button>
+    <button id="history-refresh">Refresh history / copy snapshot</button>
+  </div>
   </div>
   <form id="history-find-form" hidden>
     <label>Find in terminal history <input id="history-find-query" type="search" maxlength="128" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F ArrowUp ArrowDown" title="Ctrl+F to edit the query. Recall a search and its options with ↑ or ↓"></label>

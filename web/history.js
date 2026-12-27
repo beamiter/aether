@@ -437,7 +437,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
       pendingColumn = column;
       render();
     },
-    show(next,{center=null,match=null,scrollTop=null,column=null}={}){
+    show(next,{center=null,match=null,scrollTop=null,column=null,latest=false}={}){
       clicks.reset();
       finishDrag();
       clearRectangle();
@@ -453,7 +453,8 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
         spacer.style.height=`${page.rows.length*CELL_HEIGHT}px`;
       }
       if (column!==null) pendingColumn=column;
-      if (scrollTop!==null) pendingScrollTop=scrollTop;
+      if(latest)pendingScrollTop=Math.max(0,page.rows.length*CELL_HEIGHT-Math.max(CELL_HEIGHT,viewport.clientHeight));
+      else if (scrollTop!==null) pendingScrollTop=scrollTop;
       else if (match||center!==null) {
         const start=match?.start??center;
         const row=page.offsets.findIndex(bounds=>bounds.at(-1)>start);
@@ -469,7 +470,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
   };
 }
 
-export function installHistory({older,newer,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
+export function installHistory({older,newer,first,latest,refresh,output,label,invoke,getOwner,searchControls,copyControls,visual,enableProjection}) {
   let group=null,activeSearch=null,searchId=0,copyId=0,retained=null;
   let nativeMatch=null;
   const parkedPages=new Map();
@@ -593,8 +594,9 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     }
   }
 
-  function dropPage(message){
-    group=null;
+  function dropPage(message,keepBoundary=false){
+    if(keepBoundary)Object.assign(group,{projection:null,bookmark:null,search:false,context:null,total:null,offset:0});
+    else group=null;
     nativeMatch=null;
     stopSearch();
     output.value='';
@@ -804,7 +806,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     }
   }
 
-  function load(delta,keepViewport=false) {
+  function load(delta,keepViewport=false,boundary=null) {
     const owner=getOwner();if(owner===null)return Promise.resolve();
     // Automatic width changes reflow the context without retiring the
     // search. Explicit page actions still switch to ordinary browsing.
@@ -820,23 +822,30 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     const current=group;
     const isCurrent=()=>group===current&&getOwner()===owner;
     const options=format(owner);
-    const maxOffset=current.total===null?(options.frameVersion?MAX_PROJECTED_HISTORY_ROWS:1024):oldestOffset(current.total,current.rows);
+    const limit=options.frameVersion?MAX_PROJECTED_HISTORY_ROWS:1024;
+    const maxOffset=current.total===null?limit:oldestOffset(current.total,current.rows);
     const step=Math.sign(delta)*Math.min(Math.abs(delta),Math.max(1,current.rows));
-    const desired=Math.max(0,Math.min(maxOffset,current.desired+step));
+    const desired=boundary==='first'?maxOffset:boundary==='latest'?0:Math.max(0,Math.min(maxOffset,current.desired+step));
     // An already visible edge needs no IPC and must not disturb selection.
     // Refresh (delta zero) still explicitly requests current archive metadata.
     if(delta!==0&&desired===current.desired&&current.total!==null)return current.promise??Promise.resolve();
     current.desired=desired;
-    current.pending={offset:desired,corrected:false,centerSelection:delta===0&&!keepViewport,keepViewport};
+    // Both endpoints are fresh unanchored snapshots. The PTY clamps the
+    // upper limit to its earliest displayable page, including after reflow
+    // or an append that changed the row count since the last snapshot.
+    current.boundary=boundary;
+    current.pending={offset:boundary==='first'?limit:desired,corrected:false,
+      centerSelection:delta===0&&!keepViewport&&!boundary,keepViewport,boundary,
+      focus:boundary?output.ownerDocument?.activeElement:null};
     if(current.promise)return current.promise;
     current.promise=(async()=>{
       while(current.pending!==null&&isCurrent()){
-        const {offset:requested,corrected,centerSelection,keepViewport}=current.pending;current.pending=null;
+        const {offset:requested,corrected,centerSelection,keepViewport,boundary,focus}=current.pending;current.pending=null;
         try {
           const source=current.projection?.sources[0];
           const bookmark=current.bookmark;
           const select=output.selectionEnd>output.selectionStart;
-          const anchored=options.frameVersion&&source&&(bookmark||requested>0||current.offset===0&&select);
+          const anchored=!boundary&&options.frameVersion&&source&&(bookmark||requested>0||current.offset===0&&select);
           const viewRow=keepViewport?Math.floor(grid.scrollTop()/CELL_HEIGHT):-1;
           const viewSource=current.projection?.sources[viewRow];
           const position=viewSource?{anchor:viewSource,shift:-viewRow}:
@@ -847,7 +856,15 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           // the abandoned reply, and do not disturb selected text.
           if(current.pending!==null)continue;
           const projection=options.frameVersion?acceptHistoryProjection(value,owner,false,options.frameVersion):null;
-          if(isExpired(projection,owner)){dropPage(expired);return;}
+          if(isExpired(projection,owner)){
+            // Eviction can race an SSH reply. Retry only a fresh boundary,
+            // never a specific anchor or an unavailable archive.
+            if(boundary&&!corrected&&retained.first!==null){
+              current.pending={offset:requested,corrected:true,boundary,focus};
+              continue;
+            }
+            dropPage(expired);return;
+          }
           const snapshot=projection??acceptHistory(value,owner.epoch);
           const rows=projection?.rows.length??snapshot.row_count??HISTORY_PAGE_ROWS;
           const max=oldestOffset(snapshot.total_rows,rows);
@@ -857,7 +874,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             // Repeated shrink cannot spin; the next refresh is user-driven.
             if(corrected)throw new Error('Archive changed during navigation. Refresh to view archived rows.');
             current.desired=max;
-            current.pending={offset:max,corrected:true,centerSelection,keepViewport};
+            current.pending={offset:max,corrected:true,centerSelection,keepViewport,boundary,focus};
             continue;
           }
           const samePage=projection?sameSource(current.projection?.sources[0],projection.sources[0]):
@@ -870,7 +887,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           const hit=keepViewport&&current.context;
           const context=hit&&(unchanged?[hit.start,hit.end]:remapSelection(current.projection,projection,hit.start,hit.end));
           const direction=selection[2];
-          const sameLayout=bookmark&&samePage&&projection?.cols===bookmark.columns;
+          const sameLayout=!boundary&&bookmark&&samePage&&projection?.cols===bookmark.columns;
           const scrollTop=keepViewport?reflowedScrollTop(current.projection,projection,grid.scrollTop()):
             sameLayout?bookmark.scrollTop:null;
           const rectangle=bookmark?.rectangle;
@@ -888,12 +905,23 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
             else output.setSelectionRange(0,0);
           }
           const selected=output.selectionEnd>output.selectionStart;
+          const document=output.ownerDocument;
+          const returnFocus=boundary&&document?.hasFocus()&&
+            [first,latest,visual?.viewport,output].includes(focus)&&
+            (document.activeElement===focus||focus===visual?.viewport&&focus?.hidden&&document.activeElement===document.body);
           grid?.show(projection,{center:centerSelection&&selected?output.selectionStart:null,scrollTop,
-            column:sameLayout?bookmark.scrollColumn:null});
+            column:boundary?0:sameLayout?bookmark.scrollColumn:null,latest:boundary==='latest'});
+          if(boundary){
+            const target=focus!==output&&projection?.rows.length?visual.viewport:output;
+            if(returnFocus)target.focus();
+            output.scrollTop=boundary==='latest'?output.scrollHeight:0;
+            output.scrollLeft=0;
+          }
           if(sameRectangleRows)grid.restoreRectangle(rectangle);
           updateSelection();
           const end=snapshot.total_rows-snapshot.offset,start=Math.max(1,end-rows+1);
-          label.textContent=`Snapshot ${snapshot.revision}: ${end>0?`archived rows ${start}–${end}`:'no archived rows'} of ${snapshot.total_rows}; ${snapshot.offset} newer rows skipped. Select text and copy normally. Refresh for new output.`;
+          const extent=end>0?`archived rows ${start}–${end} of ${snapshot.total_rows}`:'no archived rows';
+          label.textContent=`Snapshot ${snapshot.revision} · ${extent} · ${snapshot.offset} newer rows skipped. Choose Latest rows for new output.`;
         }catch(e){
           if(isCurrent()){
             // A failed superseded request must not erase newer user intent.
@@ -906,7 +934,7 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
           return;
         }
       }
-    })().finally(()=>{current.promise=null;});
+    })().finally(()=>{current.promise=null;current.boundary=null;});
     return current.promise;
   }
   older.addEventListener('click',()=>load(20));newer.addEventListener('click',()=>load(-20));refresh.addEventListener('click',()=>load(0));
@@ -1043,6 +1071,20 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
 
     updateSearchControls();
   }
+  if(first&&latest){
+    first.addEventListener('click',()=>load(0,false,'first'));
+    latest.addEventListener('click',()=>load(0,false,'latest'));
+    const jump=event=>{
+      if(event.defaultPrevented||!event.altKey||event.metaKey||event.ctrlKey||event.shiftKey||
+          event.isComposing||event.keyCode===229||beforeComposition!==null||
+          output.closest?.('details')?.open===false||!getOwner())return;
+      if(event.key!=='PageUp'&&event.key!=='PageDown')return;
+      event.preventDefault();
+      if(!event.repeat)return load(0,false,event.key==='PageUp'?'first':'latest');
+    };
+    output.addEventListener('keydown',jump);
+    visual?.viewport.addEventListener('keydown',jump);
+  }
   return {
     hasSelection,
     selectionText:()=>readSelection('text'),
@@ -1094,7 +1136,12 @@ export function installHistory({older,newer,refresh,output,label,invoke,getOwner
     },
     updateRetained(owner,first){
       retained={owner,first:first===null?null:channelCounter(first)};
-      if(sameShell(group?.owner,owner)&&isExpired(group.projection,owner))dropPage(expired);
+      if(sameShell(group?.owner,owner)&&isExpired(group.projection,owner)){
+        // Clear an evicted selection immediately. A fresh request for the
+        // same owner's first/latest page does not depend on that selection.
+        const keep=group.owner===owner&&retained.first!==null&&group.promise&&group.boundary;
+        dropPage(expired,keep);
+      }
     },
     refreshProjection(){if(group?.projection&&!group.promise&&!group.search&&!activeSearch?.busy)return load(0,true);},
     reset(){dropPage('Snapshot cleared. Refresh to view current session.');},

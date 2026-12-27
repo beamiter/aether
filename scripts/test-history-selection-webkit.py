@@ -492,6 +492,39 @@ def run(args):
             assert after['replies'] > before['replies']
             assert read()['label'] == after_page['label'] and read()['selected'] == EXPECTED
 
+            # The producer accepts only DSR responses. A shortcut leaking
+            # Page Up/Down into the PTY would fail its next exchange.
+            driver.execute("document.querySelector('#history-viewport').focus();")
+            def jump(key, code):
+                if args.backend == 'wayland':
+                    subprocess.run(['wtype', '-M', 'alt', '-k', key, '-m', 'alt'],
+                                   env=env, check=True, timeout=5)
+                else:
+                    driver.keys('\ue00a', code)
+
+            def at_boundary(end):
+                return driver.execute("""
+                    const viewport=document.querySelector('#history-viewport');
+                    const output=document.querySelector('#history-output');
+                    return document.activeElement===viewport&&[viewport,output].every(surface=>
+                      arguments[0]?Math.abs(surface.scrollHeight-surface.clientHeight-surface.scrollTop)<=1:
+                      surface.scrollTop===0);
+                """, [end])
+
+            jump('Page_Up', '\ue00e')
+            first = wait(lambda: (view := read())['text'].startswith('aether-archive-0000') and
+                         'archived rows 1–' in view['label'] and at_boundary(False) and view,
+                         'Alt+PageUp did not reach the first retained row')
+            wait(lambda: producer()['replies'] >= latest['replies'] + 24,
+                 'PTY stopped replying during archive navigation')
+            assert read()['label'] == first['label'], 'reading the first page followed live output'
+            jump('Page_Down', '\ue00f')
+            last = wait(lambda: 'AETHER_LIVE_UPDATE_' in (view := read())['text'] and
+                        '· 0 newer rows skipped' in view['label'] and at_boundary(True) and view,
+                        'Alt+PageDown did not reach the latest archived row')
+            count = producer()['replies']
+            wait(lambda: producer()['replies'] > count, 'archive keys reached the live PTY')
+
             (owned / 'finish-live').touch()
             wait((owned / 'tail-written').is_file, 'producer did not write the tail')
 
@@ -519,6 +552,7 @@ def run(args):
               'anchored_archive_range_after_resize': after_resize['label'], 'older_archive_range': after_page['label'],
               'compact_copy_offsets_received': True,
               'same_page_history_search': search,
+              'archive_boundaries_during_output': [first['label'], last['label']],
               'selection_survived_reflow_and_paging': True, 'native_clipboard_poison_replaced': True,
               'both_copy_shortcut_and_visible_button_write_exact_bytes': True,
               'archive_stayed_off_live_until_explicit_snapshot': True, 'same_pty_final_output_painted': True,
