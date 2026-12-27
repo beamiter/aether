@@ -123,3 +123,16 @@
   #command-history[open] {padding: 12px;}
   #command-history-form button {padding: 6px 8px;}
 }
+@media (max-width: 480px), (max-height: 520px) {
+  #command-history[open] {padding: 10px; max-height: 96vh;}
+  #command-history-title {margin-bottom: 6px; padding-bottom: 4px;}
+  #command-history-form {gap: 5px;}
+  #command-history-form label {gap: 2px; flex-basis: 45%;}
+  #command-history-form :is(input, select, button) {padding: 4px 6px;}
+  #command-history-status, #command-history-results {margin-top: 5px;}
+  #command-history-results {min-height: min(5rem, 20vh);}
+}
+@media (min-width: 500px) and (max-height: 400px) {
+  #command-history-form label, #command-history-form label:first-child {flex-basis: 25%;}
+  #command-history-form label:first-child {flex-grow: 2;}
+}

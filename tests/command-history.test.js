@@ -328,3 +328,137 @@ test('history keeps the focused record through reordering and disables reused ac
   assert.equal(second.disabled, false);
   assert.equal(h.control('status').textContent, 'Try again');
 });
+
+const pageRows = n => Array.from({length:n}, (_, i) => ({...row, id:i+1, command:'echo ' + (i+1)}));
+
+test('history pages the full ranking from one catalog and inserts the last match by record ID', async () => {
+  let reads = 0;
+  const rows = pageRows(2000);
+  rows[0].command = 'e-c-h-o';
+  rows[1999].command = 'start echo';
+  const h = setup(async () => { reads++; return history(rows); });
+  h.picker.open('echo'); await tick();
+  const results = h.control('results'), previous = h.control('prev'), next = h.control('next');
+  assert.equal(previous.disabled, true);
+  assert.equal(next.disabled, false);
+  assert.equal(next.hidden, false);
+  const all = [];
+  for (let page = 0; page < 20; page++) {
+    if (page) assert(h.key('PageDown', {altKey:true}));
+    assert.equal(results.children.length, 100);
+    assert.match(h.control('status').textContent, new RegExp('Page ' + (page + 1) + ' of 20'));
+    all.push(...visible(h));
+  }
+  assert.deepEqual(all, [...rows.slice(1), rows[0]].map(record => 'command-history-meta-' + record.id));
+  assert(next.disabled);
+  next.handlers.click();
+  assert.equal(reads, 1);
+  h.key('End', ctrl);
+  await h.focused().handlers.click();
+  assert.deepEqual(h.insertions.map(item => item.selection), [{catalogId:'native', recordId:1}]);
+});
+
+test('paging handles the last partial page, keyboard focus, hidden rows and duplicate input', async () => {
+  const h = setup(async () => history(pageRows(201)));
+  h.picker.open(); await tick();
+  const query = h.control('query'), next = h.control('next'), previous = h.control('prev');
+  h.key('End', ctrl);
+  const retired = h.focused();
+  h.key('PageDown', {altKey:true});
+  assert.equal(h.focused().textContent, 'echo 101');
+  next.focus(); next.handlers.click();
+  assert.equal(h.focused(), query);
+  assert.deepEqual(visible(h), ['command-history-meta-201']);
+  assert.match(h.control('status').textContent, /Showing 201–201/);
+  assert(next.disabled);
+  query.handlers.input();
+  assert.deepEqual(visible(h), ['command-history-meta-201']);
+  previous.handlers.click();
+  h.key('PageUp', {altKey:true});
+  assert.equal(visible(h)[0], 'command-history-meta-1');
+  await retired.handlers.click();
+  assert.equal(h.insertions.length, 0);
+  h.key('PageDown', {altKey:true});
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.equal(h.insertions[0].selection.recordId, 101);
+});
+
+test('changed filters and reload discard old page positions and selections', async () => {
+  let reads = 0;
+  const h = setup(async () => {
+    const rows = pageRows(220);
+    if (++reads > 1) rows[0].command = 'echo replacement';
+    return history(rows);
+  });
+  h.picker.open(); await tick();
+  for (const change of [
+    () => h.control('reset').handlers.click(),
+    () => h.key('d', ctrl), () => h.key('o', ctrl), () => h.key('u', ctrl),
+    () => { h.control('query').value = 'echo'; h.control('query').handlers.input(); },
+    () => h.control('retry').handlers.click(),
+  ]) {
+    h.key('PageDown', {altKey:true});
+    assert.equal(visible(h)[0], 'command-history-meta-101');
+    h.key('ArrowDown');
+    change(); await tick();
+    assert.equal(visible(h)[0], 'command-history-meta-1');
+    assert.equal(h.control('results').children[0].children[0].attributes['aria-current'], 'true');
+  }
+  assert.equal(reads, 2);
+  assert.equal(h.control('results').children[0].children[0].textContent, 'echo replacement');
+  h.control('query').value = 'replacement'; h.control('query').handlers.input();
+  assert(h.control('prev').hidden && h.control('next').hidden);
+});
+
+test('history blocks submit, stale clicks, paging and reload during preedit until the GTK commit', async () => {
+  let reads = 0;
+  const rows = [...pageRows(202), {...row, id:203, command:'echo 中文'}];
+  const h = setup(async () => { reads++; return history(rows); });
+  h.picker.open(); await tick();
+  const query = h.control('query');
+  for (const extra of [{ctrlKey:true},{shiftKey:true},{metaKey:true},{isComposing:true},{keyCode:229},
+      {repeat:true},{defaultPrevented:true},{getModifierState:()=>true}]) {
+    h.key('PageDown', {altKey:true, ...extra});
+  }
+  assert.equal(visible(h)[0], 'command-history-meta-1');
+  h.key('PageDown', {altKey:true});
+  const stale = h.control('results').children[0].children[0];
+  query.handlers.compositionstart();
+  query.value = 'zhong'; query.handlers.input({isComposing:true});
+  query.value = ''; query.handlers.compositionend({data:''});
+  assert(h.control('next').disabled && h.control('prev').disabled && stale.disabled);
+  assert.equal(h.key('PageUp', {altKey:true}), false);
+  h.control('prev').handlers.click(); h.control('retry').handlers.click();
+  h.control('form').handlers.submit({preventDefault() {}});
+  await stale.handlers.click();
+  assert.equal(visible(h)[0], 'command-history-meta-101');
+  query.value = '中'; query.handlers.input({isComposing:false});
+  assert.equal(stale.disabled, true);
+  query.handlers.compositionend({data:'中'});
+  await stale.handlers.click();
+  assert.equal(h.insertions.length, 0);
+  assert.equal(reads, 1);
+  assert.deepEqual(visible(h), ['command-history-meta-203']);
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.equal(h.insertions[0].selection.recordId, 203);
+});
+
+test('a catalog arriving during preedit stays inert and canceling a later candidate preserves the page', async () => {
+  const h = setup(async () => history(pageRows(201)));
+  h.picker.open();
+  const query = h.control('query');
+  query.value = 'e'; query.handlers.input({isComposing:true});
+  await tick();
+  assert.deepEqual(visible(h), []);
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.equal(h.insertions.length, 0);
+  query.handlers.compositionend({data:'e'});
+  h.key('PageDown', {altKey:true});
+  query.handlers.compositionstart();
+  query.handlers.compositionend({data:''});
+  query.handlers.keyup({key:'Escape', isComposing:false});
+  assert.equal(visible(h)[0], 'command-history-meta-101');
+  assert.equal(h.control('next').disabled, false);
+  h.rotate(); h.control('next').handlers.click();
+  assert.deepEqual(visible(h), []);
+});

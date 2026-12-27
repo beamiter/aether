@@ -1935,8 +1935,12 @@ The picker reads up to 2,000 records from the last 4 MiB in the background.
 Search commands or directories. Press `Ctrl+D` to toggle the current directory,
 `Ctrl+O` to cycle outcomes and `Ctrl+U` to keep the newest matching occurrence
 per command and directory. Use `Ctrl+N`, `Ctrl+P`, Page Up, Page Down or
-`Ctrl+Home` and `Ctrl+End` in history or workflow results. In history, activate
-a command or choose **Insert selected**.
+`Ctrl+Home` and `Ctrl+End` in history or workflow results.
+
+History shows up to 100 matches per page. Use **Previous page** and
+**Next page** or `Alt+PageUp` and `Alt+PageDown` to browse the loaded
+records. Changing a filter or reloading returns to the first page.
+Activate a command or choose **Insert selected**.
 The exact native record is inserted into the original live shell prompt for
 review. Press Enter in the shell to execute it. Changing panes or prompts closes
 the picker. **Reload history** retries failed reads while preserving filters.

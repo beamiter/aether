@@ -19,9 +19,13 @@ export function fuzzyHistoryMatch(text, query) {
 
 // Both recall surfaces use native buttons. Leave normal text editing, select
 // controls, IME candidate selection and focused button activation to WebKit.
-export function recallKey(event) {
+function eligibleKey(event) {
   return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
-    !event.getModifierState?.('AltGraph') && !event.altKey && !event.metaKey && !event.shiftKey;
+    !event.getModifierState?.('AltGraph') && !event.metaKey && !event.shiftKey;
+}
+
+export function recallKey(event) {
+  return eligibleKey(event) && !event.altKey;
 }
 
 export function moveRecallFocus(event, input, buttons, selected) {
@@ -66,6 +70,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
   const submit = document.querySelector('#command-history-form button[type="submit"]');
   const results = document.querySelector('#command-history-results');
   const retry = document.querySelector('#command-history-retry');
+  const previousPage = document.querySelector('#command-history-prev');
+  const nextPage = document.querySelector('#command-history-next');
   const status = document.querySelector('#command-history-status');
   const date = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
   const heldEnter = new Set();
@@ -83,10 +89,12 @@ export function installCommandHistory(document, {context, invoke, insert, return
   }
 
   function retire() {
+    clearTimeout(active?.compositionTimer);
     active = null;
     query.value = '';
     cwd.replaceChildren();
     results.replaceChildren();
+    previousPage.hidden = nextPage.hidden = true;
     status.textContent = '';
   }
 
@@ -109,14 +117,18 @@ export function installCommandHistory(document, {context, invoke, insert, return
     cwd.value = selected;
   }
 
-  const resultLimit = 100;
+  const pageSize = 100;
   function filtered(view) {
-    const needle = query.value.toLocaleLowerCase();
+    if (view.composing) return view.matches?.rows ?? [];
+    const text = query.value;
     const directory = cwd.value, result = outcome.value;
-    // Within each rank the catalog is already newest first. Keep only the
-    // rows that can reach the visible page, but count every matching command.
+    const cached = view.matches;
+    if (cached && cached.text === text && cached.directory === directory &&
+        cached.result === result && cached.unique === view.unique) return cached.rows;
+    const needle = text.toLocaleLowerCase();
+    // Keep at most one ordering of the bounded native catalog (2,000 row
+    // references). Paging and busy-state transitions need no new search.
     const seen = new Map(), ranked = [[], [], []];
-    let count = 0;
     for (const row of view.rows) {
       if (directory && row.cwd !== directory) continue;
       if (result !== 'all' && result !== commandOutcome(row.exitCode)) continue;
@@ -130,12 +142,12 @@ export function installCommandHistory(document, {context, invoke, insert, return
       // Do not complete a partial command match with unrelated path bytes.
       let rank = matchRank(row.commandSearch, needle);
       if (rank < 3) rank = Math.max(rank, matchRank(row.directorySearch, needle));
-      if (!rank) continue;
-      count++;
-      const group = ranked[3 - rank];
-      if (group.length < resultLimit) group.push(row);
+      if (rank) ranked[3 - rank].push(row);
     }
-    return {count, rows: ranked.flat().slice(0, resultLimit)};
+    const rows = ranked[0].concat(ranked[1], ranked[2]);
+    view.matches = {text, directory, result, unique: view.unique, rows};
+    view.page = 0;
+    return rows;
   }
 
   function select(view, entry) {
@@ -175,8 +187,12 @@ export function installCommandHistory(document, {context, invoke, insert, return
   function render(view) {
     if (!current(view)) return;
     const focused = view.entries.some(entry => entry.button === document.activeElement);
-    const {count, rows} = filtered(view);
-    const busy = view.inserting || view.loading;
+    const matches = filtered(view), count = matches.length;
+    const start = view.page * pageSize, rows = matches.slice(start, start + pageSize);
+    const busy = view.inserting || view.loading || view.composing;
+    previousPage.hidden = nextPage.hidden = count <= pageSize;
+    previousPage.disabled = busy || !start;
+    nextPage.disabled = busy || start + pageSize >= count;
     retry.disabled = busy;
     submit.disabled = busy || !count;
     here.disabled = !view.cwd;
@@ -200,16 +216,36 @@ export function installCommandHistory(document, {context, invoke, insert, return
     select(view, preferred ?? view.entries[0]);
     if (focused && !busy) (view.selected?.button ?? query).focus();
     else if (!busy) view.selected?.button.scrollIntoView?.({block: 'nearest'});
-    if (view.error) status.textContent = view.error;
+    if (view.composing) status.textContent = 'Finish typing to update command history.';
+    else if (view.loading) status.textContent = 'Loading command history…';
+    else if (view.error) status.textContent = view.error;
     else if (!busy) status.textContent = [
-      count + ' matching commands.' + (count > resultLimit ? ' Showing the first ' + resultLimit + '.' : ''),
+      count + ' matching commands.',
+      ...(count > pageSize ? [
+        start ? `Showing ${start + 1}–${start + rows.length}.` : `Showing the first ${pageSize}.`,
+        `Page ${view.page + 1} of ${Math.ceil(count / pageSize)}.`,
+      ] : []),
       ...(count ? ['↑ ↓ to browse · Enter to insert for review.'] : []),
       ...view.diagnostics,
     ].join(' ');
   }
 
+  function turnPage(step) {
+    const view = active;
+    if (!view || !current(view) || view.loading || view.inserting || view.composing) return;
+    const page = view.page + step;
+    if (page < 0 || page * pageSize >= view.matches.rows.length) return;
+    view.page = page;
+    view.preferred = null;
+    // A paging button can disable itself at the boundary. Move focus before
+    // that happens so WebKit cannot strand focus on the document body.
+    if (document.activeElement === previousPage || document.activeElement === nextPage) query.focus();
+    render(view);
+  }
+
   async function recall(view, entry) {
-    if (!entry || !view.entries.includes(entry) || !current(view) || view.loading || view.inserting || !view.catalogId) return;
+    if (!entry || !view.entries.includes(entry) || !current(view) ||
+        view.loading || view.inserting || view.composing || !view.catalogId) return;
     view.inserting = true;
     view.preferred = entry.row.id;
     view.error = null;
@@ -235,9 +271,9 @@ export function installCommandHistory(document, {context, invoke, insert, return
 
   function load(view) {
     view.loading = true;
-    view.error = view.catalogId = view.preferred = null;
+    view.error = view.catalogId = view.preferred = view.matches = null;
+    view.page = 0;
     view.rows = [];
-    status.textContent = 'Loading command history…';
     render(view);
     // A new dialog waits for an older read to retire before replacing its
     // native catalog. Search/filter edits remain usable during loading.
@@ -246,6 +282,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
       try {
         const response = await invoke({owner: view.owner, prompt: view.prompt});
         if (!current(view)) return;
+        view.matches = null;
         view.catalogId = response.catalogId;
         view.rows = response.rows.map(row => ({
           ...row, commandSearch: row.command.toLocaleLowerCase(), directorySearch: (row.cwd ?? '').toLocaleLowerCase(),
@@ -265,7 +302,8 @@ export function installCommandHistory(document, {context, invoke, insert, return
     const next = context();
     if (!next || active?.inserting) return;
     const directory = typeof next.cwd === 'string' && next.cwd.startsWith('/') ? next.cwd : '';
-    active = {...next, cwd: directory, rows: [], entries: [], diagnostics: [], unique: false};
+    clearTimeout(active?.compositionTimer);
+    active = {...next, cwd: directory, rows: [], entries: [], diagnostics: [], unique: false, composing: false};
     query.value = initialQuery; cwd.value = ''; outcome.value = 'all';
     directories(active);
     if (!dialog.open) dialog.showModal();
@@ -279,6 +317,7 @@ export function installCommandHistory(document, {context, invoke, insert, return
     if (action === 'o') outcome.value = {all: 'success', success: 'failure', failure: 'all'}[outcome.value];
     if (action === 'u') active.unique = !active.unique;
     if (action === 'reset') {
+      active.page = 0;
       query.value = cwd.value = '';
       outcome.value = 'all';
       active.unique = false;
@@ -292,20 +331,57 @@ export function installCommandHistory(document, {context, invoke, insert, return
   document.querySelector('#command-history-close').addEventListener('click', () => close(true));
   dialog.addEventListener('close', () => { if (!dialog.open) retire(); });
   dialog.addEventListener('cancel', retire);
-  retry.addEventListener('click', () => { if (active && !active.loading && !active.inserting) load(active); });
+  previousPage.addEventListener('click', () => turnPage(-1));
+  nextPage.addEventListener('click', () => turnPage(1));
+  retry.addEventListener('click', () => { if (active && !active.loading && !active.inserting && !active.composing) load(active); });
   here.addEventListener('click', () => changeFilter('d'));
   unique.addEventListener('click', () => changeFilter('u'));
   reset.addEventListener('click', () => changeFilter('reset'));
-  for (const control of [query, cwd, outcome]) {
-    control.addEventListener(control === query ? 'input' : 'change', () => changeFilter());
+  for (const control of [cwd, outcome]) control.addEventListener('change', () => changeFilter());
+  function beginComposition() {
+    if (!active) return;
+    clearTimeout(active.compositionTimer);
+    active.compositionTimer = null;
+    if (active.composing) return;
+    active.composing = true;
+    render(active);
   }
+  function finishComposition(view) {
+    if (active !== view || !view?.composing) return;
+    clearTimeout(view.compositionTimer);
+    view.compositionTimer = null;
+    view.composing = false;
+    render(view);
+  }
+  query.addEventListener('compositionstart', beginComposition);
+  query.addEventListener('input', event => {
+    if (event?.isComposing) beginComposition();
+    else if (!active?.composing) changeFilter();
+  });
+  query.addEventListener('compositionend', event => {
+    if (!active?.composing) return;
+    // GTK can delete preedit text before delivering the actual commit.
+    // Keep the old rows inert through that gap, including pointer clicks.
+    if (event?.data !== '') return finishComposition(active);
+    clearTimeout(active.compositionTimer);
+    active.compositionTimer = setTimeout(finishComposition, 180, active);
+  });
+  query.addEventListener('keyup', event => {
+    if (active?.compositionTimer != null && !event.isComposing) finishComposition(active);
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (active) recall(active, active.selected);
   });
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) heldEnter.add(event.code);
-    if (!recallKey(event) || !active || !current(active)) return;
+    if (!eligibleKey(event) || !active || active.composing || !current(active)) return;
+    if (event.altKey) {
+      if (event.ctrlKey || (event.key !== 'PageUp' && event.key !== 'PageDown')) return;
+      event.preventDefault();
+      if (!event.repeat) turnPage(event.key === 'PageUp' ? -1 : 1);
+      return;
+    }
     const key = event.key.toLowerCase();
     if (event.ctrlKey && ['d', 'o', 'u'].includes(key)) {
       event.preventDefault();
