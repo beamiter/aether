@@ -116,6 +116,29 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     return shortcutLabels.get(action) ?? [];
   }
 
+  function shortcuts({details = false} = {}) {
+    const rows = new Map();
+    for (const action of bindable) {
+      if (!action.id) continue;
+      const row = {id: action.id, label: action.label, keys: [...keysFor(action)]};
+      if (details) Object.assign(row, {chords: [], defaults: [], changed: false});
+      rows.set(action, row);
+    }
+    if (details) {
+      // Compare effective owners by canonical chord. Display aliases and
+      // ordering can differ even when the binding hasn't changed.
+      for (const [key, {action}] of bindings) rows.get(action)?.chords.push(key);
+      for (const [key, {action, display}] of shortcutBindings(bindable).bindings) {
+        const row = rows.get(action);
+        if (!row) continue;
+        row.defaults.push(display);
+        if (bindings.get(key)?.action !== action) row.changed = true;
+      }
+      for (const row of rows.values()) row.changed ||= row.chords.length !== row.defaults.length;
+    }
+    return [...rows.values()];
+  }
+
   function updateHint(action, label, target) {
     const keys = keysFor(action);
     if (label) {
@@ -362,8 +385,6 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }, true);
   document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   setShortcuts([]);
-  return {refreshAvailability, isOpen: () => dialog.open, setShortcuts,
-    matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id,
-    shortcuts: () => bindable.filter(action => action.id)
-      .map(action => ({id: action.id, label: action.label, keys: [...keysFor(action)]}))};
+  return {refreshAvailability, isOpen: () => dialog.open, setShortcuts, shortcuts,
+    matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id};
 }

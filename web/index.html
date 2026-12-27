@@ -2303,7 +2303,17 @@
   <p>Aether reloads this file when it changes. <code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
   <p>Bind a shortcut with <code>"ctrl+alt+t" = "session:new"</code>. Set the action to <code>"none"</code> to remove a binding.</p>
   <p id="shortcut-settings-status" role="status"></p>
-  <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" placeholder="Filter by action or key…" autofocus autocomplete="off">
+  <div id="shortcut-tools">
+    <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" aria-controls="shortcut-settings-list" placeholder="Filter by action or key…" maxlength="512" autofocus autocomplete="off" spellcheck="false">
+    <select id="shortcut-scope" aria-label="Shortcut state" aria-controls="shortcut-settings-list">
+      <option value="all">All actions</option>
+      <option value="bound">Bound</option>
+      <option value="unbound">Unbound</option>
+      <option value="changed">Changed</option>
+    </select>
+    <button type="button" id="shortcut-lookup" aria-pressed="false" aria-controls="shortcut-settings-list" title="Press a shortcut to find its action. Escape cancels.">Find by key</button>
+  </div>
+  <p id="shortcut-results" role="status"></p>
   <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts" tabindex="0"></ul>
   <form method="dialog"><button type="submit">Close</button></form>
 </dialog>

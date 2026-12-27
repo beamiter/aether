@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installTerminalShell} from '../web/terminal-shell.js';
+import {installShortcutSettings} from '../web/shortcut-settings.js';
 
 function palette(actions, scopes = {}) {
   let composing = false;
@@ -9,7 +10,7 @@ function palette(actions, scopes = {}) {
     const handlers = new Map();
     const attrs = new Map();
     return {
-      tag, children: [], open: false,
+      tag, children: [], open: false, dataset: {},
       addEventListener(key, handler) { handlers.set(key, handler); },
       send(key, event = {}) {
         event.preventDefault ??= () => { event.defaultPrevented = true; };
@@ -19,7 +20,7 @@ function palette(actions, scopes = {}) {
       setAttribute(key, value) { attrs.set(key, value); },
       getAttribute(key) { return attrs.get(key) ?? null; },
       removeAttribute(key) { attrs.delete(key); },
-      append(child) { this.children.push(child); },
+      append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
       querySelectorAll() { return this.children.map(child => child.children[0]); },
       click() { this.send('click'); },
@@ -45,7 +46,7 @@ function palette(actions, scopes = {}) {
   const close = doc.querySelector('#command-palette-close');
   doc.querySelector('#command-palette-open').click();
   return {
-    dialog, query, close, shell, setComposing(value) { composing = value; },
+    doc, dialog, query, close, shell, setComposing(value) { composing = value; },
     press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     blur() { doc.defaultView.send('blur'); },
@@ -540,4 +541,167 @@ test('unchanged input results keep focus but privacy and label changes invalidat
   assert.deepEqual(calls, []);
   ui.enter(ui.focused);
   assert.deepEqual(calls, ['history']);
+});
+
+function shortcutPanel({bindings = [], invoke} = {}) {
+  const {doc, shell, dialog: paletteDialog} = palette([
+    {id:'pane:zoom', label:'Maximize pane', shortcuts:[['ctrl+shift+return','Ctrl+Shift+Enter']]},
+    {id:'session:next', label:'Next tab', shortcuts:[['ctrl+tab','Ctrl+Tab'],['ctrl+pagedown','Ctrl+PageDown']]},
+    {id:'session:new', label:'New tab'},
+    {id:'ui:shortcuts', label:'Keyboard shortcuts'},
+  ]);
+  paletteDialog.close();
+  shell.setShortcuts(bindings);
+  doc.defaultView.setInterval = () => {};
+  const {reload} = installShortcutSettings(doc, invoke, shell);
+  const get = id => doc.querySelector('#shortcut-' + id);
+  const open = () => get('settings-open').click();
+  open();
+  const scope = get('scope'), filter = get('filter'), lookup = get('lookup');
+  return {
+    shell, doc, open, reload, get, lookup, filter, scope,
+    press(key, modifiers) { return lookup.send('keydown', {key, ...modifiers}); },
+    search(text) { filter.value = text; filter.send('input'); },
+    select(value) { scope.value = value; scope.send('change'); },
+    get ids() { return get('settings-list').children.map(row => row.children[1].textContent); },
+    get description() { return get('results').textContent; },
+  };
+}
+
+test('shortcut changes compare canonical keys, including displaced actions and removed defaults', () => {
+  const ui = shortcutPanel({bindings:[
+    {key:'ctrl+shift+return', display:'Ctrl+Shift+Return', action:'pane:zoom'},
+    {key:'ctrl+tab', display:'Ctrl+Tab', action:'session:new'},
+    {key:'ctrl+pagedown', display:'Ctrl+PageDown', action:null},
+    {key:'f9', display:'F9', action:'missing'},
+  ]});
+  ui.select('changed');
+  assert.deepEqual(ui.ids, ['session:next','session:new']);
+  const [unbound, bound] = ui.get('settings-list').children;
+  assert.match(unbound.children[0].textContent, /Unbound/);
+  assert.equal(unbound.children[0].children[0].textContent, 'Default · Ctrl+Tab, Ctrl+PageDown');
+  assert.equal(bound.children[0].children[0].textContent, 'Default · Unbound');
+  ui.select('unbound');
+  assert.deepEqual(ui.ids, ['session:next','ui:shortcuts']);
+  ui.search('TAB ctrl+pagedown');
+  assert.deepEqual(ui.ids, ['session:next']);
+  ui.select('bound');
+  assert.deepEqual(ui.ids, []);
+  assert.match(ui.description, /No matching/);
+  ui.search('ctrl+shift+return');
+  assert.deepEqual(ui.ids, ['pane:zoom']);
+  const details = ui.shell.shortcuts({details:true});
+  details[0].chords.length = details[0].defaults.length = 0;
+  assert.deepEqual(ui.shell.shortcuts({details:true})[0].chords, ['ctrl+shift+return']);
+  assert.deepEqual(ui.shell.shortcuts()[0], {id:'pane:zoom', label:'Maximize pane', keys:['Ctrl+Shift+Return']});
+});
+
+test('Find by key uses the current exact chord and typing resumes ordinary filtering', () => {
+  const ui = shortcutPanel({bindings:[
+    {key:'ctrl+tab', display:'Ctrl+Tab', action:'session:new'},
+    {key:'f10', display:'F10', action:'session:new'},
+    {key:'f1', display:'F1', action:'ui:shortcuts'},
+  ]});
+  ui.select('unbound');
+  ui.lookup.click();
+  ui.press('Control', {ctrlKey:true});
+  assert.equal(ui.lookup.getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.press('Tab', {ctrlKey:true, code:'Tab'}).defaultPrevented, true);
+  assert.equal(ui.lookup.getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.scope.value, 'all');
+  assert.equal(ui.filter.value, 'ctrl+tab');
+  assert.deepEqual(ui.ids, ['session:new']);
+  ui.lookup.click();
+  ui.press('F1');
+  assert.deepEqual(ui.ids, ['ui:shortcuts']);
+  ui.search('f1');
+  assert.deepEqual(ui.ids, ['session:new','ui:shortcuts']);
+  ui.lookup.click();
+  ui.press('Enter', {ctrlKey:true, shiftKey:true, code:'Enter'});
+  assert.deepEqual(ui.ids, ['pane:zoom']);
+  assert.equal(ui.press('Enter', {code:'Enter', repeat:true}).defaultPrevented, true);
+  ui.lookup.send('keyup', {key:'Enter', code:'Enter'});
+  assert.equal(ui.press('Enter', {code:'Enter'}).defaultPrevented, undefined);
+  ui.lookup.click();
+  ui.press('F8');
+  assert.match(ui.description, /No action is bound to f8/);
+});
+
+test('only an explicitly armed lookup consumes chords and identifies reserved paste keys', () => {
+  const ui = shortcutPanel();
+  ui.lookup.focus();
+  assert.equal(ui.press('v', {ctrlKey:true}).defaultPrevented, undefined);
+  for (const [key, modifiers] of [['v',{ctrlKey:true}],['V',{ctrlKey:true,shiftKey:true}],
+    ['v',{metaKey:true}],['Insert',{shiftKey:true}]]) {
+    ui.lookup.click();
+    assert.equal(ui.press(key, modifiers).defaultPrevented, true);
+    assert.match(ui.description, /terminal clipboard/);
+    assert.deepEqual(ui.ids, []);
+  }
+  ui.lookup.click();
+  ui.press('v', {ctrlKey:true,altKey:true});
+  assert.match(ui.description, /No action is bound/);
+});
+
+test('Escape cancels lookup and composition, tab, blur, visibility and close retire key capture', () => {
+  const ui = shortcutPanel();
+  ui.search('pane');
+  ui.lookup.click();
+  assert.equal(ui.press('Escape').defaultPrevented, true);
+  assert.equal(ui.get('settings').open, true);
+  for (const cancel of [
+    () => ui.press('Tab', {shiftKey:true}),
+    () => ui.press('x', {isComposing:true}),
+    () => ui.press('x', {keyCode:229}),
+    () => ui.press('x', {getModifierState: name => name === 'AltGraph'}),
+    () => ui.press('Dead'),
+    () => ui.lookup.send('compositionstart'),
+    () => ui.lookup.send('blur'),
+    () => ui.doc.defaultView.send('blur'),
+    () => { ui.doc.hidden = true; ui.doc.send('visibilitychange'); ui.doc.hidden = false; },
+  ]) {
+    ui.lookup.click();
+    assert.equal(ui.lookup.getAttribute('aria-pressed'), 'true');
+    cancel();
+    assert.equal(ui.lookup.getAttribute('aria-pressed'), 'false');
+    assert.equal(ui.press('F1').defaultPrevented, undefined);
+    assert.equal(ui.filter.value, 'pane');
+  }
+  ui.lookup.click();
+  const dialog = ui.get('settings');
+  dialog.close();
+  assert.equal(ui.press('F2').defaultPrevented, undefined);
+  dialog.send('close');
+  ui.open();
+  assert.equal(ui.filter.value, '');
+  assert.equal(ui.lookup.getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.ids.length, 5);
+});
+
+test('a shortcut reload preserves exact lookup through config errors and reapplies the active filter', async () => {
+  let resolve, reads = 0;
+  const ui = shortcutPanel({invoke:() => { reads++; return new Promise(done => { resolve = done; }); }});
+  ui.lookup.click();
+  ui.press('F8');
+  const pending = ui.reload();
+  assert.equal(pending, ui.reload());
+  assert.equal(reads, 1);
+  const binding = action => ({key:'f8', display:'F8', action});
+  resolve({bindings:[binding('session:new')], diagnostics:[]});
+  await pending;
+  assert.deepEqual(ui.ids, ['session:new']);
+  ui.select('changed');
+  for (const [bindings, diagnostics, id] of [
+    [null, ['Bad configuration'], 'session:new'],
+    [[binding('ui:shortcuts')], [], 'ui:shortcuts'],
+  ]) {
+    const next = ui.reload();
+    resolve({bindings, diagnostics});
+    await next;
+    assert.equal(ui.get('settings-status').textContent, diagnostics.join(' '));
+    assert.equal(ui.get('settings-open').dataset.error, String(!!diagnostics.length));
+    assert.equal(ui.filter.value, 'f8');
+    assert.equal(ui.scope.value, 'changed');
+    assert.deepEqual(ui.ids, [id]);
+  }
 });

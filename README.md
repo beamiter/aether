@@ -169,6 +169,11 @@ an explicit insertion and a separate Enter at the shell.
 
 ### Shortcut overrides
 
+In **Shortcuts**, choose **Find by key** and press a combination to see
+its current action. Escape cancels key lookup. Filter by **Bound**,
+**Unbound** or **Changed** to check overrides and see the original defaults.
+Key lookup leaves the configuration file unchanged.
+
 Use **Shortcuts** to see the current bindings and their action names. Add
 overrides to `$XDG_CONFIG_HOME/aether/keybindings.toml` (usually
 `~/.config/aether/keybindings.toml`) using entries such as
