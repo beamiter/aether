@@ -100,19 +100,22 @@ export function paletteColors(palette) {
   return valid ? [palette.foreground,palette.background,palette.cursor,...palette.ansi] : null;
 }
 
+export function renderThemeSample(sample,{foreground,background,cursor,ansi}) {
+  sample.style.color = css(foreground);
+  sample.style.backgroundColor = css(background);
+  sample.style.setProperty('--sample-prompt',css(ansi[6]));
+  sample.style.setProperty('--sample-output',css(ansi[2]));
+  sample.style.setProperty('--sample-cursor',css(cursor));
+}
+
 export function renderThemePreview(document, palette, saved, id='appearance') {
   const panel = document.querySelector('#'+id+'-preview');
   if(!panel) return;
   const valid = paletteColors(palette);
   panel.hidden = !valid;
   if(!valid) return;
-  const {foreground,background,cursor,ansi} = palette;
-  const sample = document.querySelector('#'+id+'-sample');
-  sample.style.color = css(foreground);
-  sample.style.backgroundColor = css(background);
-  sample.style.setProperty('--sample-prompt',css(ansi[6]));
-  sample.style.setProperty('--sample-output',css(ansi[2]));
-  sample.style.setProperty('--sample-cursor',css(cursor));
+  const {foreground,background,ansi} = palette;
+  renderThemeSample(document.querySelector('#'+id+'-sample'),palette);
   document.querySelector('#'+id+'-swatches').replaceChildren(...ansi.map((channels,index)=>{
     const tile=document.createElement('span');
     tile.style.backgroundColor=css(channels);

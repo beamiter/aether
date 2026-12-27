@@ -294,6 +294,17 @@ dialog .buttons {
 #theme-editor-name {width: min(27rem,100%); box-sizing: border-box;}
 #theme-editor-form > label {margin-right: 8px; font-weight: 600;}
 #theme-editor-preview {margin: 12px 0;}
+#theme-editor-sample {white-space: normal; overflow-wrap: anywhere;}
+#theme-editor-swatches span {height: 1.8rem;}
+#theme-editor-swatches button {
+  display: block; width: 100%; height: 100%; min-width: 0; padding: 0;
+  border: 0; border-radius: 2px; background: transparent; color: inherit; font-size: .9rem;
+}
+#theme-editor-swatches button:is(:hover,:focus-visible) {
+  outline: 2px solid var(--accent); outline-offset: 1px; position: relative; z-index: 1;
+}
+#theme-editor-contrast {white-space: pre-line; font-variant-numeric: tabular-nums;}
+#theme-editor-contrast[data-low] {color: var(--warning);}
 .theme-color-fields {
   display: grid;
   grid-template-columns: repeat(4, minmax(0,1fr));
@@ -301,8 +312,12 @@ dialog .buttons {
 }
 #theme-editor-primary {grid-template-columns: repeat(3,minmax(0,1fr));}
 #theme-editor-ansi {margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle);}
-.theme-color-fields > div {display: grid; gap: 3px 4px; grid-template-columns: 2.45rem minmax(0,1fr);}
-.theme-color-fields label {grid-column: 1/-1; color: var(--muted); font-size: .91rem;}
+.theme-color-fields > div {position: relative; display: grid; gap: 3px 4px; grid-template-columns: 2.45rem minmax(0,1fr);}
+.theme-color-fields label {grid-column: 1/-1; color: var(--muted); font-size: .91rem; padding-right: 1.5rem; overflow-wrap: anywhere;}
+.theme-color-restore {
+  position: absolute; top: -.3rem; right: 0; padding: 0 4px; line-height: 1.4;
+  background: transparent; border: 0; color: var(--accent);
+}
 #theme-editor-primary label {color: var(--ui-text); font-size: .98rem; font-weight: 600;}
 .theme-color-fields input {width: 100%; min-width: 0; height: 2.35rem; box-sizing: border-box;}
 .theme-color-fields input[type=color] {padding: 2px; cursor: pointer;}
@@ -313,11 +328,11 @@ dialog .buttons {
 #theme-editor-status {min-height: 1.4em; margin: 12px 0 0; color: var(--muted); overflow-wrap: anywhere;}
 #theme-editor-status[data-error] {color: var(--failure);}
 #theme-editor-reset {margin-right: auto;}
-@media (max-width: 635px) {
+@media (max-width: 715px) {
   .theme-color-fields {grid-template-columns: repeat(2, minmax(0,1fr));}
   #theme-editor-primary {grid-template-columns: repeat(auto-fit,minmax(min(11rem,100%),1fr));}
 }
-@media (max-width: 360px) {
+@media (max-width: 390px) {
   .theme-color-fields {grid-template-columns: minmax(0,1fr);}
 }
 #terminal-preferences-form {

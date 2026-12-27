@@ -1980,7 +1980,11 @@ custom theme from `$XDG_CONFIG_HOME/aether/themes` (normally
 the prompt, ANSI swatches and default foreground/background contrast.
 **Customize…** opens a private copy of that palette. Edit the foreground,
 background, cursor and 16 ANSI colors with the swatches or six-digit hex
-fields. **Reset colors** restores the starting palette. **Save copy**
+fields. Use the arrow keys on the numbered swatches and press Enter to
+edit a color. The editor shows text and cursor contrast against the
+background. Low contrast is a warning and leaves your colors unchanged.
+Restore any edited color individually or choose **Reset colors** to
+restore the starting palette. **Save copy**
 creates a new TOML file without overwriting existing files or changing the
 live terminal. Choose **Apply theme** separately. Safe mode disables creation.
 **Apply theme** adapts the interface for light or dark colors and saves the
