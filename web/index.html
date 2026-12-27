@@ -2336,6 +2336,7 @@
     <h2 id="git-heading">Git changes</h2>
     <bdi id="git-branch"></bdi>
     <button id="git-split" type="button" title="Show changes side by side (F6)" aria-label="Side-by-side changes" aria-controls="git-patch" aria-pressed="false" aria-keyshortcuts="F6"><svg class="ui-icon" aria-hidden="true"><use href="#icon-columns"></use></svg></button>
+    <button id="git-jump-toggle" type="button" title="Go to line or change (Ctrl+G)" aria-label="Go to line or change" aria-controls="git-jump" aria-haspopup="dialog" aria-keyshortcuts="Control+G" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-rows"></use></svg></button>
     <button id="git-find-toggle" type="button" title="Find in diff (F3)" aria-label="Find in diff" aria-controls="git-find" aria-expanded="false" aria-keyshortcuts="F3"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
     <button id="git-refresh" type="button" title="Refresh changes (F5)" aria-label="Refresh changes" aria-keyshortcuts="F5"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
     <button id="git-dismiss" type="button" title="Close (Esc)" aria-label="Close Git changes" autofocus><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
@@ -2381,6 +2382,22 @@
     </section>
   </div>
   <footer id="git-scope"></footer>
+</dialog>
+<dialog id="git-jump" aria-labelledby="git-jump-title">
+  <header>
+    <h2 id="git-jump-title">Go to line or change</h2>
+    <bdi id="git-jump-file"></bdi>
+    <button id="git-jump-close" type="button" aria-label="Close navigation" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </header>
+  <input id="git-jump-query" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="git-jump-list" aria-labelledby="git-jump-title" aria-describedby="git-jump-hint" autocomplete="off" maxlength="512" spellcheck="false" placeholder="Line number, #change or edited text…" autofocus>
+  <div id="git-jump-hint">42 new line · −42 old line · #2 second change</div>
+  <div id="git-jump-list" role="listbox" aria-label="Changes in displayed diff"></div>
+  <footer>
+    <output id="git-jump-count" aria-label="Matching changes"></output>
+    <button id="git-jump-prev" type="button" title="Previous page (Page Up)" aria-label="Previous page" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg></button>
+    <button id="git-jump-next" type="button" title="Next page (Page Down)" aria-label="Next page" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-right"></use></svg></button>
+    <span>↑ ↓ Select · Enter Go · Esc Cancel</span>
+  </footer>
 </dialog>
 <dialog id="terminal-tab-picker" aria-labelledby="terminal-tab-picker-title">
   <div class="terminal-picker-head">

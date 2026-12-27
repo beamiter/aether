@@ -20,7 +20,23 @@ export function findPatchMatches(rows,query,scope='all',matchCase=false){
   return {hits,truncated:false};
 }
 
-export function installGitPatchSearch(document,patch){
+export function revealPatchText(patch,body,target){
+  // Each unwrapped line has its own horizontal scroller in split mode.
+  // Reveal the match there before fitting the outer vertical viewport.
+  if(patch.dataset.split==='true'&&body.scrollWidth>body.clientWidth){
+    const rect=target.getBoundingClientRect();
+    const x=rect.left-body.getBoundingClientRect().left;
+    if(x<0||x+rect.width>body.clientWidth)body.scrollLeft+=x-Math.max(0,(body.clientWidth-rect.width)/2);
+  }
+  const rect=target.getBoundingClientRect?.();
+  if(rect){
+    const box=patch.getBoundingClientRect(),y=rect.top-box.top,x=rect.left-box.left;
+    if(y<0||y+rect.height>patch.clientHeight)patch.scrollTop+=y-Math.max(0,(patch.clientHeight-rect.height)/2);
+    if(x<0||x+rect.width>patch.clientWidth)patch.scrollLeft+=x-Math.max(0,(patch.clientWidth-rect.width)/2);
+  }
+}
+
+export function installGitPatchSearch(document,patch,onMatch){
   const get=id=>document.getElementById('git-find-'+id);
   const bar=document.getElementById('git-find'),toggle=get('toggle');
   const field=get('query'),scope=get('scope'),sensitive=get('case'),count=get('count');
@@ -30,14 +46,18 @@ export function installGitPatchSearch(document,patch){
   let resize=null;
   const input=bindFilterInput(field,search,clearHits);
 
-  function clearHits(){
+  function release(){
     resize?.disconnect();
     unmark?.();unmark=target=null;
+  }
+  function clearHits(){
+    release();
     hits=[];index=-1;truncated=false;
     count.textContent='';
     previous.disabled=next.disabled=true;
   }
   function highlightCurrent(){
+    onMatch();
     unmark?.();
     const {row,start,end}=hits[index],{body,text}=row;
     if(win?.CSS?.highlights&&win.Highlight){
@@ -52,25 +72,16 @@ export function installGitPatchSearch(document,patch){
     }
     count.textContent=(index+1)+'/'+hits.length+(truncated?'+':'');
     reveal();
+    if(win?.ResizeObserver){
+      resize??=new win.ResizeObserver(reveal);
+      resize.observe(patch);
+    }
   }
   // A font or width change can move the same match thousands of pixels
   // on a long line. Reuse the range without changing keyboard focus.
   function reveal(){
     if(!target)return false;
-    // Each unwrapped line has its own horizontal scroller in split mode.
-    // Reveal the match there before fitting the outer vertical viewport.
-    const {body}=hits[index].row;
-    if(patch.dataset.split==='true'&&body.scrollWidth>body.clientWidth){
-      const rect=target.getBoundingClientRect();
-      const x=rect.left-body.getBoundingClientRect().left;
-      if(x<0||x+rect.width>body.clientWidth)body.scrollLeft+=x-Math.max(0,(body.clientWidth-rect.width)/2);
-    }
-    const rect=target.getBoundingClientRect?.();
-    if(rect){
-      const box=patch.getBoundingClientRect(),y=rect.top-box.top,x=rect.left-box.left;
-      if(y<0||y+rect.height>patch.clientHeight)patch.scrollTop+=y-Math.max(0,(patch.clientHeight-rect.height)/2);
-      if(x<0||x+rect.width>patch.clientWidth)patch.scrollLeft+=x-Math.max(0,(patch.clientWidth-rect.width)/2);
-    }
+    revealPatchText(patch,hits[index].row.body,target);
     return true;
   }
   function search(){
@@ -81,10 +92,6 @@ export function installGitPatchSearch(document,patch){
     previous.disabled=next.disabled=false;
     index=0;
     highlightCurrent();
-    if(win?.ResizeObserver){
-      resize??=new win.ResizeObserver(reveal);
-      resize.observe(patch);
-    }
   }
   function step(direction){
     if(!hits.length||input.composing)return;
@@ -139,5 +146,5 @@ export function installGitPatchSearch(document,patch){
     if([previous,next].includes(document.activeElement))field.focus({preventScroll:true});
     clearHits();
   }
-  return {reset,keydown,reveal,get composing(){return input.composing;},render(nextRows){rows=nextRows;search();}};
+  return {reset,keydown,reveal,release,get composing(){return input.composing;},render(nextRows){rows=nextRows;search();}};
 }

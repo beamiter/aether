@@ -4896,7 +4896,7 @@ document.addEventListener('aether-shell-editor',event=>{
     focusTerminal();
   }
 });
-for(const id of ['#git-changes','#command-palette','#workspace-block-search','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
+for(const id of ['#git-changes','#git-jump','#command-palette','#workspace-block-search','#conversation-actions','#terminal-tab-picker','#shortcut-settings','#appearance','#command-history','#terminal-clipboard-settings','#notification-settings']){
   const dialog=document.querySelector(id);
   dialog?.addEventListener('click',event=>{
     if(event.target!==dialog||!dialog.open||typeof dialog.getBoundingClientRect!=='function')return;

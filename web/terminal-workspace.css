@@ -253,6 +253,50 @@
   border: 1px solid transparent;
 }
 #git-changes header button:hover {background: var(--surface-ghost-hover); color: var(--ui-text);}
+#git-patch .git-line[data-jump] {outline: 2px solid var(--accent); outline-offset: -2px;}
+#git-jump {
+  width: min(36rem,95vw);
+  top: min(10vh,72px);
+  bottom: auto;
+  margin: 0 auto;
+  max-height: 84vh;
+  padding: 14px;
+  overflow: hidden;
+}
+#git-jump::backdrop {backdrop-filter: none; background: rgba(4,8,14,.55);}
+#git-jump[open] {display: flex; flex-direction: column; gap: 9px; animation: none;}
+#git-jump > :not(#git-jump-list) {flex-shrink: 0;}
+#git-jump header, #git-jump footer {display: flex; align-items: center; gap: 8px;}
+#git-jump-title {margin: 0; white-space: nowrap; font-size: 1.1rem;}
+#git-jump-file, #git-jump-list bdi {overflow: hidden; white-space: nowrap; text-overflow: ellipsis;}
+#git-jump-file, #git-jump-hint, #git-jump footer {color: var(--muted); font-size: .92rem;}
+#git-jump button {display: grid; place-items: center; padding: 4px; background: transparent; border-color: transparent;}
+#git-jump button:enabled:hover {background: var(--surface-ghost-hover);}
+#git-jump-close, #git-jump footer span {margin-inline-start: auto;}
+#git-jump-query {min-width: 0;}
+#git-jump-list {min-height: 0; overflow: auto; overscroll-behavior: contain;}
+#git-jump-list [role=option] {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto auto;
+  gap: 3px 9px;
+  align-items: baseline;
+  padding: 7px 10px;
+  cursor: pointer;
+  font: .94rem/1.35 var(--terminal-font-family,monospace);
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+#git-jump-list [role=option]:hover {background: var(--surface-ghost-hover);}
+#git-jump-list [aria-selected=true] {background: var(--accent-soft); border-color: var(--accent-border);}
+#git-jump-list strong, #git-jump-count {color: var(--accent); font-variant-numeric: tabular-nums;}
+#git-jump-list span:first-of-type {color: var(--muted); overflow-wrap: anywhere;}
+#git-jump-list bdi {grid-column: 1 / -1;}
+#git-jump footer {border-top: 1px solid var(--border); padding-top: 9px;}
+@media (max-width: 420px) {
+  #git-changes #git-branch, #git-jump footer span {display: none;}
+  #git-changes header button {padding: 4px;}
+  #git-jump {padding: 9px;}
+}
 #git-find {
   display: flex; align-items: center; gap: 4px; padding: 5px 10px;
   border-bottom: 1px solid var(--border); background: var(--surface-1);

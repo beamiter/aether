@@ -1,8 +1,9 @@
 import {bindFilterInput} from './filter-input.js';
 import {markEdits,patchLayout} from './git-patch-layout.js';
-import {installGitPatchSearch} from './git-patch-search.js';
+import {installGitPatchSearch,revealPatchText} from './git-patch-search.js';
+import {installGitPatchJump} from './git-patch-jump.js';
 import {pageIndex} from './list-page.js';
-import {setPreText} from './preformatted-text.js';
+import {plainTextRange,setPreText} from './preformatted-text.js';
 
 // Read only the active pane's repository. No paths or shell commands are
 // accepted from terminal text. Every file selection is checked again by Git.
@@ -108,7 +109,45 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   const filter=get('git-filter'),kind=get('git-kind'),matches=get('git-matches');
   const branch=get('git-branch'),filename=get('git-filename'),counts=get('git-counts');
   const patch=get('git-patch'),message=get('git-message'),scope=get('git-scope');
-  const find=installGitPatchSearch(document,patch);
+  const find=installGitPatchSearch(document,patch,clearDestination);
+  const picker=installGitPatchJump(document,()=>hunkIndex,goTo);
+  let destination=null,resize=null;
+  // Layout and scroll events can arrive in either order on resize. Keep
+  // a long line's matched character on screen before testing visibility.
+  function fitDestination(){
+    if(!destination)return;
+    if(destination.width!==patch.clientWidth||destination.height!==patch.clientHeight)revealDestination();
+  }
+  function clearDestination(){
+    resize?.disconnect();
+    if(destination)delete destination.line.dataset.jump;
+    destination=null;
+  }
+  function revealDestination(){
+    const {line,row,offset}=destination;
+    line.scrollIntoView({block:line.offsetHeight>patch.clientHeight?'start':'center',inline:'nearest'});
+    patch.scrollLeft=row.body.scrollLeft=0;
+    if(offset!==undefined&&document.createRange){
+      const end=offset+(row.text.codePointAt(offset)>0xffff?2:1);
+      revealPatchText(patch,row.body,plainTextRange(document,row.body,offset,end));
+    }
+    destination.width=patch.clientWidth;
+    destination.height=patch.clientHeight;
+  }
+  function goTo({index,change,offset},row){
+    clearDestination();
+    find.release();
+    const line=patch.children[index];
+    destination={line,row,offset};
+    line.dataset.jump='true';
+    showHunk(change);
+    patch.focus({preventScroll:true});
+    revealDestination();
+    if(document.defaultView?.ResizeObserver){
+      resize??=new document.defaultView.ResizeObserver(fitDestination);
+      resize.observe(patch);
+    }
+  }
   const hunkControls=get('git-hunks'),position=get('git-position'),wrap=get('git-wrap');
   const split=get('git-split');
   let hunks=[],hunkIndex=0,clearEdits;
@@ -120,6 +159,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   }
   function jump(direction){
     if(!hunks.length)return;
+    clearDestination();
+    find.release();
     const next=(hunkIndex+direction+hunks.length)%hunks.length;
     hunks[next].scrollIntoView({block:'start',inline:'nearest'});
     showHunk(next);
@@ -127,8 +168,16 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   get('git-previous').addEventListener('click',()=>jump(-1));
   get('git-next').addEventListener('click',()=>jump(1));
   patch.addEventListener('scroll',()=>{
+    if(hunks.length<2&&!destination)return;
+    fitDestination();
+    const box=patch.getBoundingClientRect();
+    if(destination){
+      const rect=destination.line.getBoundingClientRect();
+      if(rect.top<box.bottom&&rect.bottom>box.top)return;
+      clearDestination();
+    }
     if(hunks.length<2)return;
-    const box=patch.getBoundingClientRect(), marker=hunks[hunkIndex].getBoundingClientRect();
+    const marker=hunks[hunkIndex].getBoundingClientRect();
     if(marker.top>=box.top-1&&marker.bottom<=box.bottom+1)return;
     let start=0,end=hunks.length;
     while(end-start>1){
@@ -151,6 +200,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       button.title=active?'Show unified diff (F6)':'Show changes side by side (F6)';
     }
     patch.scrollLeft=0;
+    if(destination)return revealDestination();
     if(find.reveal())return;
     if(anchor&&patch.contains(anchor)){
       const rect=anchor.getBoundingClientRect();
@@ -162,6 +212,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   split.addEventListener('click',()=>toggleLayout('split',split));
   wrap.addEventListener('click',()=>toggleLayout('wrap',wrap));
   function resetPatch(dismiss=false){
+    clearDestination();
+    picker.render([]);
     find.reset(dismiss);
     clearEdits?.();clearEdits=null;
     hunks=[];
@@ -320,6 +372,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       file?.kind==='staged'?'HEAD → index · git diff --cached':
       file?.kind==='unstaged'?'Index → working tree · git diff':file?'Resolve conflicts before comparing.':'Submodules and ignored files are excluded.';
     renderFiles(data);
+    picker.render(rows);
     find.render(rows);
   }
   async function load(fileId=null,compare=false){
@@ -330,7 +383,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     // Disabling or hiding a focused control can send the next shortcut
     // to the document body, where the terminal owns keyboard bindings.
     const focused=document.activeElement;
-    if(focused===refresh||focused===baseline||focused===document.body||hunkControls.contains(focused)){
+    if(focused===refresh||focused===baseline||focused===get('git-jump-toggle')||focused===document.body||hunkControls.contains(focused)){
       filter.focus({preventScroll:true});
     }
     refresh.disabled=baseline.disabled=true;
@@ -363,6 +416,10 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   kind.addEventListener('change',()=>applyFilter());
   dialog.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+    if(event.repeat&&event.key==='Escape'){
+      event.preventDefault();
+      return;
+    }
     if(input.composing||find.composing){
       // Between GTK preedit and commit, an unmarked Escape would dismiss
       // the whole dialog before the filter receives its final value.
@@ -382,6 +439,11 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       return;
     }
     if(event.shiftKey)return;
+    if(event.ctrlKey&&key.toLowerCase()==='g'){
+      event.preventDefault();
+      if(!event.repeat)picker.open();
+      return;
+    }
     if(event.ctrlKey&&key.toLowerCase()==='f'){
       event.preventDefault();
       filter.focus();filter.select();

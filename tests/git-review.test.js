@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installGitReview,patchLines} from '../web/git-review.js';
+import {patchDestinations} from '../web/git-patch-jump.js';
 import {findPatchMatches} from '../web/git-patch-search.js';
 
 test('unified hunks track both line numbers, distinguishing file headers from edited text',()=>{
@@ -25,7 +26,7 @@ function harness(defaultView){
   const pending=[];
   const elements=new Map();
   function create(tag){
-    return {tag,hidden:true,open:false,handlers:{},style:{},dataset:{},children:[],textContent:'',attrs:{},
+    return {tag,value:'',hidden:true,open:false,handlers:{},style:{},dataset:{},children:[],textContent:'',attrs:{},
       addEventListener(name,fn){this.handlers[name]=fn;},
       setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},
       focus(){document.activeElement=this;},select(){this.selected=true;},
@@ -680,4 +681,170 @@ test('unwrapping a many-screen line keeps that line in view when the old offset 
   h.document.elementFromPoint=()=>({closest:()=>line});
   h.get('git-wrap').handlers.click();
   assert.equal(patch.scrollTop,27);
+});
+
+test('diff addresses resolve displayed sides, gaps, headers and edited text without guessing truncated ranges',()=>{
+  const {rows}=patchLines('@@ -9,2 +8,2 @@ 函数甲\n 上下文\n-旧值\n+新值\n@@ -20,0 +19,3 @@\n+新值.*\n+another\n+last',6);
+  const jump=q=>patchDestinations(rows,q).targets;
+  assert.deepEqual(jump('').map(t=>[t.oldStart,t.oldEnd,t.newStart,t.newEnd,t.added,t.removed]),
+    [[9,10,8,9,1,1],[undefined,undefined,19,19,1,0]]);
+  assert.deepEqual(['-9','−10','9',' +09 ','#2','19'].map(q=>jump(q)[0].index),[1,2,3,3,4,5]);
+  for(const q of ['-19','20','0','#0','#3','15','上下文','9007199254740993'])assert.deepEqual(jump(q),[]);
+  assert.equal(jump('函数甲')[0].index,0);
+  assert.deepEqual(jump('值').map(t=>t.index),[2,5]);
+  assert.equal(jump('.*')[0].index,5);
+  assert.equal(jump('.*')[0].offset,3);
+  assert.equal(jump('#2')[0].snippet,'+新值.*');
+  assert.equal(jump('-10')[0].snippet,'-旧值');
+});
+
+function jumpControls(h){
+  const dialog=h.get('git-jump'),field=h.get('git-jump-query'),list=h.get('git-jump-list');
+  function press(key,options={}){
+    let prevented=false;
+    dialog.handlers.keydown({key,target:h.document.activeElement,...options,preventDefault(){prevented=true;}});
+    return prevented;
+  }
+  function type(value){field.value=value;field.handlers.input({});}
+  return {dialog,field,list,press,type,open:()=>h.key('g',{ctrlKey:true})};
+}
+
+test('Ctrl+G preserves the find query, switches the layout anchor and returns to F3 and F7',async()=>{
+  const h=await withDiff(),{dialog,field,list,press,type,open}=jumpControls(h);
+  const patch=h.get('git-patch'),lines=patch.children;
+  h.key('F3');h.query('value');
+  assert.equal(h.count(),'1/3');
+  assert.ok(open());
+  assert.equal(h.document.activeElement,field);
+  assert.equal(list.children.length,2);
+  assert.equal(list.children[0].id,field.attrs['aria-activedescendant']);
+  type('42');
+  assert.equal(list.children.length,0);
+  assert.match(h.get('git-jump-count').textContent,/not in this preview/);
+  press('Enter');
+  assert.equal(dialog.open,true);
+  assert.ok(press('Escape'));
+  assert.equal(h.document.activeElement,h.find('query'));
+  assert.equal(field.value,'');
+  assert.equal(h.get('git-changes').open,true);
+  open();type('-50');
+  press('Enter',{repeat:true});
+  assert.equal(dialog.open,true);
+  press('Enter');
+  assert.equal(dialog.open,false);
+  assert.equal(h.document.activeElement,patch);
+  assert.equal(lines[4].dataset.jump,'true');
+  assert.equal(h.get('git-position').textContent,'2 / 2');
+  lines[4].scroll=null;
+  h.key('F6');
+  assert.equal(lines[4].scroll.block,'center');
+  assert.equal(h.find('query').value,'value');
+  h.key('F3');
+  assert.equal(h.count(),'2/3');
+  assert.equal(lines[4].dataset.jump,undefined);
+  open();type('NEW VALUE');
+  list.children[0].handlers.click();
+  assert.equal(lines[2].dataset.jump,'true');
+  h.key('F7');
+  assert.equal(lines[2].dataset.jump,undefined);
+  assert.equal(h.get('git-position').textContent,'2 / 2');
+  assert.equal(patch.children,lines);
+  assert.equal(h.pending.length,1);
+});
+
+test('change picker pages a dense diff, starts on the current hunk and ignores stale choices',async()=>{
+  const patch=Array.from({length:2500},(_,i)=>'@@ -0,0 +'+(i+1)+' @@\n+<x>\n').join('');
+  const h=await opened({...snapshot,patch}),{field,list,press,type,open}=jumpControls(h);
+  open();
+  const first=list.children[0];
+  assert.equal(list.children.length,8);
+  assert.equal(first.attrs['aria-setsize'],'2500');
+  press('PageDown');
+  assert.equal(list.children[0].attrs['aria-posinset'],'9');
+  press('End',{ctrlKey:true});
+  assert.equal(list.children.at(-1).attrs['aria-selected'],'true');
+  assert.equal(list.children.at(-1).children.at(-1).textContent,'+<x>');
+  press('ArrowUp');
+  press('Enter');
+  assert.equal(h.get('git-position').textContent,'2499 / 2500');
+  open();
+  assert.equal(field.attrs['aria-activedescendant'],'git-destination-2498');
+  type('#1');
+  first.handlers.click();
+  assert.equal(h.get('git-jump').open,true);
+  list.children[0].handlers.click();
+  assert.equal(h.get('git-position').textContent,'1 / 2500');
+  assert.equal(h.pending.length,1);
+});
+
+test('jump waits for IME commit and purges open choices on privacy, refresh and non-text previews',async()=>{
+  const h=await opened(),{dialog,field,list,press,type,open}=jumpControls(h);
+  assert.equal(h.key('g',{ctrlKey:true,altKey:true}),false);
+  assert.equal(h.key('g',{ctrlKey:true,isComposing:true}),false);
+  h.key('g',{ctrlKey:true,repeat:true});
+  assert.equal(dialog.open,false);
+  open();
+  const stale=list.children[0];
+  field.handlers.compositionstart();
+  type('中');
+  press('Enter');press('Escape');stale.handlers.click();
+  assert.equal(dialog.open,true);
+  field.handlers.compositionend({data:'中'});
+  assert.equal(list.children.length,0);
+  h.get('git-refresh').handlers.click();
+  assert.equal(dialog.open,false);
+  assert.equal(field.value,'');
+  assert.equal(h.get('git-jump-toggle').disabled,true);
+  h.pending[1].resolve({...snapshot,patch:'Binary files a/x and b/x differ\n'});
+  await tick();
+  open();
+  assert.equal(dialog.open,false);
+  h.get('git-refresh').handlers.click();
+  h.pending[2].resolve(snapshot);
+  await tick();
+  open();type('<b>');
+  assert.equal(list.children.length,1);
+  h.change(null);stale.handlers.click();
+  assert.equal(dialog.open,false);
+  assert.equal(field.value,'');
+  assert.equal(list.children.length,0);
+  assert.equal(h.get('git-jump-file').textContent,'');
+  assert.equal(h.get('git-jump-count').textContent,'');
+  assert.equal(h.focused(),0);
+});
+
+test('a jump survives resize even when scroll fires first, and releases the anchor on manual scroll',async()=>{
+  let resize,observed;
+  const h=await withDiff({ResizeObserver:class {
+    constructor(callback){resize=callback;}
+    observe(node){observed=node;}
+    disconnect(){observed=null;}
+  }});
+  const {open,type,press}=jumpControls(h),patch=h.get('git-patch');
+  const line=patch.children[2],filter=h.get('git-filter');
+  filter.focus();open();press('Escape');
+  assert.ok(h.key('Escape',{repeat:true}));
+  assert.equal(h.get('git-changes').open,true);
+  assert.equal(h.document.activeElement,filter);
+  Object.assign(patch,{clientHeight:120,clientWidth:640,getBoundingClientRect:()=>({top:0,bottom:120})});
+  let top=0,shown=0;
+  line.scrollIntoView=()=>{top=20;shown++;};
+  line.getBoundingClientRect=()=>({top,bottom:top+18});
+  patch.children[0].getBoundingClientRect=()=>({top:0,bottom:15});
+  open();type('new');press('Enter');
+  assert.equal(observed,patch);
+  top=300;patch.clientWidth=290;
+  patch.handlers.scroll();
+  assert.equal(line.dataset.jump,'true');
+  assert.equal(top,20);
+  resize();
+  assert.equal(shown,2);
+  patch.clientWidth=810;top=-500;
+  resize();
+  assert.equal(top,20);
+  top=700;patch.handlers.scroll();
+  assert.equal(line.dataset.jump,undefined);
+  assert.equal(observed,null);
+  resize();
+  assert.equal(top,700);
 });

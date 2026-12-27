@@ -101,6 +101,12 @@ def run(binary, output):
         def shot(name):
             if output:
                 output.mkdir(parents=True, exist_ok=True)
+                # The DOM may have advanced several actions beyond the last
+                # presented frame on a busy software compositor.
+                driver.command("POST", "/execute/async", {
+                    "script": "const done=arguments[0]; requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))",
+                    "args": [],
+                })
                 time.sleep(0.35)
                 subprocess.run(["import", "-window", window(), str(output / (name + ".png"))], check=True)
 
@@ -167,6 +173,32 @@ def run(binary, output):
         check("document.querySelector('#git-position').textContent==='2 / 2'")
         click("#git-previous")
         check("document.querySelector('#git-position').textContent==='1 / 2'")
+        ctrl, enter = "\ue009", "\ue007"
+        driver.keys(ctrl, "g")
+        check("document.activeElement.id==='git-jump-query' && document.querySelectorAll('#git-jump-list [role=option]').length===2")
+        driver.keys("\ue015")  # Down
+        check("document.querySelector('#git-jump-count').textContent==='2 / 2'")
+        check("""(() => {
+            const d = document.querySelector('#git-jump'), box = d.getBoundingClientRect();
+            return box.height < 420 && d.scrollWidth <= d.clientWidth &&
+                d.contains(document.elementFromPoint(box.left + 12, box.top + 12));
+        })()""")
+        shot("jump")
+        driver.keys(enter)
+        check("document.activeElement.id==='git-patch' && document.querySelector('#git-position').textContent==='2 / 2'")
+        for query, selector in [("-26", ".remove[data-old='26']"), ("26", ".add[data-new='26']"),
+                                ("WORKING COPY", ".add[data-new='1']"), ("#2", ".hunk[data-current]")]:
+            driver.keys(ctrl, "g")
+            check("document.activeElement.id==='git-jump-query'")
+            driver.type("#git-jump-query", query)
+            driver.keys(enter)
+            check(f"""!document.querySelector('#git-jump').open && !!document.querySelector("#git-patch {selector}[data-jump]")""")
+        click("#git-jump-toggle")
+        driver.type("#git-jump-query", "15")
+        driver.keys(enter)
+        check("document.querySelector('#git-jump').open && !document.querySelector('#git-jump-list [role=option]')")
+        driver.keys("\ue00c")  # Escape
+        check("document.querySelector('#git-changes').open && !!document.querySelector('#git-patch .hunk[data-jump]')")
         click("#git-find-toggle")
         driver.type("#git-find-query", "WORKING COPY")
         check("document.querySelector('#git-find-count').textContent==='1/1'")
@@ -186,7 +218,6 @@ def run(binary, output):
 
         # Exercise the same path in two change groups and a file list longer
         # than the viewport. Only an explicit Enter may replace the preview.
-        ctrl, enter = "\ue009", "\ue007"
 
         def filter_paths(value):
             driver.keys(ctrl, "f")
