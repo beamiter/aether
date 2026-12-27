@@ -1992,9 +1992,19 @@ impl LiveBridge {
         Ok(())
     }
     pub fn close(&mut self, epoch: u32) -> Result<CloseStatus, String> {
+        self.close_with_handoff(epoch, |_| {})
+    }
+
+    fn close_with_handoff(
+        &mut self,
+        epoch: u32,
+        observe: impl FnOnce(&Session),
+    ) -> Result<CloseStatus, String> {
         self.check(epoch)?;
-        self.session.as_mut().unwrap().close()?;
-        let cleanup_pending = self.session.as_ref().unwrap().cleanup_pending();
+        let session = self.session.as_mut().unwrap();
+        session.close()?;
+        let cleanup_pending = session.cleanup_pending();
+        observe(session);
         self.soundtracks.clear();
         self.session.take();
         self.id.clear();

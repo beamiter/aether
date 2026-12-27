@@ -51,7 +51,7 @@ fn desktop_title_offer_and_stack_round_trip_on_both_shell_paths() {
         bridge.write(epoch, b"printf '\\033[23;2t'\n").unwrap();
         wait_title(&mut bridge, epoch, "aether title-v1 dark");
         assert_ne!(bridge.title_revision(epoch).unwrap(), edited);
-        bridge.close(epoch).unwrap();
+        close_shell_fixture(&mut bridge, epoch);
     }
 }
 
@@ -99,7 +99,7 @@ fn desktop_shell_background_matches_first_paint_and_respects_opt_out() {
                     "offer:title-v1:light"
                 },
             );
-            bridge.close(epoch).unwrap();
+            close_shell_fixture(&mut bridge, epoch);
         }
     }
 }

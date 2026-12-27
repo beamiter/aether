@@ -2,6 +2,22 @@ use super::*;
 
 mod jvide;
 
+// The runtime releases a PTY slot only after its child has been reaped.
+// Keep the ticket through teardown for fixtures that launch several shells.
+#[track_caller]
+fn close_shell_fixture(bridge: &mut LiveBridge, epoch: u32) {
+    bridge
+        .close_with_handoff(epoch, |session| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while session.cleanup_pending() {
+                assert!(Instant::now() < deadline, "PTY child cleanup timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(session.is_exited(), "PTY child was not reaped");
+        })
+        .unwrap();
+}
+
 #[test]
 fn phone_input_tracks_only_a_healthy_explicitly_parked_writer() {
     let mut bridge = LiveBridge::local_desktop();
@@ -36,7 +52,7 @@ fn phone_input_tracks_only_a_healthy_explicitly_parked_writer() {
     assert!(!bridge.phone_writable(&recovered));
     bridge.detach_local_tab(&recovered, true).unwrap();
     assert!(!bridge.phone_writable(&bridge.attachment(epoch).unwrap()));
-    bridge.close(epoch).unwrap();
+    close_shell_fixture(&mut bridge, epoch);
 
     let mut bridge = LiveBridge::local_desktop();
     let epoch = bridge
@@ -48,7 +64,7 @@ fn phone_input_tracks_only_a_healthy_explicitly_parked_writer() {
     assert!(bridge
         .phone_input(&detached, |_| panic!("explicitly detached"))
         .is_err());
-    bridge.close(epoch).unwrap();
+    close_shell_fixture(&mut bridge, epoch);
 }
 
 #[test]
@@ -1828,7 +1844,7 @@ fn queue_admission_is_bounded_atomic_and_epoch_scoped() {
     assert!(bridge.key(epoch, "a", false, false, false).is_err());
     bridge.key(next, "ArrowUp", false, false, false).unwrap();
     assert!(!bridge.session.as_ref().unwrap().input_idle());
-    bridge.close(next).unwrap();
+    close_shell_fixture(&mut bridge, next);
 }
 #[test]
 fn lifecycle_epoch_and_one_flight() {
@@ -1853,7 +1869,7 @@ fn lifecycle_epoch_and_one_flight() {
     let next = bridge.open(8, 64).unwrap();
     assert!(next > epoch);
     assert!(bridge.poll(epoch).is_err());
-    bridge.close(next).unwrap();
+    close_shell_fixture(&mut bridge, next);
 }
 #[test]
 fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_request() {
