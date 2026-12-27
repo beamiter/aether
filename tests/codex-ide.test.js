@@ -3846,3 +3846,102 @@ test('Match number waits for the GTK commit, dismisses only one layer and resets
  assert(!j.dialog.open);assert.equal(j.number.value,'');assert.equal(j.preview.textContent,'');
  assert.equal(get('find').value,'ok');
 });
+test('Find bookmarks confirmed messages once and intersects saved results with all other filters',()=>{
+ const h=harness(()=>assert.fail('bookmarks must stay local')), {get,api}=h;
+ api.render(view({entries:[
+  message(1,'Cache','user'),message(2,'Cache Cache cache'),message(3,'Cache'),
+  {...message(4,'build','activity'),details:'build\nCache',item_type:'commandExecution'},
+  message(0,'Cache','user'),
+ ]}));
+ const items=get('entries'),field=get('find'),star=get('find-bookmark'),saved=get('find-saved');
+ const list=get('find-list'),status=()=>get('find-status').textContent;
+ const alt=(k,options={})=>key(h,k,field,{altKey:true,...options});
+ get('input').value='keep';get('find-toggle').click();find(h,'Cache');
+ get('find-results-toggle').click();assert.equal(status(),'1 / 7');assert(saved.disabled);
+ key(h,'ArrowDown');key(h,'Enter');assert.equal(status(),'3 / 7');
+ const reply=list.children[1];
+ assert(key(h,'b',reply,{altKey:true}));assert(alt('B',{repeat:true}));
+ assert.equal(star.getAttribute('aria-pressed'),'true');
+ assert.equal(saved.textContent,'Saved 1');assert.equal(list.children[1],reply);
+ assert.match(reply.children[0].textContent,/^★ #1 · Reply · 2\/3$/);
+ key(h,'ArrowUp');key(h,'ArrowUp');assert(star.disabled);star.click();
+ assert.equal(saved.textContent,'Saved 1');
+ key(h,'ArrowUp');star.click();assert.equal(saved.textContent,'Saved 2');
+ assert(alt('s'));assert.equal(status(),'4 / 4');assert(items.children[3].open);
+ assert.equal(list.children.length,2);
+ find(h,'#last -in:question has:Cache Cache');assert.equal(status(),'1 / 4');
+ assert(alt('c'));assert.equal(status(),'1 / 3');
+ scope(h,'activity');assert.equal(status(),'1 / 1');assert(items.children[3].open);
+ scope(h,'all');assert.equal(status(),'3 / 3');
+ assert(alt('s'));assert.equal(status(),'4 / 4');assert.equal(saved.textContent,'Saved 2');
+ assert(alt('s'));assert(key(h,'g',field,{ctrlKey:true}));
+ assert.match(get('match-preview').textContent,/^★ #1 · Command/);
+ get('match-first').click();assert.equal(status(),'1 / 3');
+ key(h,'Enter');star.click();assert.equal(status(),'1 / 1');assert(items.children[3].open);
+ assert.equal(saved.textContent,'Saved 1');
+ get('find-clear').click();assert.equal(saved.getAttribute('aria-pressed'),'false');
+ assert.equal(get('input').value,'keep');assert(!items.children[3].open);
+});
+test('With Find empty, Saved browses one anchor per bookmarked message, including folded activities',()=>{
+ const h=harness(()=>assert.fail()),{get,api}=h;
+ api.render(view({entries:[message(1,'xx','user'),message(2,'xxx'),
+  {...message(3,'Run','activity'),details:'Run\nxx'}]}));
+ const items=get('entries'),saved=get('find-saved'),star=get('find-bookmark');
+ const status=()=>get('find-status').textContent;
+ items.scrollHeight=1100;items.scrollTop=175;
+ get('find-toggle').click();find(h,'x');star.click();get('find-prev').click();star.click();
+ assert(key(h,'Escape'));assert.equal(saved.textContent,'Saved 2');
+ get('find-toggle').click();saved.click();assert.equal(get('find').value,'');
+ assert.equal(status(),'1 / 2');assert(!get('find-clear').disabled);
+ assert(key(h,'F3',get('input'),{shiftKey:true}));assert.equal(status(),'2 / 2');
+ assert(items.children[2].open);assert(key(h,'Enter'));assert.equal(status(),'1 / 2');
+ find(h,'x');assert.equal(status(),'1 / 4');find(h,'');assert.equal(status(),'1 / 2');
+ get('find-jump').click();get('match-last').click();assert.equal(status(),'2 / 2');
+ items.scrollTop=880;assert(key(h,'Escape'));assert.equal(items.scrollTop,175);
+ get('find-toggle').click();saved.click();star.click();assert.equal(status(),'1 / 1');
+ star.click();assert.equal(status(),'No bookmarks');assert(star.disabled&&!saved.disabled);
+ saved.click();assert.equal(status(),'');assert(saved.disabled);
+});
+test('Bookmarks follow streaming IDs, reject stale presses and retire on eviction, replacement or session change',async()=>{
+ const h=harness(async name=>{assert.equal(name,'codex_ide_close');return null;}),{get,api}=h;
+ const render=(revision,entries,extra={})=>api.render(view({revision,entries,thread_id:'A',...extra}));
+ const first=message(2,'needle'),late=message(3,'needle');
+ const field=get('find'),saved=get('find-saved'),star=get('find-bookmark');
+ render(1,[first,late]);get('find-toggle').click();find(h,'needle');star.click();
+ const rich=message(2,'**needle** needle');
+ render(2,[message(1,'needle','user'),rich,late]);
+ assert.equal(get('find-status').textContent,'2 / 4');assert.equal(star.textContent,'★');
+ saved.click();assert.equal(get('find-status').textContent,'1 / 2');
+ render(3,[message(2,'changed'),late]);assert.equal(get('find-status').textContent,'No matches');
+ assert.equal(saved.textContent,'Saved 1');
+ render(4,[first,late]);assert.equal(get('find-status').textContent,'1 / 1');
+ saved.click();star.handlers.pointerdown();render(5,[late]);star.handlers.click({detail:1});
+ assert.equal(saved.textContent,'Saved 0');assert.equal(star.textContent,'☆');
+ star.handlers.keydown({key:' '});render(5,[first]);star.handlers.click({detail:0});
+ assert.equal(saved.textContent,'Saved 0');render(5,[late]);
+ star.click();get('find-close').click();render(6,[message(3,'needle','user')]);
+ assert.equal(saved.textContent,'Saved 0');
+ get('find-toggle').click();find(h,'needle');star.click();saved.click();
+ render(7,[late],{thread_id:'B'});assert.equal(saved.textContent,'Saved 0');
+ assert.equal(field.value,'');assert.equal(get('find-options-status').textContent,'');
+ get('find-toggle').click();find(h,'needle');star.click();
+ render(8,[late],{thread_id:'B',root:'/other'});assert(saved.disabled);
+ get('find-toggle').click();find(h,'needle');star.click();
+ await get('close').click();assert.equal(saved.textContent,'Saved 0');
+});
+test('Bookmark shortcuts respect GTK composition and preserve scope and options when browsing without a query',t=>{
+ const h=harness(()=>assert.fail()),{get,api}=h;
+ const field=get('find'),star=get('find-bookmark'),saved=get('find-saved');
+ const alt=(k,options={})=>key(h,k,field,{altKey:true,...options});
+ api.render(view({entries:[message(1,'编译','user'),message(2,'编译')]}));
+ get('find-toggle').click();find(h,'编译');assert(alt('b'));key(h,'Enter');star.click();
+ assert(!alt('s',{ctrlKey:true}));assert(!alt('b',{shiftKey:true}));
+ assert(!key(h,'b',get('input'),{altKey:true}));assert(!alt('b',{isComposing:true}));
+ star.handlers.pointerdown();field.handlers.compositionstart();find(h,'编');
+ field.handlers.compositionend({data:''});assert(!alt('s')&&!alt('b'));assert(star.disabled&&saved.disabled);
+ find(h,'编译');t.mock.timers.tick(200);star.handlers.click({detail:1});assert.equal(saved.textContent,'Saved 2');
+ get('find-clear').click();scope(h,'assistant');get('find-word').click();
+ assert(alt('s'));assert.equal(get('find-status').textContent,'1 / 1');assert(alt('s'));
+ assert.equal(get('find-scope').value,'assistant');assert.equal(get('find-word').getAttribute('aria-pressed'),'true');
+ assert.equal(get('find-status').textContent,'');
+});

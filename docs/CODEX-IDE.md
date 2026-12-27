@@ -92,6 +92,30 @@ Both endpoints must be loaded and in ascending order. The numbers follow
 the loaded questions and may change when older history loads. Use `##3`,
 `##last` or `##2..5` to search for the literal text.
 
+### Bookmark messages in this conversation
+
+While searching, choose **☆** or press Alt+B in Find or on the selected
+result to bookmark the current message. **★** marks a saved message in
+Results and in the jump preview. Press Alt+B again to remove it. One
+bookmark covers all occurrences in the message. Pending prompts cannot
+be bookmarked.
+
+Choose **Saved** or press Alt+S to search just the bookmarked messages.
+The number beside **Saved** counts all bookmarks in the conversation.
+The **#** counter counts matches after applying your query and scope.
+For example, use `in:reply Cache` with **Saved** to revisit each mention
+of Cache in bookmarked replies.
+
+To browse all bookmarks, clear Find and choose **Saved** with the field
+empty. Enter and Shift+Enter move between messages. Ctrl+G opens the
+number picker with **First** and **Last**. Use **Results** to see snippets,
+or Alt+Enter to stay at a message and leave Find.
+
+Bookmarks survive clearing Find, streaming replies and loading earlier
+turns. They stay in memory for the current conversation. A message loses
+its bookmark if it leaves the loaded history. Switching conversations or
+projects, or closing the session, clears all bookmarks.
+
 ### Narrow a search by message
 
 Put filters after an optional question range, before the text to

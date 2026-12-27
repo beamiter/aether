@@ -245,6 +245,35 @@ EXERCISE = r"""
   get('find-earlier').focus({preventScroll:true});
   get('find-earlier').click();
   checkResult('#1 · Reply · 1/190');
+  const star = get('find-bookmark'), saved = get('find-saved');
+  const alt = key => findKey(key, {altKey:true});
+  query.setSelectionRange(2,5,'backward');
+  check(alt('b') && star.getAttribute('aria-pressed') === 'true' &&
+        resultList.firstElementChild.querySelector('small').textContent.startsWith('★ ') &&
+        query.selectionStart === 2 && query.selectionEnd === 5 && query.selectionDirection === 'backward',
+        'bookmark lost the selection or failed to label the message');
+  findKey('ArrowDown');
+  findKey('ArrowDown');
+  star.click();
+  check(alt('s') && saved.getAttribute('aria-pressed') === 'true' &&
+        saved.textContent === 'Saved 2' && resultList.children.length === 2 &&
+        get('find-status').textContent === '191 / 380' && document.activeElement === query,
+        'saved results lost the selected message or counted occurrences as bookmarks');
+  for (const control of [star, saved]) {
+    const rect = control.getBoundingClientRect();
+    check(rect.width > 20 && rect.right <= panel.getBoundingClientRect().right &&
+          get('find-bar').scrollWidth <= get('find-bar').clientWidth + 1, 'bookmark controls clipped');
+  }
+  search('', 2);
+  check(findKey('F3') && items.children[5].dataset.findCurrent === 'true' &&
+        findKey('g',{ctrlKey:true}) && destination.textContent.startsWith('★ #3'),
+        'bookmark browse or numeric preview lost the saved message');
+  get('match-first').click();
+  check(items.children[1].dataset.findCurrent === 'true', 'first bookmark selected the wrong reply');
+  check(alt('s') && saved.textContent === 'Saved 2' && !get('find-status').textContent,
+        'turning off bookmark browsing left an active search');
+  search('in:reply has:Review long reply body', 15200);
+  get('find-results-toggle').click();
   resultList.children[2].click();
   check(results.hidden && items.children[5].dataset.findCurrent === 'true' &&
         document.activeElement === query && input.value === draftAtSearch, 'result click lost the query or draft');
@@ -260,7 +289,7 @@ EXERCISE = r"""
   query.value = '#last 类型：';
   query.dispatchEvent(new InputEvent('input', {isComposing:true}));
   query.dispatchEvent(new CompositionEvent('compositionend', {data:''}));
-  check(get('find-go').disabled && word.disabled && sensitive.disabled && get('find-status').textContent === '1 / 1' &&
+  check(get('find-go').disabled && word.disabled && sensitive.disabled && star.disabled && saved.disabled && get('find-status').textContent === '1 / 1' &&
         !query.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})),
         'GTK preedit changed the active search or dismissed Find');
   query.value = '#last in:command has:needle';

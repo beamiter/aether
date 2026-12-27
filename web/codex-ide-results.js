@@ -74,13 +74,13 @@ export function installConversationResults(document, get, {jump, toggle}) {
     if (earlier.disabled !== !first) earlier.disabled = !first;
     if (later.disabled !== (end === length)) later.disabled = end === length;
     for (let i = first; i < end; i++) {
-      const {row, question} = hits[i], {matches} = row;
+      const {row, question, saved} = hits[i], {matches} = row;
       const selected = i === index, at = selected ? ordinal : 0;
       let view = views.get(matches);
       if (view?.ordinal !== at) view = create(matches, at);
       view.index = i;
       const position = matches.count > 1 ? ' · ' + (at + 1) + '/' + matches.count : '';
-      setLabel(view.title, (question ? '#' + question + ' · ' : '') + label(row) + position);
+      setLabel(view.title, (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) + position);
       if (view.selected !== selected) {
         view.selected = selected;
         view.node.setAttribute('aria-current', String(selected));

@@ -30,13 +30,13 @@ export function installMatchJump(document, get, lookup, jump) {
       current = null;
       return;
     }
-    const {row, offset, question} = lookup(at);
+    const {row, offset, question, saved} = lookup(at);
     const ordinal = at - offset, matches = row.matches;
     if (at === current?.at && current.matches === matches && current.question === question &&
         current.ordinal === ordinal) return;
     current = {at, matches, ordinal, question};
     const title = document.createElement('small');
-    title.textContent = (question ? '#' + question + ' · ' : '') + label(row) +
+    title.textContent = (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) +
       ' · ' + (ordinal + 1) + '/' + matches.count;
     preview.replaceChildren(title, excerpt(document, matches, ordinal));
   }
