@@ -128,9 +128,9 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
     driver.type("#files-follow-terminal", "\ue00d")
     wait(lambda: files()["following"], "Continuous directory follow did not turn on")
     change_directory(child)
-    show(child, observed["view"], "scoped.bin")
-    if "scoped.bin" not in files()["selected"]:
-        driver.click('#files-entries option[value="scoped.bin"]')
+    followed = show(child, observed["view"], "scoped.bin")
+    assert not followed["selected"], followed
+    driver.click('#files-entries option[value="scoped.bin"]')
     wait(lambda: driver.execute("return !document.querySelector('#files-copy').disabled"), "Scoped copy is disabled")
     driver.type("#files-copy", "\ue007")
     wait(lambda: files()["idle"] and "Copied 1 entry" in files()["status"], "Scoped file was not copied")
@@ -138,6 +138,7 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
     change_directory(changed)
     another = show(changed, entry="changed.txt")
     assert another["view"] != observed["view"] and observed["view"] in another["projects"]
+    assert not another["selected"], another
     driver.click(f'#files-projects option[value="{manual_view}"]')
     assert not show(manual, manual_view)["following"]
     driver.type("#files-paste", "\ue007")
@@ -155,7 +156,8 @@ def exercise_follow(driver, owned, *, legacy_helper=False):
     print(json.dumps({
         "case": "PRODUCT.SSH.FILES.FOLLOW.NATIVE.001",
         "result": "passed",
-        "checks": ["kernel cwd over OSC 7", "exact within-root follow", "clipboard survives root change",
+        "checks": ["kernel cwd over OSC 7", "exact within-root follow", "no implicit selection after follow",
+                   "clipboard survives root change",
                    "cross-host copy from the original scope", "manual project remains independent",
                    "active SSH host selection", "focused F5 refresh"],
     }), flush=True)

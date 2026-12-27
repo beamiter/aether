@@ -1337,6 +1337,7 @@ def exercise_workspace(driver, binary, host_id, store):
                     options:Array.from(el('conversation').options,o=>o.textContent),
                     hits:el('hits').childElementCount, text:el('text').textContent,
                     source:el('source').textContent, anchor:el('anchor').textContent,
+                    query:el('query').value, row:el('row').textContent, coverage:el('coverage').textContent,
                     open:!el('document').hidden, busy:el('refresh').disabled,
                     next:!el('next').disabled, more:!el('more').hidden,
                     connectReady:!el('connect').hidden && !el('host-id').disabled
@@ -1344,7 +1345,8 @@ def exercise_workspace(driver, binary, host_id, store):
         """)
     def disconnected():
         current = state()
-        return current["connectReady"] and not current["source"] and not current["open"] and not current["text"]
+        return (current["connectReady"] and len(current["options"]) == 1
+                and not any(current[key] for key in ("source", "open", "text", "query", "row", "anchor", "hits", "coverage")))
 
     driver.click("#ssh-workspace > summary")
     driver.type("#rws-alias", "aether-qa")
