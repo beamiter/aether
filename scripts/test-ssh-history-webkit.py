@@ -272,10 +272,36 @@ def exercise(driver,owned,backend,legacy_navigation=False):
              'bounded 10,000-row archive after SSH rollover')
         beginning=state()['text'].splitlines()[0]
         assert beginning.startswith('edge-row-') and 0<int(beginning[9:])<10560-10000, beginning
+
+        def cross_window(down):
+            def visible_row():
+                return driver.execute(r"""
+                    const grid=document.getElementById('history-viewport');
+                    const rows=document.getElementById('history-output').value.split('\n');
+                    const height=parseFloat(document.documentElement.style.getPropertyValue('--terminal-cell-height'))||24;
+                    const index=Math.floor(grid.scrollTop/height);
+                    return {text:rows[index],stride:Math.floor(grid.clientHeight/height)-1,
+                      focused:document.activeElement===grid};
+                """)
+
+            driver.execute("""
+                const grid=document.getElementById('history-viewport');
+                grid.scrollTop=arguments[0]?grid.scrollHeight:0;
+            """,[down])
+            before=visible_row()
+            assert before['focused'] and before['stride']>0 and before['text'].startswith('edge-row-'),before
+            expected=int(before['text'][9:])+(1 if down else -1)*before['stride']
+            driver.keys('\ue00f' if down else '\ue00e')
+            driver.command('DELETE','/actions')
+            wait(lambda:(view:=visible_row())['focused'] and view['text']==f'edge-row-{expected:05}',
+                 'Page Down crossed the first SSH window' if down else 'Page Up crossed the last SSH window')
+
+        cross_window(True)
         driver.type('#history-latest','\ue007')
         wait(lambda:'–10000 of 10000 ' in state()['label'],'newest page after SSH rollover')
         ending=state()['text'].splitlines()[-1]
         assert ending.startswith('edge-row-') and int(ending[9:])==int(beginning[9:])+9999, (beginning,ending)
+        cross_window(False)
     driver.type('#history-back-live','\ue007')
     driver.type('#return-to-local-view','\ue007')
     wait(lambda:state()['writable'] and not state().get('remote'),'return to local view')
@@ -299,7 +325,8 @@ def exercise(driver,owned,backend,legacy_navigation=False):
         checks.append('full responses and unavailable controls with an older helper or owner')
     else:
         checks.extend(['same-page SSH receipts','Unicode whole words and combining marks','oldest/newest jumps and exact total',
-                       'empty archive and exact retained endpoints after 10560 rows on a second SSH PTY'])
+                       'empty archive and exact retained endpoints after 10560 rows on a second SSH PTY',
+                       'Page Down and Page Up cross both retained SSH archive window edges'])
     print(json.dumps({'sparse_search_requests':sparse_requests,'supplementary_query_native_entries':len(supplementary_entries),
                       'case':'PRODUCT.SSH.HISTORY.NATIVE.001','result':'passed','backend':backend,
                       'local':local,'first':first,'second':second,'checks':checks}),flush=True)

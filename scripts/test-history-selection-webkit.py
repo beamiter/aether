@@ -54,7 +54,7 @@ def read_status():
 try:
     tty.setraw(0)
     os.write(1, b'\x1b[3J\x1b[2J\x1b[H')
-    if (root / 'sparse-keys').is_file():
+    if (root / 'large-archive').is_file():
         for start in range(0, 65536, 256):
             batch = []
             for number in range(start, start + 256):
@@ -66,18 +66,20 @@ try:
         # Wait until the PTY has processed the complete burst.
         os.write(1, b'\x1b[5n')
         read_status()
-        publish(1)
-        raise SystemExit(0)
-    for number in range(278):
-        line = f'aether-archive-{number:04}'
-        if number in (152, 154):
-            line += ' 中'
-        else:
-            line += ' OK' if number == 153 else ' artifact cache contents ready'
-        if number % 23 == 0:
-            line += ' ' + 'wrap-geometry-' * 9
-        # Copy and reflow cross both styled ASCII and wide Unicode archive rows.
-        os.write(1, ('\x1b[32m' + line + '\x1b[0m\r\n').encode())
+        if (root / 'sparse-keys').is_file():
+            publish(1)
+            raise SystemExit(0)
+    else:
+        for number in range(278):
+            line = f'aether-archive-{number:04}'
+            if number in (152, 154):
+                line += ' 中'
+            else:
+                line += ' OK' if number == 153 else ' artifact cache contents ready'
+            if number % 23 == 0:
+                line += ' ' + 'wrap-geometry-' * 9
+            # Copy and reflow cross both styled ASCII and wide Unicode archive rows.
+            os.write(1, ('\x1b[32m' + line + '\x1b[0m\r\n').encode())
     publish(0)
     bound = time.monotonic() + 85
     while not (root / 'start-live').exists():
@@ -355,6 +357,97 @@ def search_same_page(driver, wait, env):
         driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set; delete window.historySearchSamples;')
 
 
+def page_keys(driver, wait, owned, producer):
+    """Cross archive windows by source while the live PTY handles status queries."""
+    driver.execute("""
+        const callbacks = window.__TAURI_INTERNALS__.callbacks, register = callbacks.set;
+        const test = window.archiveKeys = {reads:0, keys:[]};
+        callbacks.set = function(id, handler) {
+            return register.call(this, id, reply => {
+                const page = typeof reply === 'string' && reply.startsWith('{') ? JSON.parse(reply) : null;
+                if (!page?.rows || !page.text?.includes('stream-row-')) return handler(reply);
+                test.reads++;
+                const deliver = () => {
+                    test.rows = page.rows.map(row => Number(row.source.row));
+                    test.total = page.total_rows;
+                    return handler(reply);
+                };
+                if (!test.hold) return deliver();
+                test.hold = false;
+                test.release = deliver;
+            });
+        };
+        document.addEventListener('keydown', event => {
+            if (event.isTrusted && event.target.id === 'history-viewport' && !event.repeat &&
+                (event.key === 'PageUp' || event.key === 'PageDown')) test.keys.push(event.key);
+        }, true);
+    """)
+
+    def state():
+        return driver.execute("""
+            const test = window.archiveKeys, get = id => document.getElementById(id);
+            const grid = get('history-viewport'), canvas = get('history-canvas');
+            const height = parseFloat(document.documentElement.style.getPropertyValue('--terminal-cell-height')) || 24;
+            const index = Math.floor(grid.scrollTop/height), first = Number(canvas.dataset.firstRow);
+            return {
+                source:test.rows?.[index], last:test.rows?.at(-1), total:test.total,
+                stride:Math.floor(grid.clientHeight/height)-1, reads:test.reads, keys:test.keys,
+                top:grid.scrollTop, end:grid.scrollHeight-grid.clientHeight, left:grid.scrollLeft,
+                outer:get('terminal-history').scrollTop, focused:document.activeElement === grid,
+                painted:first <= index && index < first + parseFloat(canvas.style.height)/height
+            };
+        """)
+
+    def press(*keys):
+        codes = {'up': '\ue00e', 'down': '\ue00f'}
+        actions = [{'type': phase, 'value': codes[key]} for key in keys for phase in ('keyDown', 'keyUp')]
+        driver.command('POST', '/actions', {'actions': [{'type': 'key', 'id': 'archive', 'actions': actions}]})
+
+    driver.click('#show-history')
+    wait(lambda: (s := state()).get('source') and s['focused'], 'opening History did not focus the archive grid')
+    driver.execute("""
+        const grid = document.getElementById('history-viewport');
+        grid.scrollIntoView({block:'center'});
+        grid.scrollTop = 0;
+        grid.scrollLeft = 36;
+        window.archiveKeys.hold = true;
+    """)
+    start = wait(lambda: (s := state())['focused'] and s['painted'] and not s['top'] and s, 'focused archive')
+    assert start['total'] > 50000 and start['stride'] > 0
+    press('up')
+    wait(lambda: driver.execute('return Boolean(window.archiveKeys.release)'), 'Page Up did not read an earlier window')
+    press('up', 'down')
+    held = state()
+    assert held['keys'] == ['PageUp', 'PageUp', 'PageDown'] and held['source'] == start['source']
+    (owned / 'start-live').touch()
+    wait(lambda: producer()['replies'] >= 5, 'PTY stopped while the archive read was pending')
+    driver.execute('window.archiveKeys.release(); delete window.archiveKeys.release')
+
+    def reached(row):
+        view = wait(lambda: (s := state())['source'] == row and s['painted'] and s['focused'] and s,
+                    f'archive did not reach source {row}')
+        assert view['outer'] == start['outer'] and view['left'] == start['left']
+        return view
+
+    earlier = reached(start['source'] - start['stride'])
+    press('up')
+    inside = reached(earlier['source'] - earlier['stride'])
+    assert inside['reads'] == earlier['reads'] == start['reads'] + 1
+    driver.execute("const grid = document.getElementById('history-viewport'); grid.scrollTop = grid.scrollHeight")
+    edge = wait(lambda: (s := state())['top'] == s['end'] and s['painted'] and s, 'last row in the earlier window')
+    wait(lambda: producer()['replies'] >= 35, 'PTY stopped before Page Down')
+    press('down')
+    later = reached(edge['source'] + edge['stride'])
+    assert later['reads'] == earlier['reads'] + 1 and later['top'] < later['end']
+    assert later['keys'] == ['PageUp', 'PageUp', 'PageDown', 'PageUp', 'PageDown']
+    count = producer()['replies']
+    wait(lambda: producer()['replies'] > count, 'archive keys reached the PTY')
+    (owned / 'finish-live').touch()
+    wait((owned / 'tail-written').is_file, 'producer did not write the tail')
+    driver.execute('delete window.__TAURI_INTERNALS__.callbacks.set')
+    return {'output_rows': 65536, 'status_replies': count, 'positions': [start, earlier, inside, edge, later]}
+
+
 def parked_zoom(driver, wait, env, owned, producer):
     """Keep an archive source while another tab changes both font and terminal width."""
     driver.execute("""
@@ -482,8 +575,10 @@ def run(args):
             directory = owned / name
             directory.mkdir(mode=0o700)
             env[name] = str(directory)
-        if args.sparse_keys:
-            (owned / 'sparse-keys').touch()
+        if args.sparse_keys or args.page_keys:
+            (owned / 'large-archive').touch()
+            if args.sparse_keys:
+                (owned / 'sparse-keys').touch()
             settings = Path(env['XDG_CONFIG_HOME']) / 'aether/appearance.json'
             settings.parent.mkdir(mode=0o700)
             settings.write_text(json.dumps({'theme': 'aether-default', 'preferences': {
@@ -596,10 +691,13 @@ def run(args):
             driver.click('#send')
             initial = wait(producer, 'real PTY producer did not finish archive setup')
             assert initial['tty'].startswith('/dev/pts/')
-            if args.parked_zoom or args.sparse_keys:
+            if args.parked_zoom or args.sparse_keys or args.page_keys:
                 if args.parked_zoom:
                     case = 'PRODUCT.HISTORY.PARKED.ZOOM'
                     details = parked_zoom(driver, wait, env, owned, producer)
+                elif args.page_keys:
+                    case = 'PRODUCT.HISTORY.PAGE.KEYS'
+                    details = page_keys(driver, wait, owned, producer)
                 else:
                     assert initial['replies'] == 1
                     case = 'PRODUCT.HISTORY.SPARSE.KEYS'
@@ -776,5 +874,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     journey = parser.add_mutually_exclusive_group()
     journey.add_argument('--sparse-keys', action='store_true', help='check rapid F3 steps in 65,536 colored output rows')
+    journey.add_argument('--page-keys', action='store_true', help='page through 65,536 colored rows during live output')
     journey.add_argument('--parked-zoom', action='store_true', help='restore an archive after zooming another split pane')
     run(parser.parse_args())

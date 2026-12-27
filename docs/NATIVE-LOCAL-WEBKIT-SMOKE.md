@@ -218,6 +218,15 @@ presses F3 eight times without waiting between matches, then retraces those
 steps with Shift+F3. It checks all 16 trusted key presses, the exact reply
 order and the selected line numbers at both ends.
 
+For keyboard browsing, use `--page-keys` with another output directory.
+The same 65,536 colored lines seed the archive. Opening History must
+focus the grid. The driver holds the first real Page Up reply while it
+presses Page Up and Page Down and starts continuous output in the PTY.
+It checks the source row after the reversal, the next step without a
+second read, and a Page Down past the old window edge after at least
+35 terminal status replies. Neither the horizontal scroll position nor
+the panel around the grid should move.
+
 For the same archive across a tab switch, add `--parked-zoom` with a
 fresh output directory. The test pauses four pixels into a 24-pixel
 row, closes History and switches tabs. Output continues in the first
@@ -238,7 +247,9 @@ independent SSH PTYs. The archive buttons must jump to the earliest page
 and return to the bottom of the newest page with the grid focused.
 On the second SSH PTY the fixture clears history, verifies an empty page,
 then writes 10,560 numbered rows. The first and last retained row numbers
-must differ by exactly 9,999 after the archive rolls over.
+must differ by exactly 9,999 after the archive rolls over. Page Down
+from the first window and Page Up from the last window must each cross
+an archive boundary with the expected row number and the grid focused.
 The `sparse_search_requests` pair counts the native
 search replies needed to find the oldest numbered row and to confirm
 an absent query in a 4,200-row log. It verifies acknowledged pages through
