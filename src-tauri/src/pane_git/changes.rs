@@ -182,7 +182,12 @@ fn text(bytes: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(bytes).map_err(|_| "No UTF-8 preview for this file.".into())
 }
 
-fn preview(root: &Path, file: &Change, against_main: bool) -> Result<(String, bool), String> {
+fn preview(
+    root: &Path,
+    file: &Change,
+    against_main: bool,
+    context: u8,
+) -> Result<(String, bool), String> {
     if file.kind == Kind::Conflict {
         return Err("Unresolved merge conflict. Review both sides in your editor.".into());
     }
@@ -197,7 +202,8 @@ fn preview(root: &Path, file: &Change, against_main: bool) -> Result<(String, bo
             "--no-textconv",
             "--no-color",
             "--no-renames",
-            "--unified=3",
+            "--inter-hunk-context=0",
+            &format!("--unified={context}"),
         ]);
         if file.kind == Kind::Staged {
             command.arg("--cached");
@@ -243,14 +249,26 @@ fn preview(root: &Path, file: &Change, against_main: bool) -> Result<(String, bo
     let diff = similar::TextDiff::configure()
         .timeout(Duration::from_millis(200))
         .diff_lines(before, after);
-    let patch = diff.unified_diff().context_radius(3).to_string();
+    let patch = diff
+        .unified_diff()
+        .context_radius(usize::from(context))
+        .to_string();
     if patch.len() > PATCH_LIMIT {
         return Err("Diff exceeds the 512 KiB preview limit.".into());
     }
     Ok((patch, oid.is_some()))
 }
 
-fn read(root: &Path, id: Option<String>, against_main: bool) -> Result<Review, String> {
+fn read(
+    root: &Path,
+    id: Option<String>,
+    against_main: bool,
+    context_lines: Option<u8>,
+) -> Result<Review, String> {
+    let context = context_lines.unwrap_or(3);
+    if !matches!(context, 0 | 3 | 10 | 30 | 100) {
+        return Err("Unsupported diff context size.".into());
+    }
     let mut review = status(root)?;
     let file = match id {
         Some(id) => Some(
@@ -264,7 +282,7 @@ fn read(root: &Path, id: Option<String>, against_main: bool) -> Result<Review, S
     };
     if let Some(file) = file {
         review.selected = Some(file.id.clone());
-        match preview(root, file, against_main) {
+        match preview(root, file, against_main, context) {
             Ok((patch, has_main)) => {
                 review.patch = patch;
                 review.has_main = has_main;
@@ -281,6 +299,7 @@ pub(crate) async fn local_git_changes<R: tauri::Runtime>(
     owner: Attachment,
     file_id: Option<String>,
     against_main: bool,
+    context_lines: Option<u8>,
     sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<Review, String> {
     crate::require_terminal_window(&window)?;
@@ -300,9 +319,11 @@ pub(crate) async fn local_git_changes<R: tauri::Runtime>(
     let cwd = location().await?;
     let directory = find_git_dir(&cwd).ok_or("The current directory is not a Git repository.")?;
     let root = directory.parent().ok_or(CHANGED)?.to_owned();
-    let result = tauri::async_runtime::spawn_blocking(move || read(&root, file_id, against_main))
-        .await
-        .map_err(|_| "Git review unavailable.")??;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        read(&root, file_id, against_main, context_lines)
+    })
+    .await
+    .map_err(|_| "Git review unavailable.")??;
     if location().await? != cwd {
         return Err(CHANGED.into());
     }
@@ -355,11 +376,11 @@ mod tests {
         exec(root, &["add", "tracked"]);
         fs::write(root.join("tracked"), "worktree\n").unwrap();
         let index = fs::read(root.join(".git/index")).unwrap();
-        let review = read(root, None, false).unwrap();
+        let review = read(root, None, false, None).unwrap();
         assert_eq!(review.files.len(), 2);
         assert_eq!(review.files[0].kind, Kind::Unstaged);
         assert!(review.patch.contains("-staged\n+worktree"));
-        let staged = read(root, Some(review.files[1].id.clone()), false).unwrap();
+        let staged = read(root, Some(review.files[1].id.clone()), false, None).unwrap();
         assert!(staged.patch.contains("-before\n+staged"));
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
     }
@@ -376,18 +397,88 @@ mod tests {
         exec(root, &["checkout", "-qb", "topic", "HEAD~1"]);
         fs::create_dir_all(root.join("tools")).unwrap();
         fs::write(root.join(path), "new\n").unwrap();
-        let review = read(root, None, false).unwrap();
+        let review = read(root, None, false, None).unwrap();
         assert_eq!(review.branch, "topic");
         assert_eq!(review.files[0].kind, Kind::Untracked);
         assert!(review.has_main && review.patch.contains("+new"));
-        let compare = read(root, review.selected.clone(), true).unwrap();
+        let compare = read(root, review.selected.clone(), true, None).unwrap();
         assert!(compare.patch.contains("-old\n+new"));
         assert!(run(git(root).unwrap().arg("diff"), 1024)
             .unwrap()
             .is_empty());
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "new\n");
         fs::remove_file(root.join(path)).unwrap();
-        assert!(read(root, review.selected, false).is_err());
+        assert!(read(root, review.selected, false, None).is_err());
+    }
+
+    #[test]
+    fn context_presets_preserve_the_change_and_bound_both_sides() {
+        let dir = repository();
+        let root = dir.path();
+        let path = root.join("tracked");
+        let before: String = (1..=241).map(|n| format!("line {n}\n")).collect();
+        fs::write(&path, &before).unwrap();
+        exec(root, &["add", "tracked"]);
+        commit(root);
+        let after = before.replace("line 121\n", "edited\n");
+        fs::write(&path, &after).unwrap();
+        exec(root, &["add", "tracked"]);
+        fs::write(&path, after.replace("edited", "working")).unwrap();
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let base = read(root, None, false, None).unwrap();
+        for item in &base.files {
+            for radius in [0, 3, 10, 30, 100] {
+                let review = read(root, Some(item.id.clone()), false, Some(radius)).unwrap();
+                assert_eq!(review.selected.as_ref(), Some(&item.id));
+                assert_eq!(
+                    review.patch.lines().filter(|l| l.starts_with(' ')).count(),
+                    2 * usize::from(radius)
+                );
+                let edit = if item.kind == Kind::Staged {
+                    "-line 121\n+edited"
+                } else {
+                    "-edited\n+working"
+                };
+                assert!(review.patch.contains(edit));
+                if radius == 3 && item.kind == Kind::Unstaged {
+                    assert_eq!(review.patch, base.patch);
+                }
+            }
+        }
+        for radius in [1, 2, 9, 31, 101, 255] {
+            assert!(read(root, None, false, Some(radius)).is_err());
+        }
+        assert_eq!(index, fs::read(root.join(".git/index")).unwrap());
+    }
+
+    #[test]
+    fn main_comparison_can_expand_or_collapse_the_gap_between_edits() {
+        let dir = repository();
+        let root = dir.path();
+        let path = root.join("example.txt");
+        let middle = "unchanged\n".repeat(24);
+        fs::write(&path, format!("first\n{middle}last\n")).unwrap();
+        exec(root, &["add", "example.txt"]);
+        commit(root);
+        exec(root, &["checkout", "-qb", "topic", "HEAD~1"]);
+        let working = format!("begin\n{middle}end\n");
+        fs::write(&path, &working).unwrap();
+        let base = read(root, None, false, None).unwrap();
+        assert!(base.has_main);
+        for (radius, blocks, lines) in
+            [(0, 2, 0), (3, 2, 6), (10, 2, 20), (30, 1, 24), (100, 1, 24)]
+        {
+            let review = read(root, base.selected.clone(), true, Some(radius)).unwrap();
+            assert!(review.has_main);
+            assert_eq!(
+                review.patch.lines().filter(|l| l.starts_with("@@")).count(),
+                blocks
+            );
+            assert_eq!(review.patch.matches(" unchanged\n").count(), lines);
+            assert!(review.patch.contains("-first\n+begin"));
+            assert!(review.patch.contains("-last\n+end"));
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), working);
     }
 
     #[test]
@@ -396,19 +487,25 @@ mod tests {
         let root = dir.path();
         let name = "-[x] 中文\nfile";
         fs::write(root.join(name), "<script>\n").unwrap();
-        let review = read(root, None, false).unwrap();
+        let review = read(root, None, false, None).unwrap();
         assert_eq!(review.files.len(), 1);
         assert!(!review.files[0].path.contains('\n'));
         assert!(review.patch.contains("+<script>"));
         assert!(!review.has_main);
-        assert!(read(root, Some("../secrets".into()), false).is_err());
+        assert!(read(root, Some("../secrets".into()), false, None).is_err());
         fs::write(root.join(name), [0, 1, 2]).unwrap();
-        assert!(read(root, None, false).unwrap().message.contains("Binary"));
+        assert!(read(root, None, false, None)
+            .unwrap()
+            .message
+            .contains("Binary"));
         fs::write(root.join(name), vec![b'a'; FILE_LIMIT + 1]).unwrap();
-        assert!(read(root, None, false).unwrap().message.contains("limit"));
+        assert!(read(root, None, false, None)
+            .unwrap()
+            .message
+            .contains("limit"));
         fs::remove_file(root.join(name)).unwrap();
         std::os::unix::fs::symlink("tracked", root.join(name)).unwrap();
-        let link = read(root, None, false).unwrap();
+        let link = read(root, None, false, None).unwrap();
         assert!(link.patch.is_empty() && !link.message.is_empty());
     }
 }
