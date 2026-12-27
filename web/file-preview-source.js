@@ -17,26 +17,34 @@ function lastCharacterStart(text) {
   return text.length - (/[\udc00-\udfff]/.test(text.at(-1)) && text.length > 1 ? 2 : 1);
 }
 
-// Yield offsets in the exact displayed text. Callers can stop at their
-// own result limit, including a single budget shared by many notebook cells.
-export function* literalRanges(text, query, matchCase = false, wholeWord = false) {
-  if (!query || query.length > text.length) return;
+// Compile a nonempty query once across many independent lines or messages.
+// Capture 1, when present, is a leading delimiter outside the match. Rewind
+// after a global hit to reuse trailing punctuation, e.g. "x." in "x.x.".
+export function compileLiteral(query, {matchCase = false, wholeWord = false, global = true} = {}) {
+  if (!query) throw new RangeError('Empty literal');
   const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // WebKit can split astral letters in Unicode lookbehind. Consume
   // the leading delimiter in the forward direction and omit it from
   // the hit. Test the boundary before matching a long literal.
-  const last = lastCharacterStart(query);
+  const last = wholeWord && lastCharacterStart(query);
   const left = wholeWord && WORD.test(String.fromCodePoint(query.codePointAt(0)));
   const right = wholeWord && WORD.test(query.slice(last));
   const prefix = left ? '(^|[^\\p{L}\\p{M}\\p{N}_])' : '';
   const suffix = right ? '(?![\\p{L}\\p{M}\\p{N}_])' : '';
-  const pattern = new RegExp(prefix + literal + suffix, matchCase ? 'gu' : 'giu');
+  const pattern = new RegExp(prefix + literal + suffix, (global ? 'g' : '') + (matchCase ? 'u' : 'iu'));
+  return {pattern, rewind:left && !right && global ? query.length - last : 0};
+}
+
+// Yield offsets in the exact displayed text. Callers can stop at their
+// own result limit, including a single budget shared by many notebook cells.
+export function* literalRanges(text, query, matchCase = false, wholeWord = false) {
+  if (!query || query.length > text.length) return;
+  const {pattern, rewind} = compileLiteral(query, {matchCase, wholeWord});
   let match;
   while ((match = pattern.exec(text))) {
-    const start = match.index + (left ? match[1].length : 0);
+    const start = match.index + (match[1]?.length ?? 0);
     yield {start, end: pattern.lastIndex};
-    // The final punctuation may delimit the next hit, e.g. "x." in "x.x.".
-    if (left && !right) pattern.lastIndex = start + last;
+    if (rewind) pattern.lastIndex -= rewind;
   }
 }
 
