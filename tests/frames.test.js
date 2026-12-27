@@ -1086,8 +1086,11 @@ test('admitted sparse backgrounds reuse fillStyle across spans and preserve inte
 });
 
 function atlasModel(){
-  let textureInk=0;
-  const document={fonts:{status:'loaded',addEventListener(){}},createElement:()=>surface(false).canvas};
+  let textureInk=0,texture;
+  const document={fonts:{status:'loaded',addEventListener(){}},createElement(){
+   texture=surface(false);
+   return texture.canvas;
+  }};
   function surface(main){
    let width=0,height=0,data=new Uint32Array(),scale=1,fill='#000000',font='10px sans-serif',alpha=1,clip=null,pending=null;
    const stack=[],draws=[];let nativeInk=0;
@@ -1122,7 +1125,7 @@ function atlasModel(){
     get height(){return height;},set height(value){height=value;data=new Uint32Array(width*height);}};
    return {canvas,g,draws,words:()=>data,ink:()=>nativeInk};
   }
-  return {...surface(true),textureInk:()=>textureInk};
+  return {...surface(true),textureInk:()=>textureInk,loseTexture(){texture.g.isContextLost=()=>true;}};
 }
 
 test('owned neutral atlas blits join adjacent narrow and wide tiles without crossing source rows',()=>{
@@ -1220,7 +1223,7 @@ test('active scrolling draws isolated misses natively without joining strips acr
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
  const options={ownedOpaqueContext:true,cursorLayer:true};
- function scroll({scale=1,software=false,style=0,cold=1,compact=false}={}){
+ function scroll({scale=1,software=false,style=0,cold=1,compact=false,lines=1,partial=false,lost=false}={}){
   const row=()=>({wrapped:false,cells:[...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ界 文 '.repeat(2)].map((text,x)=>({
    text,style:x===1?style:0,width:text===' '?0:/[界文]/.test(text)?2:1,foreground:'#ffffff',
    background:text===' '?'#aabbcc':'#112233',
@@ -1228,18 +1231,22 @@ test('active scrolling draws isolated misses natively without joining strips acr
   const previous=row();
   for(const cell of previous.cells){cell.text='?';cell.width=1;}
   const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,
-   rows:[...Array(7).fill(row()),previous]}),owner);
+   rows:[...Array(8-lines).fill(row()),...Array(lines).fill(previous)]}),owner);
   const line=row();
   for(let x=0;x<cold;x++)line.cells[x].text='!';
   line.cells[36].text='海';
   if(compact)for(let x=8;x<78;x++)line.cells[x]={...line.cells[x],text:' ',width:1};
   line.cells[79].background='#efabcd';
+  if(partial)line.cells[0].text='?';
+  const edits=Array.from({length:lines},(_,i)=>({index:8-lines+i,row:i===lines-1?line:row()}));
+  for(const edit of edits.slice(0,-1))edit.row.cells[2].text='!';
   const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
-   base_revision:'1',moves:[{from:1,to:0,count:7}],rows:[{index:7,row:line}]}),owner);
+   base_revision:'1',moves:[{from:lines,to:0,count:8-lines}],rows:edits}),owner);
   const h=atlasModel();
   h.g.getContextAttributes=()=>({willReadFrequently:software});
   paint(h.canvas,base,scale,undefined,options);
   const warmed=h.textureInk();
+  if(lost)h.loseTexture();
   h.draws.length=0;
   paint(h.canvas,after,scale,undefined,options);
   assert.equal(h.textureInk(),warmed,'partial reuse cannot append to the atlas');
@@ -1254,7 +1261,16 @@ test('active scrolling draws isolated misses natively without joining strips acr
   for(const [,,,,x,,width] of fast.draws.slice(1)){
    for(const col of [0,36,37,78,79])assert.ok(x+width<=col*12||x>col*12,'never overpaint a miss');
   }
+  const burst=scroll({scale,lines:3}),fallback=scroll({scale,lines:3,software:true});
+  assert.equal(fallback.ink(),228);
+  assert.equal(burst.ink(),5,'three complete rows need only the five new glyphs');
+  assert.deepEqual(burst.words(),fallback.words());
  }
+ assert.equal(scroll({lines:3,cold:3,compact:true}).ink(),161,'each row must independently qualify');
+ assert.equal(scroll({lines:2,partial:true}).ink(),151,'partial rows disable mixed multi-line ink');
+ assert.equal(scroll({lines:3,cold:12}).ink(),16,'a band may include sixteen misses');
+ assert.equal(scroll({lines:3,cold:13}).ink(),228,'the seventeenth miss across the band cancels reuse');
+ assert.equal(scroll({lost:true}).ink(),76,'lost atlas storage disables direct position reuse');
  assert.equal(scroll({style:1}).ink(),76,'styled lines preserve native antialiasing');
  assert.equal(scroll({cold:18}).ink(),76,'a cold prefix bounds extra cache probes');
  assert.equal(scroll({cold:3,compact:true}).ink(),9,'few ink hits amid blanks keep the native path');

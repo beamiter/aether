@@ -522,37 +522,49 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
   const cache = glyphCanvases.get(canvas.ownerDocument);
   const layout = matchingGlyphLayout(cache, canvas, g, scale, paper);
   if (!layout) return null;
-  const tiles = [], keys = new Map();
-  let slots, hits = 0, misses = 0;
+  const {source} = cache;
+  const width = CELL_WIDTH*scale, height = CELL_HEIGHT*scale, columns = GLYPH_ATLAS_COLUMNS;
+  if (source.width !== width*columns || layout.used > source.height/height*columns) return null;
+  // The layout already maps keys to final texture positions. Put those
+  // positions (+1 for the empty sentinel) straight into the scratch grid.
+  // Never repack tiles or append misses while drawing a small update.
+  let slots, totalMisses = 0, styled = false;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
+    let hits = 0, misses = 0;
     for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
       const key = glyphKey(row,x,limit);
       if (key === undefined) continue;
-      let slot = keys.get(key);
-      if (slot === undefined) {
-        if (!layout.byKey.has(key)) {
-          // Leave the slot empty for clipped native ink. Limit extra probes
-          // on a cold line and never add new tiles during a small paint.
-          if (!defaultScroll || damage.length !== 1 || ++misses > 16) return null;
-          if (misses === 1 && (cache.source.width*cache.source.height < MIXED_INK_MIN_PIXELS ||
-              canvas.width*canvas.height < MIXED_INK_MIN_PIXELS)) return null;
-          continue;
+      const pos = layout.byKey.get(key);
+      if (pos === undefined) {
+        if (!defaultScroll || ++totalMisses > 16) return null;
+        if (totalMisses === 1) {
+          if (source.width*source.height < MIXED_INK_MIN_PIXELS ||
+              canvas.width*canvas.height < MIXED_INK_MIN_PIXELS) return null;
+          // Multi-line scrolls may mix ink only in a contiguous band of
+          // complete rows. Never include scattered cursor or stroke repairs.
+          if (damage.length > 1 && !damage.every((span,i)=>span.y === damage[0].y+i &&
+              span.first === 0 && span.last === frame.cols)) return null;
         }
-        slot = tiles.length;
-        keys.set(key,slot);
-        tiles.push(glyphTile(row,x,key));
+        misses++;
+        continue;
       }
       hits++;
+      styled ||= row[x].style !== 0 || !!row[x].underline;
       slots ??= rentSlots(frame.cols * frame.rows.length);
-      slots[y*frame.cols+x] = slot+1;
+      slots[y*frame.cols+x] = pos+1;
     }
+    // Require enough hits on every row. Styled glyphs and curved
+    // underlines can differ at the atlas and destination coordinates.
+    if (hits < 3*misses || (totalMisses && styled)) return null;
   }
-  // Keep native rendering on mostly cold lines. Styled glyphs and curved
-  // underlines can differ at the atlas and destination coordinates.
-  if (misses && (hits < 3*misses || tiles.some(({cell})=>cell.style || cell.underline))) return null;
-  return slots ? {slots,tiles,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,
-    columns:GLYPH_ATLAS_COLUMNS,atlasRows:Math.floor(GLYPH_ATLAS_COLUMNS*4/(scale*scale)),cacheOnly:true} : null;
+  if (!slots || cache.layout !== layout) return null;
+  const texture = source.getContext('2d');
+  if (!texture || texture.isContextLost?.()) {
+    cache.layout = undefined;
+    return null;
+  }
+  return {slots,warm:{source,width,height,columns}};
 }
 
 function planGlyphAtlas(canvas, g, frame, damage, scale, paper, ownedScroll) {
@@ -622,11 +634,10 @@ function placeGlyphTiles(tiles, columns, layout) {
   return {positions,missing,used};
 }
 
-function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cacheOnly},paper) {
+function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows},paper) {
   const document = canvas.ownerDocument;
   let cache = glyphCanvases.get(document);
   if (!cache) {
-    if (cacheOnly) return null;
     const source = document.createElement('canvas');
     cache = {source};
     glyphCanvases.set(document,cache);
@@ -640,10 +651,7 @@ function drawGlyphTiles(canvas,g,tiles,scale,{width,height,columns,atlasRows,cac
   const {textBaseline,textAlign,direction} = g;
   const fontsReady = document.fonts?.status !== 'loading';
   let layout = matchingGlyphLayout(cache,canvas,g,scale,paper,language,fontsReady);
-  if (cacheOnly && !layout) return null;
   let placement = placeGlyphTiles(tiles,columns,layout);
-  if (cacheOnly && (placement.missing.length || source.width !== columns*width ||
-      placement.used > source.height/height*columns)) return null;
   if (layout && placement.used > source.height/height*columns) {
     layout = undefined;
     placement = placeGlyphTiles(tiles,columns);
@@ -1101,9 +1109,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // Integer backing pixels allow a pixel-for-pixel copy of a glyph tile.
   const plan = mergeBackgrounds ? planGlyphAtlas(canvas,g,frame,damage,scale,paper,
     copy && cursorLayer && options?.ownedOpaqueContext === true) : null;
-  const drawTiles = plan && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
-  const batched = plan && !plan.cacheOnly && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
-  const canvasAtlas = plan && !batched && drawTiles(plan.tiles);
+  const drawTiles = plan && !plan.warm && (tiles => drawGlyphTiles(canvas,g,tiles,scale,plan,paper));
+  const batched = drawTiles && paintPalette(canvas,g,frame,damage,plan,scale,drawTiles,paper);
+  const canvasAtlas = plan?.warm || (drawTiles && !batched && drawTiles(plan.tiles));
   const slots = batched || canvasAtlas ? plan.slots : null;
   const rasterized = mergeBackgrounds && !slots && paintTruecolor.withCoverage(canvas,g,frame,damage,scale,paper);
   // Only our explicitly owned context guarantees no outside clip. Integer
@@ -1143,7 +1151,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     // Styled ink restores this actual outer alpha after each glyph. Atlas
     // textures keep their independent explicit alpha setup.
     const baseAlphaReady = !batched && g.globalAlpha === 1;
-    const stripBlits = canvasAtlas && plan.tiles.length > 1 && options?.ownedOpaqueContext === true &&
+    const stripBlits = canvasAtlas && (plan.warm || plan.tiles.length > 1) && options?.ownedOpaqueContext === true &&
       mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
       (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
     const useInkSpans = covered && !slots && !frame.selection;
@@ -1164,7 +1172,10 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
           if (index) {
             if (batched) continue;
             const {source,width,height,columns,positions} = canvasAtlas;
-            const pos = positions[index-1], span = row[x].width;
+            // Newly placed tiles use a slot-to-position table. Warm slots
+            // already address the current layout, including any row gaps.
+            const pos = positions ? positions[index-1] : index-1;
+            const span = row[x].width;
             const left = pos % columns * width;
             const top = Math.floor(pos / columns) * height;
             let columnsToDraw = span;
@@ -1172,7 +1183,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
               const sourceEnd = (Math.floor(pos/columns)+1)*columns;
               while (x+columnsToDraw < limit && pos+columnsToDraw < sourceEnd) {
                 const next = slots[y*frame.cols+x+columnsToDraw];
-                if (!next || positions[next-1] !== pos+columnsToDraw) break;
+                if (!next || (positions ? positions[next-1] : next-1) !== pos+columnsToDraw) break;
                 // Every admitted wide tile includes its continuation and
                 // both backgrounds within the same atlas row and damage span.
                 columnsToDraw += row[x+columnsToDraw].width;
