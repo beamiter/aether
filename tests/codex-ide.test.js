@@ -3322,3 +3322,114 @@ test('Mark & next requires the exact open change, visits each remaining path and
  assert.match(get('files-list').textContent,/keep this/);assert.equal(get('input').value,'keep draft');
  assert(!get('approval').hidden);
 });
+
+test('path globs constrain notes, current changes and saved locations without invoking the backend',()=>{
+ const {get,change,render,save,filterNotes}=noteHarness();
+ const rows=[message(1,'Review','user'),change(2,'src/docs/File.md'),change(3,'src/vendor/a.rs'),
+   change(4,'/work/project/src/lib.RS:3:7'),change(5,'src/ui/test.rs')];
+ render(1,rows);get('files-toggle').click();
+ save('Check this',1);save('Check vendor',2);
+ const filter=get('files-filter'),scope=get('files-scope'),list=get('files-list');
+ const search=query=>{filter.value=query;filter.handlers.input();};
+ search('GLOB:src/**/*.rs,!**/vendor/**');
+ assert.equal(list.children.length,2);assert.equal(fileAt(get,1).preview.textContent,'src/lib.RS:3:7');
+ fileAt(get).mark.click();
+ for(const kind of ['changes','latest','unreviewed']){
+  scope.value=kind;scope.handlers.change();assert.equal(list.children.length,kind==='unreviewed'?1:2);
+ }
+ get('files-select').click();
+ search('路径：*.rs，！**/vendor/** CHECK');assert.equal(list.children.length,0);
+ filterNotes();assert.equal(list.children.length,1);
+ assert.equal(fileAt(get).preview.textContent,'src/lib.RS:3:7');
+ search('glob:*.rs,!');assert.equal(list.children.length,0);assert(get('files-select').disabled);
+ assert.match(get('files-status').textContent,/relative paths/);
+ assert.equal(filter.attributes['aria-invalid'],'true');
+ get('files-selected').click();assert.equal(fileAt(get).preview.textContent,'src/lib.RS:3:7');
+ get('files-selected').click();assert.equal(list.children.length,0);
+ search('路径：*.rs，！**/vendor/** CHECK');
+ render(2,rows.filter(row=>row.id!==4));
+ assert.match(list.textContent,/no longer loaded/);
+ assert(get('files-selected').disabled);
+ search('vendor');assert.equal(filter.attributes['aria-invalid'],'false');
+ assert.equal(fileAt(get).preview.textContent,'src/vendor/a.rs');
+});
+
+test('question prompts never bypass globs and Review matches honors exclusions across pages',()=>{
+ const {get,change,render}=noteHarness();
+ const names=Array.from({length:41},(_,i)=>'src/ui/item'+i+'.rs');
+ render(1,[message(1,'glob:*.md','user'),change(2,'old.rs'),
+   message(3,'Review   new\ncode','user'),change(4,'src/vendor/a.rs'),change(5,'notes.md'),
+   ...names.map((name,i)=>change(6+i,name))]);
+ get('files-toggle').click();
+ const files=questionFiles(get);
+ files.search('glob:*.md');assert.deepEqual(files.paths(),['notes.md']);
+ files.search('\\glob:*.md');assert.deepEqual(files.paths(),['old.rs']);
+ files.search('glob:*.rs,!**/vendor/** review new code');
+ assert.equal(files.paths().length,40);
+ assert.equal(files.matching(0).textContent,'Review 41 matches');
+ const retired=files.matching(0);
+ files.search('#2 glob:*.rs review');assert.deepEqual(files.paths(),[]);
+ files.search('#1..last 路径：src/**/*.rs，!**/vendor/**');
+ retired.click();assert.equal(get('input').value,'');
+ assert.equal(files.heading(0).children[1].textContent,'41 of 43 files');
+ files.matching(0).click();
+ const draft=get('input').value;
+ assert(!/vendor|notes\.md|old\.rs/.test(draft));
+ for(const name of names)assert(draft.includes(name));
+ files.search('glob:!');assert.deepEqual(files.paths(),[]);assert.match(get('files-status').textContent,/relative paths/);
+});
+
+function browseFiles(get,key,target,extra={}) {
+ const event={key,target,preventDefault(){this.defaultPrevented=true;},...extra};
+ get('files-pane').handlers.keydown(event);
+ return !!event.defaultPrevented;
+}
+
+test('browsing paths keeps row actions separate and extends a filtered page without opening files',()=>{
+ const {get,change,render}=noteHarness();
+ render(1,[message(1,'Review','user'),...Array.from({length:43},(_,i)=>change(2+i,'src/'+i+'.rs'))]);
+ get('files-toggle').click();
+ const filter=get('files-filter'),list=get('files-list');
+ filter.value='glob:*.rs';filter.handlers.input();
+ const move=(key,target=filter,extra)=>browseFiles(get,key,target,extra);
+ const first=fileAt(get),last=fileAt(get,39);
+ assert(!move('Home'));assert(!move('End'));assert(!move('ArrowDown',first.pick));
+ for(const extra of [{ctrlKey:true},{altKey:true},{metaKey:true},{shiftKey:true},{isComposing:true},{keyCode:229}])
+  assert(!move('ArrowDown',filter,extra));
+ assert(move('ArrowDown'));assert(first.preview.focused);
+ filter.focused=false;assert(move('ArrowUp',first.preview));assert(filter.focused);
+ list.clientHeight=90;
+ list.children.forEach((node,i)=>node.offsetTop=i*40);
+ assert(move('PageDown',first.preview));assert(fileAt(get,2).preview.focused);
+ assert(move('End',first.preview));assert(last.preview.focused);
+ assert(move('ArrowDown',last.preview));assert(fileAt(get,40).preview.focused);
+ assert.equal(list.children.length,43);assert(get('files-more').hidden);
+ const files=questionFiles(get);
+ assert(move('ArrowUp'));assert(files.jump(39).focused);
+ assert(move('Home',files.jump(39)));assert(files.jump(0).focused);
+ assert(!move('ArrowDown',files.heading(0).children[0]));
+ assert(!move('ArrowDown',first.preview));
+ assert.equal(get('input').value,'');assert(!get('files-pane').hidden);
+});
+
+test('file filters wait through empty GTK composition ends and refreshes before applying a new glob',t=>{
+ const h=noteHarness(),{get,change,render}=h;
+ const rows=[change(1,'资料/a.rs'),change(2,'test.md')];
+ render(1,rows);get('files-toggle').click();
+ const filter=get('files-filter'),list=get('files-list');
+ filter.value='glob:*.md';filter.handlers.input();
+ filter.handlers.compositionstart();
+ filter.value='路径：资料';filter.handlers.input({isComposing:true});
+ filter.handlers.compositionend({data:''});filter.handlers.input({isComposing:false});
+ render(2,[...rows,change(3,'资料/b.rs')]);
+ assert(!browseFiles(get,'ArrowDown',filter));
+ assert(!key(h,'Escape',filter));assert.equal(filter.value,'路径：资料');
+ assert.equal(list.children.length,1);assert.equal(fileAt(get).preview.textContent,'test.md');
+ filter.value='路径：资料/**';filter.handlers.input({isComposing:true});
+ filter.handlers.keyup({});assert.equal(list.children.length,2);
+ filter.handlers.compositionstart();filter.value='glob:!';
+ filter.handlers.compositionend({data:''});
+ render(3,[...rows],{thread_id:'other'});get('files-toggle').click();
+ t.mock.timers.tick(250);
+ assert.equal(filter.value,'');assert.equal(list.children.length,2);
+});

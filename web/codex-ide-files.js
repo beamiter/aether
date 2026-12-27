@@ -1,6 +1,9 @@
 import {codexReferences} from './codex-reader.js';
+import {conversationFileFilter} from './codex-ide-file-filter.js';
 import {parseQuestionQuery, questionPreview} from './codex-ide-navigation.js';
 import {copyText, setLabel, syncElements} from './codex-ide-render.js';
+import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 // This only identifies references for the UI. Opening a file still goes
 // through the native, lease-checked directory descriptor on every preview.
@@ -289,6 +292,9 @@ export function installConversationFiles(document, get, actions) {
   let rows = null, files = new Map(), shown = new Map(), limit = PAGE;
   let timeline = new Map(), changeHistory = null, returning = null;
   let searchingQuestions = false, otherFilter = '';
+  let committed = '', compiled = null;
+  const search = bindFilterInput(filter, () => render(true), () => { revision++; });
+  filter.title = 'Filter paths with glob:src/**/*.rs,!**/vendor/** or 路径：*.md，!old.md. Use ↑ or ↓ to browse.';
   const byQuestion = () => !inspecting && scope.value === 'questions';
   function updateToggle() {
     setLabel(toggle, returning ? '← Files' : files.size ? 'Files (' + files.size + ')' : 'Files');
@@ -297,7 +303,7 @@ export function installConversationFiles(document, get, actions) {
   function guardedClick(button, action, mode = 'files') {
     const valid = actions.bindPress(button, () => revision);
     button.addEventListener('click', event => {
-      if (valid(event) && !pane.hidden && !toggle.disabled && !get('panel').hidden &&
+      if (valid(event) && !search.composing && !pane.hidden && !toggle.disabled && !get('panel').hidden &&
           mode === (editing ? 'editor' : byQuestion() ? 'questions' : 'files')) action();
     });
   }
@@ -697,7 +703,7 @@ export function installConversationFiles(document, get, actions) {
         next.disabled = index === 0;
       }
     }
-    return {node, update, view, annotate};
+    return {node, update, view, annotate, preview};
   }
   // Historical changes deliberately have no preview, selection, mark or note
   // actions. Those controls always describe the current file or latest diff.
@@ -768,6 +774,17 @@ export function installConversationFiles(document, get, actions) {
       jump.setAttribute('aria-label', jump.title);
     }};
   }
+  function pathQuery(query) {
+    if (compiled?.query !== query) {
+      const {term, accepts, error} = conversationFileFilter(query);
+      filter.setAttribute('aria-invalid', String(!!error));
+      compiled = {query, term, accepts, error, matches(path, textMatch = false) {
+        const folded = path.toLowerCase();
+        return (textMatch || folded.includes(term)) && (!accepts || accepts(folded));
+      }};
+    }
+    return compiled;
+  }
   function questionRows(query) {
     shown.clear();
     get('files-review-bar').hidden = get('files-draft').hidden = get('files-notes').hidden = true;
@@ -776,15 +793,17 @@ export function installConversationFiles(document, get, actions) {
     changeHistory ??= changesByQuestion(rows);
     // Count even questions without changes so #last always identifies the
     // same turn as Find. After a selector match only paths, never prompts.
-    const {bounds, needle:term} = parseQuestionQuery(query);
+    const {bounds, needle} = parseQuestionQuery(query);
+    const match = pathQuery(needle), {term} = match;
     const range = bounds?.(changeHistory.questions);
     const prompt = term.replace(/\s+/gu, ' ');
     let questions = 0, paths = 0;
     const next = new Map();
     for (const group of changeHistory.groups) {
       if (bounds && (!range || group.number < range.from || group.number > range.to)) continue;
-      const matches = !term || (!bounds && group.search.includes(prompt)) ? group.files :
-        group.files.filter(ref => ref.path.toLowerCase().includes(term));
+      const all = !term || (!bounds && group.search.includes(prompt));
+      const matches = all && !match.accepts ? group.files :
+        group.files.filter(ref => match.matches(ref.path, all));
       if (!matches.length) continue;
       questions++;
       paths += matches.length;
@@ -798,9 +817,9 @@ export function installConversationFiles(document, get, actions) {
     }
     timeline = next;
     more.hidden = next.size >= paths;
-    setLabel(status, questions ? questions + (questions === 1 ? ' question' : ' questions') +
+    setLabel(status, match.error ?? (questions ? questions + (questions === 1 ? ' question' : ' questions') +
       ' · Newest first' : query ? 'No matching questions or paths.' :
-      'No file changes after a confirmed question in loaded messages.');
+      'No file changes after a confirmed question in loaded messages.'));
     return Array.from(next.values(), item => item.node);
   }
   function fileRows(query) {
@@ -822,16 +841,17 @@ export function installConversationFiles(document, get, actions) {
     followup.disabled = notes.size === stale;
     setLabel(followup, 'Draft from notes (' + (notes.size - stale) + ')');
     const noted = scope.value === 'notes';
-    filter.placeholder = noted ? 'Filter paths or notes…' : 'Filter paths…';
+    filter.placeholder = noted ? 'Filter paths or notes…' : 'Path or glob:*.rs…';
     filter.setAttribute('aria-label', noted ? 'Filter paths or note text' : 'Filter referenced project files');
+    const match = pathQuery(inspecting ? '' : query);
     const visible = inspecting ? Array.from(picks.keys(), path => files.get(path)) :
       noted ? Array.from(notes, ([path, note]) => files.get(path) ?? note.missing)
-        .filter(file => file.path.toLowerCase().includes(query) ||
-          notes.get(file.path).text.toLowerCase().includes(query)) : [...files.values()].filter(file =>
+        .filter(file => match.matches(file.path, notes.get(file.path).text.toLowerCase().includes(match.term))) :
+      [...files.values()].filter(file =>
       (scope.value !== 'changes' || file.change) && (scope.value !== 'latest' || file.latest) &&
       (scope.value !== 'unreviewed' || (file.change && !file.reviewed)) &&
-      file.path.toLowerCase().includes(query));
-    setLabel(status, inspecting ? 'Saved locations · In selection order' :
+      match.matches(file.path));
+    setLabel(status, match.error ?? (inspecting ? 'Saved locations · In selection order' :
       noted ? (!notes.size ? 'No review notes yet.' : !visible.length ? 'No matching notes.' :
         visible.length + ' of ' + notes.size + ' · In note order') :
       scope.value === 'unreviewed' && !total ? 'No changes in loaded messages.' :
@@ -839,7 +859,7 @@ export function installConversationFiles(document, get, actions) {
       scope.value === 'latest' && !visible.length && !query ? 'No file changes after a confirmed question in loaded messages.' :
       !files.size ? 'No project files mentioned in loaded messages.' :
       !visible.length ? 'No matching paths.' :
-      visible.length + ' of ' + files.size + ' · Latest mention first');
+      visible.length + ' of ' + files.size + ' · Latest mention first'));
     shown = new Map(visible.slice(0, limit).map(file => [file, shown.get(file) ?? item(file)]));
     select.disabled = inspecting || picks.size >= MAX_SELECTED || ![...shown.keys()].some(file => !file.missing && !picks.has(file.path));
     setLabel(selected, 'Selected ' + picks.size + ' / ' + MAX_SELECTED);
@@ -862,7 +882,8 @@ export function installConversationFiles(document, get, actions) {
     const rowTop = row?.getBoundingClientRect().top;
     const buttonTop = active?.getBoundingClientRect().top;
     const offset = list.scrollTop;
-    const query = filter.value.trim().toLowerCase();
+    if (!search.composing) committed = filter.value;
+    const query = committed.trim().toLowerCase();
     get('files-filters').hidden = select.hidden = inspecting;
     get('files-batch').hidden = byQuestion();
     syncElements(list, byQuestion() ? questionRows(query) : fileRows(query));
@@ -979,6 +1000,7 @@ export function installConversationFiles(document, get, actions) {
     picks.clear();
     inspecting = false;
     shown.clear();
+    search.reset();
     filter.value = otherFilter = '';
     searchingQuestions = false;
     scope.value = 'all';
@@ -1002,12 +1024,45 @@ export function installConversationFiles(document, get, actions) {
     clearActive();
     restoring = incoming ?? null;
   }
-  filter.addEventListener('input', () => render(true));
+  // Move focus only. Enter still activates the specific live button, with
+  // its usual review guards. Leave the other controls in each row to Tab.
+  function browseRows() {
+    return Array.from(byQuestion() ? timeline.values() : shown.values());
+  }
+  function browseTarget(row) {
+    return row.jump ?? row.preview ?? row.annotate;
+  }
+  pane.addEventListener('keydown', event => {
+    if (event.defaultPrevented || pane.hidden || editing || toggle.disabled || search.composing ||
+        event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.shiftKey) return;
+    const {key, target} = event;
+    const edge = key === 'Home' || key === 'End';
+    if (edge ? target === filter : event.ctrlKey || !['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(key)) return;
+    let items = browseRows();
+    const index = items.findIndex(row => browseTarget(row) === target);
+    if (!items.length || (index < 0 && target !== filter)) return;
+    event.preventDefault();
+    const down = key === 'ArrowDown' || key === 'PageDown';
+    if (down && index === items.length - 1 && !more.hidden) {
+      limit += PAGE;
+      render();
+      items = browseRows();
+    }
+    if (index === 0 && key === 'ArrowUp' && !inspecting) return filter.focus();
+    let at;
+    if (edge) at = key === 'Home' ? 0 : items.length - 1;
+    else if (index < 0) at = down ? 0 : items.length - 1;
+    else if (key.startsWith('Page'))
+      at = pageIndex(items, index, down ? 1 : -1, list.clientHeight, row => row.node);
+    else at = Math.min(items.length - 1, Math.max(0, index + (down ? 1 : -1)));
+    browseTarget(items[at]).focus();
+  });
   scope.addEventListener('change', () => {
     // Returning to ordinary file scopes restores their exact path query.
     // Search text about a prompt should never silently filter those files.
     const questions = scope.value === 'questions';
     if (searchingQuestions !== questions) {
+      if (search.composing) { search.reset(); filter.value = committed; }
       [filter.value, otherFilter] = [otherFilter, filter.value];
       searchingQuestions = questions;
     }
@@ -1024,7 +1079,7 @@ export function installConversationFiles(document, get, actions) {
       return !!(notes.size || (editing && input.value) || restoring?.notes.size ||
         [...parked.values()].some(review => review.notes.size));
     },
-    composingNote(target) { return composing && target === input; },
+    composing(target) { return (composing && target === input) || (search.composing && target === filter); },
     escape() {
       if (reviewing || returning) { actions.toggle(true); return true; }
       if (pane.hidden) return false;

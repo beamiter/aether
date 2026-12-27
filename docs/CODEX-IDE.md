@@ -118,6 +118,29 @@ If the message leaves the loaded history, the latest mention is selected.
 **Show more files** reveals another 40 results. Filtering searches the
 whole index without scanning the project or reading files.
 
+Start with `glob:` or `路径：` to filter by filename or project-relative path.
+For example, `glob:src/**/*.rs,*.md,!**/vendor/**` finds Rust files under
+`src/` and Markdown files anywhere, excluding every `vendor/` tree.
+You can also use `路径：*.md，！草稿*`. The filter ignores case.
+
+- Separate up to 16 patterns with commas. A leading `!` excludes a
+  pattern even if another pattern includes it. Use `glob:!*.log` to
+  start with all files and remove logs.
+- A pattern without a slash matches the filename at any depth. Use
+  `./*.md` for the root only. Within a name, `*` matches any number of
+  characters and `?` matches one Unicode code point. A `**` directory
+  matches zero or more levels. A trailing slash includes the whole tree.
+- Quote the full list if a path contains spaces. In **With notes**,
+  `glob:"my docs/**,!archive.md" retry later` also requires the phrase
+  `retry later` in the path or note. Use `\glob:` or `\路径：` to search
+  for the prefix literally.
+
+Press ↓ in the filter to focus the first result or ↑ for the last shown.
+Use the arrow keys or Page Up and Page Down to browse. Moving down from
+the last visible result reveals the next page. On a path, Home and End
+move to the first and last shown. Enter activates the focused button.
+Use ↑ on the first result to return to the filter.
+
 **Change** marks paths from an explicit file-change record. Grouped
 activities may lack this information. A change record does not establish
 what is currently on disk. Click the path to request a local preview.
@@ -148,6 +171,11 @@ For example, `#2..last src/` filters by path within those questions, even
 when the prompt mentions `src/`. A question with no changes still counts
 in the numbering, so `#last` can show an empty list. Use `##3` to search
 for the literal text `#3`.
+
+Combine a range and a path pattern with `#2..last glob:src/**/*.rs`.
+Without a range, `glob:*.rs login flow` matches Rust paths in questions
+about the login flow or Rust paths containing that phrase. A prompt
+match always respects the path patterns.
 
 When a filter hides some files, choose **Review N matches** to draft a read-only
 review of the matching paths in that question across all pages.
