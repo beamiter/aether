@@ -100,6 +100,59 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def narrow_find(driver, wait):
+    """Keep the query reachable if a docked inspector becomes an overlay."""
+    def visible():
+        return driver.execute("""
+            const input=document.querySelector('#history-find-query'), box=input.getBoundingClientRect();
+            return document.activeElement===input&&box.width>0&&
+                document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===input&&
+                document.querySelector('#history-actions').getBoundingClientRect().top>box.bottom;
+        """)
+
+    def inspector():
+        return driver.execute("""
+            const inspector=document.querySelector('#session-tools');
+            return inspector.open?(inspector.classList.contains('session-overlay')?'overlay':'docked'):'closed';
+        """)
+
+    def find():
+        driver.execute("document.querySelector('#ime-input').focus({preventScroll:true});")
+        driver.keys('\ue009', '\ue008', 'f')
+        wait(visible, 'Ctrl+Shift+F did not expose a focused query field')
+
+    def close():
+        # WebDriver Clear may release focus. Deliver Escape to the panel.
+        driver.type('#history-find-query', '\ue00c')
+        wait(lambda: driver.execute("return !document.querySelector('#terminal-history').open;"),
+             'Escape did not leave the in-place history panel')
+
+    wait(lambda: inspector() == 'docked', 'expected a wide docked inspector')
+    find()
+    assert inspector() == 'docked'
+    driver.command('POST', '/window/rect', {'width': 660, 'height': 550})
+    wait(lambda: inspector() == 'closed' and visible(), 'inspector covered the focused search after resizing')
+    close()
+    driver.type('#show-session-tools', '\ue007')
+    wait(lambda: inspector() == 'overlay', 'narrow inspector did not overlap the terminal')
+    find()
+    assert inspector() == 'closed'
+    driver.type('#history-find-query', 'aether-archive-0153')
+    driver.keys('\ue007')
+    wait(lambda: driver.execute("""
+        const viewport=document.querySelector('#history-viewport'), box=viewport.getBoundingClientRect();
+        const panel=document.querySelector('#terminal-history').getBoundingClientRect();
+        const text=document.querySelector('#history-output');
+        return text.value.slice(text.selectionStart,text.selectionEnd)==='aether-archive-0153'&&
+            !viewport.hidden&&box.height>0&&box.top>=panel.top&&box.bottom<=panel.bottom;
+    """), 'the selected archive grid was clipped by a short pane')
+    driver.clear('#history-find-query')
+    close()
+    driver.command('POST', '/window/rect', {'width': 1380, 'height': 1000})
+    driver.type('#show-session-tools', '\ue007')
+    wait(lambda: inspector() == 'docked', 'wide inspector did not re-open')
+
+
 def search_same_page(driver, wait, env):
     """Measure the JS representation of Tauri replies, without recording the archive."""
     driver.execute("""
@@ -352,6 +405,8 @@ def run(args):
             driver.click('#send')
             initial = wait(producer, 'real PTY producer did not finish archive setup')
             assert initial['tty'].startswith('/dev/pts/')
+            if args.backend == 'x11':
+                narrow_find(driver, wait)
             search = search_same_page(driver, wait, env)
             # Observe the real projection once to place the native drag on its
             # visual row, which can differ from the logical text line after wraps.

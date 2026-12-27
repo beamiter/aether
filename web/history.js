@@ -265,6 +265,22 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
     tile = {page,frame,first,end,start,stop,scale,layered,appearance,rectangle};
   }
 
+  function revealMatchInPane(){
+    if(!followedMatch||!panel?.open||!panel.classList?.contains('history-in-place')||
+        !(panel.scrollHeight>panel.clientHeight))return;
+    // The canvas scrolls inside a second, independently scrolling details
+    // panel. In short splits the canvas may itself be below the fold. Move
+    // only this panel, never the outer terminal or the document.
+    const paneTop=panel.getBoundingClientRect().top+panel.clientTop;
+    const paneBottom=paneTop+panel.clientHeight;
+    const box=viewport.getBoundingClientRect();
+    const row=box.top+viewport.clientTop+followedMatch.row*CELL_HEIGHT-viewport.scrollTop;
+    const fits=box.height<=panel.clientHeight;
+    const top=fits?box.top:row,bottom=fits?box.bottom:row+CELL_HEIGHT;
+    if(top<paneTop)panel.scrollTop+=Math.floor(top-paneTop);
+    else if(bottom>paneBottom)panel.scrollTop+=Math.ceil(bottom-paneBottom);
+  }
+
   function historyPoint(row,col,block,dragging=false) {
     if (block) return row * page.cols + col;
     const cells = page.rows[row], offsets = page.offsets[row];
@@ -448,6 +464,7 @@ function historyGrid({viewport,spacer,canvas,overlay},output,selectionChanged) {
         }
       } else pendingScrollTop=0;
       render();
+      if(match)revealMatchInPane();
     },
   };
 }

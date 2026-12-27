@@ -436,6 +436,43 @@ test('history Escape returns to the opening pane except during composition or af
  assert.equal(focused,newPaneFocus,'the old history surface must not redirect the new pane');
 });
 
+test('history keyboard search dismisses a covering inspector but preserves a docked or focused one',async()=>{
+ const h=harness(async name=>name==='open_shell'?1:null);
+ const panel=h.el('#terminal-history'),query=h.el('#history-find-query'),inspector=h.el('#session-tools');
+ const actions=h.el('#history-actions'),placement=[];
+ actions.parentElement={append:node=>placement.push(['bottom',node]),prepend:node=>placement.push(['top',node])};
+ const content=h.el('#terminal-content');
+ inspector.hasAttribute=name=>name==='data-docked';
+ panel.contains=target=>target===query;
+ panel.querySelector=()=>query;
+ panel.scrollIntoView=()=>{};
+ h.el('#history-refresh').click=()=>{};
+ await h.click('#open');await tick();
+ h.el('#history-find-form').hidden=false;
+ const resize=width=>{content.clientWidth=width;h.displayScale(1);};
+ const find=()=>h.keydown({key:'F',ctrlKey:true,shiftKey:true,target:{closest:()=>true},preventDefault(){}});
+ inspector.open=true;
+ resize(1120);
+ find();
+ assert.equal(panel.open,true);
+ assert.deepEqual(placement.at(-1),['bottom',actions]);
+ assert.equal(inspector.open,true,'wide dock has room for both surfaces');
+ h.focus('#history-find-query');
+ resize(620);
+ assert.equal(inspector.open,false,'narrowing the pane cannot conceal a focused search');
+ inspector.open=true;
+ h.focus('#input');
+ resize(590);
+ assert.equal(inspector.open,true,'an active inspector keeps its own focus');
+ panel.scrollTop=220;
+ find();
+ assert.equal(panel.scrollTop,0);
+ assert.equal(inspector.open,false);
+ assert.equal(panel.open,true);
+ h.click('#show-history');
+ assert.deepEqual(placement.at(-1),['top',actions]);
+});
+
 test('workspace shortcut close restores only the terminal that opened its tool panel',async()=>{
  let epoch=0,focused=0;
  const h=harness(async name=>name==='open_shell'?++epoch:null);

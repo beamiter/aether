@@ -4533,6 +4533,7 @@ async function recoverSshReloadLayout(reason=null){
 
 const historyPanel=document.querySelector('#terminal-history');
 const historyDock=document.querySelector('#terminal-history-dock');
+const historyActions=document.querySelector('#history-actions');
 const sessionTools=document.querySelector('#session-tools');
 const workspaceTools=document.querySelector('#terminal-tools');
 workspaceTools.addEventListener('aether-center-change',renderTerminalLocation);
@@ -4553,6 +4554,13 @@ function dockHistory(inPlace,close=false) {
     if(!moved)return;
     inPlaceHistory=inPlace;
     historyPanel.classList.toggle('history-in-place',inPlace);
+    // Keep the search and results above the archive tools in a short
+    // split. Move the controls so keyboard order follows the visible order.
+    const content=historyActions.parentElement;
+    if(content){
+      if(inPlace)content.append(historyActions);
+      else content.prepend(historyActions);
+    }
     (inPlace?activePane:historyDock).append(historyPanel);
   });
 }
@@ -4590,11 +4598,15 @@ document.addEventListener('click',event=>{
   if(event.target?.closest?.('#command-block-toggle')&&historyPanel.open)closeHistory(false);
 },true);
 function showHistory(search=false){
+  // A floating inspector can cover the entire query in a narrow pane.
+  // Docked tools stay open when the workbench has room for both.
+  workbench.hideOverlay();
   if(!historyPanel.open||historyOrigin===undefined)historyOrigin=owner;
   const canFind=!document.querySelector('#history-find-form').hidden;
   dockHistory(search&&canFind);
   if(inPlaceHistory){
     historyPanel.open=true;
+    historyPanel.scrollTop=0;
     historyQuery.focus({preventScroll:true});
   }else revealPanel(historyPanel);
   if((!search||!canFind)&&owner&&!document.querySelector('#history-output').value)
@@ -4952,6 +4964,9 @@ const workbench=installWorkbench(document,{
   composing:()=>ime.isComposing(),
   zoom:step=>step>0?appearance.zoomIn():appearance.zoomOut(),
   changeDefault,tabLaunchIssue,launch:launchTabMode,
+});
+globalThis.addEventListener?.('resize',()=>{
+  if(historyPanel.open&&historyPanel.contains(document.activeElement))workbench.hideOverlay();
 });
 document.addEventListener('aether-shell-editor',event=>{
   const {session,opened,error,preview}=event.detail;

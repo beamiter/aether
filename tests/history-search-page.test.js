@@ -172,6 +172,21 @@ test('late context cannot displace a manual selection, canceled query or expired
   }
 });
 
+test('a short in-pane find reveals the canvas or selected row without moving the surrounding page',async()=>{
+  for(const [inPlace,height,expected] of [[true,120,60],[true,60,54],[false,120,0]]){
+    const h=fixture(),{panel,viewport}=h;
+    Object.assign(panel,{scrollHeight:500,scrollTop:0,clientHeight:height,clientTop:0,
+      classList:{contains:()=>inPlace},getBoundingClientRect:()=>({top:10})});
+    viewport.getBoundingClientRect=()=>({top:100-panel.scrollTop,bottom:190-panel.scrollTop,height:90});
+    await h.find();
+    assert.equal(panel.scrollTop,expected);
+    // Scrolling or re-painting manually must never snap the reader back.
+    panel.scrollTop=5;
+    viewport.handlers.scroll();
+    assert.equal(panel.scrollTop,5);
+  }
+});
+
 test('a same-page reply reuses only the acknowledged window and advances the copy receipt',async()=>{
   const h=fixture();
   h.reply.page_id=17;

@@ -181,8 +181,10 @@ return to an unfinished Unicode draft without changing the displayed snapshot.
 The completed-command fixture checks Alt+Up and Alt+Down for scope and flags,
 using the native virtual keyboard on Wayland.
 
-`scripts/test-history-selection-webkit.py` opens a real local PTY and
-selects 13 consecutive archive matches with F3, then retraces all 12 steps
+`scripts/test-history-selection-webkit.py` opens a real local PTY. On X11,
+it checks that Ctrl+Shift+F leaves the wide inspector docked and keeps the
+focused query visible when opening or resizing to a narrow window.
+It selects 13 consecutive archive matches with F3, then retraces all 12 steps
 with Shift+F3. It checks each selected row number and verifies that the
 24 further replies reference the first page. The byte counts measure
 `JSON.stringify` of the replies received by WebKit, excluding transport

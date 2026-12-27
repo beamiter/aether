@@ -633,6 +633,9 @@ hold limit is reached.
 Open **History** to read the active shell's archive. The history
 viewport displays retained styles and images at the current terminal width.
 Select cells in the viewport or use the text field to copy its snapshot.
+Press `Ctrl+Shift+F` in the terminal to search inside the active pane.
+The query and results appear above the archive tools. If session controls
+would cover the query in a narrow pane, Aether dismisses the overlay.
 **Find in terminal history** searches the active shell and selects the match.
 To look up text you see in the archive, select one line or part of a line
 and press `Ctrl+F` or click **Use selection**. The text fills the search

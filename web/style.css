@@ -2326,6 +2326,7 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   box-shadow: var(--shadow-lg);
 }
 #terminal-history.history-in-place #history-find-form {margin-top: 6px;}
+#terminal-history.history-in-place #history-actions {margin-top: 8px;}
 #terminal-panes .history-in-place #history-viewport {
   padding: 0;
   max-height: 9rem;
