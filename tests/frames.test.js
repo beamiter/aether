@@ -1212,7 +1212,52 @@ test('active 1x scroll reuses complete mixed-width rows only from a matching def
  }
  const missing=row(8);
  missing.cells[79].background='#efabcd';
- assert.equal(scroll(undefined,moved(missing)).ink(),70,'an unfamiliar trailing background rejects the entire warm row');
+ assert.equal(scroll(undefined,moved(missing)).ink(),70,'tiny atlases cannot mix native and cached ink');
+});
+
+test('active scrolling draws isolated misses natively without joining strips across them',()=>{
+ const owner={session:'partial',epoch:1};
+ const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
+  cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
+ const options={ownedOpaqueContext:true,cursorLayer:true};
+ function scroll({scale=1,software=false,style=0,cold=1,compact=false}={}){
+  const row=()=>({wrapped:false,cells:[...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ界 文 '.repeat(2)].map((text,x)=>({
+   text,style:x===1?style:0,width:text===' '?0:/[界文]/.test(text)?2:1,foreground:'#ffffff',
+   background:text===' '?'#aabbcc':'#112233',
+  }))});
+  const previous=row();
+  for(const cell of previous.cells){cell.text='?';cell.width=1;}
+  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,
+   rows:[...Array(7).fill(row()),previous]}),owner);
+  const line=row();
+  for(let x=0;x<cold;x++)line.cells[x].text='!';
+  line.cells[36].text='海';
+  if(compact)for(let x=8;x<78;x++)line.cells[x]={...line.cells[x],text:' ',width:1};
+  line.cells[79].background='#efabcd';
+  const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
+   base_revision:'1',moves:[{from:1,to:0,count:7}],rows:[{index:7,row:line}]}),owner);
+  const h=atlasModel();
+  h.g.getContextAttributes=()=>({willReadFrequently:software});
+  paint(h.canvas,base,scale,undefined,options);
+  const warmed=h.textureInk();
+  h.draws.length=0;
+  paint(h.canvas,after,scale,undefined,options);
+  assert.equal(h.textureInk(),warmed,'partial reuse cannot append to the atlas');
+  return h;
+ }
+ for(const scale of [1,2]){
+  const fast=scroll({scale}),native=scroll({scale,software:true});
+  assert.equal(native.ink(),76);
+  assert.equal(fast.ink(),3,'only a new symbol, wide glyph and trailing color need fresh ink');
+  assert.deepEqual(fast.words(),native.words());
+  assert.ok(fast.draws.length<12,'the other tiles still join into strips');
+  for(const [,,,,x,,width] of fast.draws.slice(1)){
+   for(const col of [0,36,37,78,79])assert.ok(x+width<=col*12||x>col*12,'never overpaint a miss');
+  }
+ }
+ assert.equal(scroll({style:1}).ink(),76,'styled lines preserve native antialiasing');
+ assert.equal(scroll({cold:18}).ink(),76,'a cold prefix bounds extra cache probes');
+ assert.equal(scroll({cold:3,compact:true}).ink(),9,'few ink hits amid blanks keep the native path');
 });
 
 test('owned neutral background bands merge only adjacent complete uniform dirty spans',()=>{

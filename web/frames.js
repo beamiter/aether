@@ -168,6 +168,9 @@ const CELL_DECORATIONS = 4 | 8 | CELL_OVERLINE;
 const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
+// Small WebKit surfaces can use different text antialiasing below 128²
+// pixels. Never mix their tiles with native text in a newly exposed row.
+const MIXED_INK_MIN_PIXELS = 128 * 128;
 const GLYPH_ATLAS_SAMPLE = 768;
 const paintPalette = createPalettePainter();
 let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
@@ -515,28 +518,39 @@ function matchingGlyphLayout(cache, canvas, g, scale, paper,
     layout.textAlign === g.textAlign && layout.direction === g.direction ? layout : undefined;
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale, paper) {
-  const layout = matchingGlyphLayout(glyphCanvases.get(canvas.ownerDocument), canvas, g, scale, paper);
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll) {
+  const cache = glyphCanvases.get(canvas.ownerDocument);
+  const layout = matchingGlyphLayout(cache, canvas, g, scale, paper);
   if (!layout) return null;
   const tiles = [], keys = new Map();
-  let slots;
+  let slots, hits = 0, misses = 0;
   for (const {y,first,last} of damage) {
     const row = frame.rows[y];
     for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
       const key = glyphKey(row,x,limit);
       if (key === undefined) continue;
-      // Small paints only reuse existing ink; a miss keeps the ordinary path.
-      if (!layout.byKey.has(key)) return null;
       let slot = keys.get(key);
       if (slot === undefined) {
+        if (!layout.byKey.has(key)) {
+          // Leave the slot empty for clipped native ink. Limit extra probes
+          // on a cold line and never add new tiles during a small paint.
+          if (!defaultScroll || damage.length !== 1 || ++misses > 16) return null;
+          if (misses === 1 && (cache.source.width*cache.source.height < MIXED_INK_MIN_PIXELS ||
+              canvas.width*canvas.height < MIXED_INK_MIN_PIXELS)) return null;
+          continue;
+        }
         slot = tiles.length;
         keys.set(key,slot);
         tiles.push(glyphTile(row,x,key));
       }
+      hits++;
       slots ??= rentSlots(frame.cols * frame.rows.length);
       slots[y*frame.cols+x] = slot+1;
     }
   }
+  // Keep native rendering on mostly cold lines. Styled glyphs and curved
+  // underlines can differ at the atlas and destination coordinates.
+  if (misses && (hits < 3*misses || tiles.some(({cell})=>cell.style || cell.underline))) return null;
   return slots ? {slots,tiles,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,
     columns:GLYPH_ATLAS_COLUMNS,atlasRows:Math.floor(GLYPH_ATLAS_COLUMNS*4/(scale*scale)),cacheOnly:true} : null;
 }
@@ -548,13 +562,13 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, ownedScroll) {
   let damagedCells = 0;
   for (const {first,last} of damage) damagedCells += last - first;
   if (damagedCells < GLYPH_ATLAS_MIN_DAMAGE) {
-    // A new line on the active 1x grid can also reuse fully warmed tiles.
-    // WebKit's readback-optimized surface uses different font antialiasing
-    // from the default atlas surface, so leave it on native text.
-    return damagedCells >= WARM_GLYPH_ATLAS_MIN_DAMAGE && (scale === 2 ||
-      (scale === 1 && ownedScroll && cellBoundedCursorContext(g) &&
-       g.getContextAttributes?.()?.willReadFrequently === false))
-      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper) : null;
+    // Only default active grids may mix native and cached ink. WebKit's
+    // readback-optimized surface uses different font antialiasing.
+    if (damagedCells < WARM_GLYPH_ATLAS_MIN_DAMAGE) return null;
+    const defaultScroll = ownedScroll && cellBoundedCursorContext(g) &&
+      g.getContextAttributes?.()?.willReadFrequently === false;
+    return scale === 2 || (scale === 1 && defaultScroll)
+      ? warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll) : null;
   }
 
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
