@@ -17,7 +17,7 @@ const settle = () => new Promise(setImmediate);
 async function fixture(...responses) {
   const calls = [], nodes = new Map();
   const element = tag => ({
-    tag,value:'',textContent:'',hidden:false,disabled:false,children:[],events:new Map(),
+    tag,nodeType:1,value:'',textContent:'',hidden:false,disabled:false,children:[],events:new Map(),
     addEventListener(name,fn) { this.events.set(name,fn); },
     fire(name,opts={}) { this.events.get(name)?.({preventDefault(){},...opts}); },
     append(...items) { this.children.push(...items); },
@@ -303,4 +303,34 @@ test('unverified views expose no conversation or evidence but retain refresh and
   get('search').fire('submit');
   get('more').fire('click');
   assert.equal(calls.length,1);
+});
+
+test('remote evidence find stays local and disconnect clears its document, match and position', async () => {
+  const {get,calls} = await fixture(snapshot(),{kind:'closed'});
+  get('find').value='private';
+  get('find').fire('input');
+  assert.match(get('find-status').textContent,/1 of 1/);
+  get('goto-line').value='1:2';
+  get('goto-line').fire('input');
+  get('goto').fire('click');
+  assert.equal(get('find-status').textContent,'Line 1, column 2');
+  assert.deepEqual(calls,[{operation:'inspect'}]);
+  get('disconnect').fire('click');
+  assert.equal(get('find-status').textContent,'');
+  assert.equal(get('find').value,'');
+  assert.equal(get('goto-line').value,'');
+  assert.equal(get('text').textContent,'');
+  await settle();
+});
+
+test('an exact read must return the requested anchor even if the other record is on the same page',async()=>{
+  const other={...anchor,event_id:'different'};
+  const hits=[anchor,other].map(anchor=>({anchor,title:'Test',source:'CLI',snippet:'Same'}));
+  const {hit,get}=await fixture(snapshot({hits,document:null}),
+    snapshot({hits,revision:2,document:{anchor:other,text:'Not requested',source:'CLI'}}));
+  hit().fire('click');
+  await settle();
+  assert.match(get('status').textContent,/Invalid remote Workspace snapshot/);
+  assert.equal(get('text').textContent,'');
+  assert.equal(get('document').hidden,true);
 });

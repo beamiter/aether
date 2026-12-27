@@ -4012,6 +4012,18 @@ def exercise_native_tools(driver, command, task, snapshot, starts_file):
     })["Ok"]["SearchDocument"]["document"]
     assert displayed["source"] == "Validation evidence" and exact["source"] == "Validation"
     assert displayed["text"] == exact["text"] and "Status: Passed" in displayed["text"]
+    driver.type("#tools-find", "Status: Passed")
+    wait_for(lambda: driver.execute("return document.querySelector('#tools-find-status').textContent.startsWith('Match 1 of ')"),
+             "Find missed the validation status in the saved record")
+    line = exact["text"].split("Status: Passed", 1)[0].count("\n") + 1
+    driver.type("#tools-goto-line", f"{line}:1\ue007")
+    assert driver.execute("return document.querySelector('#tools-find-status').textContent") == f"Line {line}, column 1"
+    assert view()["text"] == exact["text"] and view()["anchor"] == displayed["anchor"]
+    driver.click("#tools-back")
+    wait_for(lambda: not view()["opened"] and validation in view()["hits"], "reader did not return to the original page")
+    assert not view()["text"] and not driver.execute("return document.querySelector('#tools-find').value")
+    driver.click(f'#tools-results button[data-event-id="{validation}"]')
+    wait_for(lambda: view()["opened"], "could not reopen the original record after local Find")
     driver.clear("#tools-query")
     wait_for(lambda: not view()["opened"] and not view()["hits"], "editing the query did not retire old evidence")
     assert starts_file.read_text().splitlines() == starts

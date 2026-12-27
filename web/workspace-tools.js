@@ -1,3 +1,6 @@
+import {bindFilterInput} from './filter-input.js';
+import {installEvidenceReader} from './evidence-reader.js';
+
 const bounded=(value,limit)=>typeof value==='string'&&value.length<=limit;
 const cursor=value=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value);
 const sameScope=(left,right)=>left?.task===right?.task&&left?.incarnation===right?.incarnation&&
@@ -11,39 +14,50 @@ export function installWorkspaceTools(document,{invoke,source}){
   const byId=id=>document.getElementById('tools-'+id);
   const root=document.getElementById('workspace-tools'),form=byId('search'),status=byId('status');
   const query=byId('query'),scoped=byId('scope'),archived=byId('archived'),submit=byId('submit');
-  const results=byId('results'),coverage=byId('coverage'),more=byId('more'),panel=byId('document');
-  const evidenceSource=byId('document-source'),identity=byId('document-identity'),body=byId('document-text');
-  let request=0,generation=0,intent=0,busy=false,page=null,previousScope=null;
+  const results=byId('results'),coverage=byId('coverage'),more=byId('more'),count=byId('count');
+  const evidenceSource=byId('document-source'),identity=byId('document-identity');
+  let request=0,generation=0,intent=0,busy=false,page=null,selection=null;
   const scope=()=>scoped.checked?(source()?.identity??null):null;
+  const input=bindFilterInput(query,controls,controls);
+  const reader=installEvidenceReader(document,{
+    prefix:'tools',rootId:'workspace-tools',resultsId:'results',textId:'document-text',
+    composing:()=>input.composing,
+    dismiss(){clearDocument();status.textContent='';},
+  });
 
   function clearDocument(){
-    panel.hidden=true;evidenceSource.textContent=identity.textContent=body.textContent='';
+    reader.clear();evidenceSource.textContent=identity.textContent='';
     delete identity.dataset.conversation;
     delete identity.dataset.eventId;
     delete identity.dataset.revision;
   }
 
   function retire(){
-    intent++;page=null;results.replaceChildren();coverage.textContent=status.textContent='';
+    intent++;page=null;results.replaceChildren();coverage.textContent=count.textContent=status.textContent='';
     clearDocument();
   }
 
   function controls(){
-    const active=source();
-    if(!active)scoped.checked=false;
-    const next=scope();
-    if(!sameScope(previousScope,next)){
-      previousScope=next;retire();
+    const active=source()?.identity,task=scoped.checked?active:null;
+    const text=input.composing?selection?.text:query.value.trim();
+    if(!selection||!sameScope(selection.task,task)||selection.text!==text||
+       selection.archived!==archived.checked||selection.scoped!==scoped.checked){
+      selection={task,text,archived:archived.checked,scoped:scoped.checked};
+      retire();
+      if(scoped.checked&&!task)status.textContent='Select a confirmed native task or clear the task-only filter.';
     }
+    // Losing the selected task must never broaden the next search.
+    const locked=busy||input.composing||(scoped.checked&&!task);
     query.disabled=archived.disabled=busy;
-    scoped.disabled=busy||!active;
-    submit.disabled=busy||!query.value.trim();
-    more.disabled=busy||!page?.next_before;
-    for(const button of results.querySelectorAll('button'))button.disabled=busy;
+    scoped.disabled=busy||(!active&&!scoped.checked);
+    submit.disabled=locked||!text;
+    more.disabled=locked||!page?.next_before;
+    for(const button of results.querySelectorAll('button'))button.disabled=locked;
   }
 
   function work(action){
-    if(busy)return;
+    controls();
+    if(submit.disabled)return;
     busy=true;controls();
     const selectedIntent=intent;
     return action(selectedIntent).catch(error=>{
@@ -55,6 +69,7 @@ export function installWorkspaceTools(document,{invoke,source}){
     const id=++request;
     if(id>0xffffffff)throw new Error('Tools request counter exhausted.');
     const receipt=await invoke('workspace_tools',{request:id,choice});
+    controls();
     if(receipt?.request!==id||!receipt.value)throw new Error('Stale Tools response.');
     return receipt.value;
   }
@@ -72,18 +87,22 @@ export function installWorkspaceTools(document,{invoke,source}){
     return next;
   }
 
-  function display(next){
-    page=next;clearDocument();
+  function display(next,offset=0){
+    page={...next,offset};clearDocument();
+    const current=page;
     coverage.textContent=next.coverage;
+    count.textContent=next.hits.length?`Results ${offset+1}–${offset+next.hits.length}${next.next_before?' · More available':''}`:'';
+    results.start=offset+1;
     results.replaceChildren(...next.hits.map(hit=>{
       const entry=document.createElement('li'),button=document.createElement('button');
       const snippet=document.createElement('p');
       button.type='button';button.textContent=`${hit.title||'Untitled conversation'} · ${hit.source}`;
       button.dataset.eventId=hit.anchor.event_id;
-      button.addEventListener('click',()=>work(marker=>openHit(marker,next.generation,hit.anchor)));
+      button.addEventListener('click',()=>work(marker=>openHit(marker,current,hit.anchor,button)));
       snippet.textContent=hit.snippet;entry.append(button,snippet);
       return entry;
     }));
+    results.scrollTop=0;
     status.textContent=next.hits.length?'':'No matching indexed records.';
   }
 
@@ -108,12 +127,14 @@ export function installWorkspaceTools(document,{invoke,source}){
        (next.next_before!==null&&BigInt(next.next_before)>=BigInt(current.next_before))){
       throw new Error('The Workspace evidence cursor did not advance.');
     }
-    display(next);
+    display(next,current.offset+current.hits.length);
   }
 
-  async function openHit(marker,searchGeneration,anchor){
-    if(page?.generation!==searchGeneration||!page.hits.some(hit=>sameAnchor(anchor,hit.anchor)))return;
+  async function openHit(marker,current,anchor,button){
+    if(page!==current)return;
+    const searchGeneration=current.generation;
     clearDocument();
+    status.textContent='Opening saved evidence…';
     const reply=await call({operation:'open',generation:searchGeneration,anchor,scope:scope()});
     if(marker!==intent)return;
     const evidence=reply?.document;
@@ -126,21 +147,23 @@ export function installWorkspaceTools(document,{invoke,source}){
     identity.dataset.conversation=anchor.conversation;
     identity.dataset.eventId=anchor.event_id;
     identity.dataset.revision=anchor.revision;
-    body.textContent=evidence.text;
-    panel.hidden=false;
+    reader.show(evidence,button,button);
     status.textContent=evidence.truncated?'Showing a saved excerpt.':'Evidence opened.';
   }
 
   root.hidden=false;
   form.addEventListener('submit',event=>{
-    event.preventDefault();
-    if(!submit.disabled){retire();void work(search);}
+    event.preventDefault();controls();
+    if(submit.disabled||event.isComposing)return;
+    reader.beginSearch();
+    retire();
+    void work(search).finally(reader.endSearch);
   });
-  function edit(){retire();controls();}
-  query.addEventListener('input',edit);
-  query.addEventListener('change',edit);
-  archived.addEventListener('input',edit);
-  scoped.addEventListener('change',controls);
+  query.addEventListener('change',controls);
+  for(const field of [archived,scoped]){
+    field.addEventListener('input',controls);
+    field.addEventListener('change',controls);
+  }
   more.addEventListener('click',()=>work(older));
   controls();
   return {controls};

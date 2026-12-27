@@ -1848,24 +1848,52 @@ select:not([multiple]) {
 #files-filters label:first-child {flex: 1 1 15rem; min-width: 0;}
 #files-filter {flex: 1; min-width: 0;}
 #files-count {color: var(--muted); font-variant-numeric: tabular-nums;}
-#files-version, #files-find-status {color: var(--muted); margin-block: 6px;}
+#files-version, #files-find-status, #tools-find-status, #rws-find-status {color: var(--muted); margin-block: 6px;}
 #files-version {font-size: .9rem;}
-#files-find-tools {font-size: .93rem;}
-#files-find-tools > label {flex: 1 1 15rem;}
-#files-find-tools > div {display: flex; align-items: center; gap: 6px; max-width: 100%;}
-#files-find-tools button {white-space: nowrap;}
-#files-find {flex: 1; min-width: 0;}
-#files-goto-line {width: 12ch; min-width: 0; box-sizing: content-box;}
-#files-find-status {font-variant-numeric: tabular-nums;}
-#files-text {
+#files-find-tools, .evidence-find {font-size: .93rem;}
+:is(#files-find-tools,.evidence-find) > label {flex: 1 1 15rem;}
+:is(#files-find-tools,.evidence-find) > div {display: flex; align-items: center; gap: 6px; max-width: 100%;}
+:is(#files-find-tools,.evidence-find) button {white-space: nowrap;}
+#files-find, #tools-find, #rws-find {flex: 1; min-width: 0;}
+#files-goto-line, #tools-goto-line, #rws-goto-line {width: 12ch; min-width: 0; box-sizing: content-box;}
+#files-find-status, #tools-find-status, #rws-find-status {font-variant-numeric: tabular-nums;}
+#files-text, #tools-document-text, #rws-text {
   margin: 0;
   max-height: clamp(7rem, 38dvh, 24em);
   font: 1rem/1.5 var(--terminal-font-family,monospace);
 }
-#files-text[data-long-line] {white-space: pre; overflow-wrap: normal;}
-#files-text::highlight(aether-files-hit) {background-color: var(--accent); color: var(--accent-ink);}
-#files-text mark {background-color: var(--accent); color: var(--accent-ink);}
-#files-text mark:empty {display: inline-block; height: 1em; width: 2px; vertical-align: text-bottom;}
+:is(#files-text,#tools-document-text,#rws-text)[data-long-line] {white-space: pre; overflow-wrap: normal;}
+#files-text::highlight(aether-files-hit),
+#tools-document-text::highlight(aether-tools-hit),
+#rws-text::highlight(aether-rws-hit) {background-color: var(--accent); color: var(--accent-ink);}
+:is(#files-text,#tools-document-text,#rws-text) mark {background-color: var(--accent); color: var(--accent-ink);}
+:is(#files-text,#tools-document-text,#rws-text) mark:empty {display: inline-block; height: 1em; width: 2px; vertical-align: text-bottom;}
+#tools-search {display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; max-width: none;}
+#tools-search label:first-child {flex: 1 1 18rem;}
+#tools-query, #rws-query, #rws-conversation {min-width: 0; max-width: 100%;}
+#rws-search label {flex: 1 1 16rem;}
+#rws-search :is(select,input) {flex: 1 1 10rem;}
+#tools-results, #rws-hits {
+  padding-inline-start: 2.5rem;
+  max-height: clamp(8rem, 34dvh, 25rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+:is(#tools-results,#rws-hits) li {padding: 5px; margin: 0; border-bottom: 1px solid var(--border);}
+:is(#tools-results,#rws-hits) button {text-align: start; overflow-wrap: anywhere; unicode-bidi: plaintext;}
+:is(#tools-results,#rws-hits) p {margin: 5px 0; white-space: pre-wrap; unicode-bidi: plaintext;}
+:is(#tools-results,#rws-hits,#tools-count,#tools-status,#tools-coverage):empty {display: none;}
+#tools-count {font-variant-numeric: tabular-nums; color: var(--muted);}
+#tools-document, #rws-document {padding-block: 8px; margin-top: 8px; border-top: 1px solid var(--border);}
+#tools-document-source {font-size: 1.05rem; margin: 4px 0;}
+#tools-document-identity, #rws-anchor {margin: 4px 0; color: var(--muted); unicode-bidi: plaintext; overflow-wrap: anywhere;}
+@media (max-height: 460px), (max-width: 480px) {
+  #terminal-tools .evidence-find {gap: 5px; margin: 5px 0;}
+  #terminal-tools .evidence-find :is(button,input:not([type=checkbox])) {padding: 4px 6px;}
+  #terminal-tools .evidence-find button {font-size: .9rem;}
+  #tools-goto-line, #rws-goto-line {width: 11ch;}
+  #tools-find-status, #rws-find-status {margin: 2px 0;}
+}
 #terminal-tools[data-center="ssh-files"] :is(#files-go,#files-project-controls,#files-new-directory) label {flex: 1 1 16rem;}
 #terminal-tools[data-center="ssh-files"] :is(#files-projects,#files-path,#files-name) {flex: 1; min-width: 8rem; max-width: 100%;}
 #terminal-tools[data-center="ssh-files"] :is(#files-terminal-directory,#files-go-button,#files-enter:enabled,#files-preview:enabled) {

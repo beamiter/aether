@@ -2,15 +2,15 @@ import {indexSourceText, nextSourceMatch, parseSourcePosition, sourceMatchStatus
 import {bindFilterInput} from './filter-input.js';
 import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.js';
 
-// This view owns only the displayed text. Find and Go to never reread a file
-// or replace the version pin used by Files for a subsequent download.
-export function installSnapshotSearch(document) {
-  const get = id => document.getElementById('files-' + id);
-  const section = get('snapshot'), text = get('text'), status = get('find-status');
+// Each reader owns just its displayed text. Find and Go to never fetch a
+// new file or replace a document's version, revision or download pin.
+export function installSnapshotSearch(document, {prefix = 'files', sectionId = 'snapshot', textId = 'text', onExit} = {}) {
+  const get = id => document.getElementById(prefix + '-' + id);
+  const section = get(sectionId), text = get(textId), status = get('find-status');
   const query = get('find'), sensitive = get('match-case'), word = get('whole-word');
   const previous = get('find-previous'), next = get('find-next');
   const position = get('goto-line'), go = get('goto');
-  const win = document.defaultView, highlight = 'aether-files-hit';
+  const win = document.defaultView, highlight = 'aether-' + prefix + '-hit';
   const findInput = bindFilterInput(query, search, controls);
   const gotoInput = bindFilterInput(position, controls, controls);
   let source = null, anchor = null, target = null, options = null;
@@ -108,9 +108,10 @@ export function installSnapshotSearch(document) {
       event.preventDefault();
       event.stopPropagation();
       jump();
-    } else if (!event.ctrlKey && !event.shiftKey && key === 'Escape' && event.target === query) {
+    } else if (!event.ctrlKey && !event.shiftKey && key === 'Escape' && (event.target === query || onExit)) {
       event.preventDefault();
       event.stopPropagation();
+      if (event.target !== query) return onExit();
       query.value = '';
       search();
       text.focus({preventScroll: true});

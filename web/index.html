@@ -1735,19 +1735,37 @@
   <details id="workspace-tools" hidden>
     <summary>Tools</summary>
     <form id="tools-search" aria-label="Search Workspace evidence">
-      <label>Search indexed evidence <input id="tools-query" type="search" maxlength="4096" required></label>
+      <label>Search indexed evidence <input id="tools-query" type="search" maxlength="4096" autocomplete="off" spellcheck="false" aria-controls="tools-results" aria-keyshortcuts="Control+F" title="Search the index · Down or Up to focus results" required></label>
       <label><input id="tools-scope" type="checkbox" disabled> Selected native task only</label>
       <label><input id="tools-archived" type="checkbox"> Include archived conversations</label>
       <button id="tools-submit" type="submit">Search</button>
     </form>
     <p id="tools-status" role="status"></p>
     <p id="tools-coverage"></p>
+    <p id="tools-count" role="status"></p>
     <ol id="tools-results" aria-label="Evidence search results"></ol>
     <button id="tools-more" type="button" disabled>Older results</button>
     <section id="tools-document" aria-labelledby="tools-document-source" hidden>
       <h2 id="tools-document-source"></h2>
       <p id="tools-document-identity"></p>
-      <pre id="tools-document-text" tabindex="0"></pre>
+      <div class="workspace-controls evidence-find" role="search" aria-label="Find in this record">
+        <label>Find <input id="tools-find" type="text" placeholder="In this record" autocomplete="off" spellcheck="false" maxlength="4096" aria-controls="tools-document-text" aria-keyshortcuts="Control+F"></label>
+        <div>
+          <label title="Match case"><input id="tools-match-case" type="checkbox" aria-label="Match case">Aa</label>
+          <label><input id="tools-whole-word" type="checkbox">Whole word</label>
+        </div>
+        <div>
+          <button type="button" id="tools-find-previous" title="Previous match (Shift+F3)" aria-keyshortcuts="Shift+F3" disabled>Previous</button>
+          <button type="button" id="tools-find-next" title="Next match (F3)" aria-keyshortcuts="F3" disabled>Next</button>
+        </div>
+        <div>
+          <input id="tools-goto-line" type="text" placeholder="Line:column" aria-label="Line or line and column" maxlength="21" autocomplete="off" spellcheck="false" aria-controls="tools-document-text" aria-keyshortcuts="Control+G">
+          <button id="tools-goto" type="button" title="Go to line or line and column (Ctrl+G)" disabled>Go to</button>
+        </div>
+        <button type="button" id="tools-back" aria-keyshortcuts="Escape">Back to results</button>
+      </div>
+      <p id="tools-find-status" role="status"></p>
+      <pre id="tools-document-text" tabindex="0" aria-label="Saved evidence" aria-describedby="tools-find-status"></pre>
     </section>
   </details>
   <details id="workspace-queue" hidden>
@@ -1925,7 +1943,25 @@
     <p id="rws-coverage"></p><ul id="rws-hits"></ul>
     <button id="rws-more" type="button" hidden>Next results</button>
     <section id="rws-document" aria-label="Remote Workspace evidence" hidden>
-      <p id="rws-anchor"></p><pre id="rws-text" tabindex="0"></pre>
+      <p id="rws-anchor"></p>
+      <div class="workspace-controls evidence-find" role="search" aria-label="Find in this record">
+        <label>Find <input id="rws-find" type="text" placeholder="In this record" autocomplete="off" spellcheck="false" maxlength="4096" aria-controls="rws-text" aria-keyshortcuts="Control+F"></label>
+        <div>
+          <label title="Match case"><input id="rws-match-case" type="checkbox" aria-label="Match case">Aa</label>
+          <label><input id="rws-whole-word" type="checkbox">Whole word</label>
+        </div>
+        <div>
+          <button type="button" id="rws-find-previous" title="Previous match (Shift+F3)" aria-keyshortcuts="Shift+F3" disabled>Previous</button>
+          <button type="button" id="rws-find-next" title="Next match (F3)" aria-keyshortcuts="F3" disabled>Next</button>
+        </div>
+        <div>
+          <input id="rws-goto-line" type="text" placeholder="Line:column" aria-label="Line or line and column" maxlength="21" autocomplete="off" spellcheck="false" aria-controls="rws-text" aria-keyshortcuts="Control+G">
+          <button id="rws-goto" type="button" title="Go to line or line and column (Ctrl+G)" disabled>Go to</button>
+        </div>
+        <button type="button" id="rws-back" aria-keyshortcuts="Escape">Back to results</button>
+      </div>
+      <p id="rws-find-status" role="status"></p>
+      <pre id="rws-text" tabindex="0" aria-label="Saved evidence" aria-describedby="rws-find-status"></pre>
     </section>
   </div>
   <p id="rws-status" role="status"></p>

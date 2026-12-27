@@ -3,6 +3,10 @@
 import {installWorkspace} from './agent-workspace.js';
 import {installProjectWorkingSet} from './project-working-set.js';
 import {bindFilterInput} from './filter-input.js';
+import {installEvidenceReader} from './evidence-reader.js';
+
+const sameAnchor = (a,b) => a && b && a.conversation === b.conversation &&
+  a.event_id === b.event_id && a.revision === b.revision;
 
 function validSnapshot(state) {
   const text = value => typeof value === 'string' && value.length > 0;
@@ -12,8 +16,7 @@ function validSnapshot(state) {
     Array.isArray(state.rows) && state.rows.every(row => text(row?.id)) &&
     Array.isArray(state.hits) && state.hits.every(hit => text(hit?.anchor?.conversation) &&
       text(hit.anchor.event_id) && text(hit.anchor.revision)) &&
-    (!doc || state.hits.some(({anchor}) => anchor.conversation === doc.anchor?.conversation &&
-      anchor.event_id === doc.anchor.event_id && anchor.revision === doc.anchor.revision));
+    (!doc || (typeof doc.text === 'string' && state.hits.some(({anchor}) => sameAnchor(anchor,doc.anchor))));
 }
 
 export function installRemoteWorkspace(document, invoke, handoff) {
@@ -25,6 +28,16 @@ export function installRemoteWorkspace(document, invoke, handoff) {
   const sameHost = (a, b) => a && b && a.alias === b.alias && a.host_id === b.host_id;
   const sameSource = (a, b) => sameHost(a,b) && a.view === b.view;
   const filter = bindFilterInput(query, showResults, controls);
+  let opening = null;
+  const reader = installEvidenceReader(document, {
+    prefix:'rws', rootId:'ssh-workspace', resultsId:'hits', textId:'text',
+    composing:() => filter.composing,
+    dismiss() {
+      state = {...state, document:null};
+      el('anchor').textContent = '';
+      reader.clear();
+    }
+  });
   const matchesSearch = () => state?.connected && (select.value || null) === state.conversation && query.value.trim() === state.query;
   const canUseResults = () => !filter.composing && matchesSearch();
 
@@ -62,17 +75,19 @@ export function installRemoteWorkspace(document, invoke, handoff) {
     el('coverage').textContent = current ? state.coverage ?? '' : '';
     el('hits').replaceChildren();
     el('more').hidden = !current || !state.more_hits;
-    const doc = current ? state.document : null;
-    el('document').hidden = !doc;
-    el('anchor').textContent = doc ? [state.source.alias, doc.source, doc.anchor.event_id, doc.anchor.revision].join(' · ') : '';
-    el('text').textContent = doc?.text ?? '';
+    const doc = current && !state.busy ? state.document : null;
+    el('anchor').textContent = doc ? [state.source.alias, doc.source, doc.anchor.event_id, doc.anchor.revision,
+      doc.truncated ? 'Saved excerpt' : ''].filter(Boolean).join(' · ') : '';
+    let origin;
     if (current) {
       for (const hit of state.hits) {
         const item = document.createElement('li'), button = document.createElement('button');
         const snippet = document.createElement('p');
         button.type = 'button'; button.textContent = [hit.title, hit.source].join(' · ');
+        if (sameAnchor(hit.anchor, doc?.anchor)) origin = button;
         button.addEventListener('click', () => {
-          if (page === resultPage && canUseResults()) {
+          if (page === resultPage && canUseResults() && !button.disabled) {
+            opening = {button, anchor:hit.anchor};
             void command({kind: 'read', anchor: hit.anchor});
           }
         });
@@ -80,6 +95,9 @@ export function installRemoteWorkspace(document, invoke, handoff) {
         item.append(button, snippet); el('hits').append(item);
       }
     }
+    if (doc) reader.show(doc, origin, opening?.button);
+    else reader.clear();
+    if (!state?.busy || !current) opening = null;
     controls();
   }
   function render(next) {
@@ -171,7 +189,8 @@ export function installRemoteWorkspace(document, invoke, handoff) {
             (expectedHost && !sameHost(next.source, expectedHost))) {
           throw Error('Remote Workspace source or revision changed.');
         }
-        if (!validSnapshot(next)) throw Error('Invalid remote Workspace snapshot.');
+        if (!validSnapshot(next) || (opening && !next.busy && next.document &&
+            !sameAnchor(next.document.anchor, opening.anchor))) throw Error('Invalid remote Workspace snapshot.');
         expectedHost = null;
         render(next);
         if (existing) status.textContent = 'Restored the existing Workspace. Disconnect it before connecting again. ' + status.textContent;
@@ -179,10 +198,15 @@ export function installRemoteWorkspace(document, invoke, handoff) {
       schedule();
     } catch (error) {
       if (ticket !== intent) return;
+      opening = null;
       retryStatus = !disconnect;
       status.textContent = disconnect ? 'Disconnect not confirmed. Retry Disconnect Workspace.' : String(error?.message ?? error);
     } finally {
-      if (ticket === intent) { pending = false; controls(); }
+      if (ticket === intent) {
+        pending = false;
+        controls();
+        if (!state?.busy || retryStatus) reader.endSearch();
+      }
     }
   }
   function command(cmd) {
@@ -207,7 +231,8 @@ export function installRemoteWorkspace(document, invoke, handoff) {
   el('next').addEventListener('click', () => { if (state?.connected && state.more_rows) void command({kind:'next_catalog'}); });
   el('search').addEventListener('submit', event => {
     event.preventDefault();
-    if (event.isComposing || filter.composing || !state?.connected || (!query.value.trim() && !select.value)) return;
+    if (event.isComposing || filter.composing || query.disabled || !state?.connected || (!query.value.trim() && !select.value)) return;
+    reader.beginSearch();
     void command({kind:'search', query:query.value.trim(), conversation:select.value || null});
   });
   el('more').addEventListener('click', () => { if (canUseResults() && state.more_hits) void command({kind:'next_search'}); });

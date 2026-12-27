@@ -1357,7 +1357,16 @@ Use **Tools** to search the shared evidence index and open a particular saved
 record and revision. A search can cover the workspace or the selected native
 task. The index includes completed validation output and reports its current
 coverage. If a hit changed since search, run the query again for its current
-revision.
+revision. **Selected native task only** keeps its scope if the task becomes
+unavailable. Reopen the task or clear the filter to search the workspace.
+
+In **Search evidence** and **Remote Workspace**, use Up or Down in the search
+box to focus results. Page Up and Page Down move through the visible list.
+Enter opens the selected revision. In a record, `Ctrl+F` searches its saved
+text locally, with **Aa**, **Whole word**, F3 and Shift+F3. `Ctrl+G` jumps
+to a line or a position such as `12:5`. Columns count Unicode code points
+from one. Escape in Find clears the query and returns to the text. Escape
+from the text or **Back to results** returns to the original result.
 
 **Save task draft** records the exact authored task and managed worktree
 before provider launch. Open **Task queue** to save its dependency plan.
