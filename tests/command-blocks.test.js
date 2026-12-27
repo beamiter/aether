@@ -252,8 +252,95 @@ function outputReadingFixture(){
     await new Promise(setImmediate);
     return fields();
   }
-  return {ui,activate,focused,record};
+  return {ui,activate,focused,record,list,get,document};
 }
+
+test('Live follows both the list and the latest output, keeping older reading points',async()=>{
+  const {ui,activate,record,list,get}=outputReadingFixture();
+  const next={...record,sequence:'5',revision:'5'.repeat(64)};
+  const [older,latest]=await activate(owner,[next,record]);
+  const live=get('#block-live'),count=get('#block-count');
+  const scroll=(target,top)=>{target.scrollTop=top;list.events.scroll({target});};
+  scroll(older,60);
+  assert.equal(live.hidden,true);
+  assert.equal(count.textContent,'Live · 2 commands');
+  scroll(latest,0);
+  assert.equal(live.hidden,false);
+  assert.equal(count.textContent,'History · 2 commands');
+  scroll(latest,1619);
+  assert.equal(live.hidden,true,'a fractional pixel at the tail counts as Live');
+  scroll(latest,720);
+  assert.equal(live.hidden,false);
+  ui.followOnSubmit();
+  assert.equal(latest.scrollTop,720);
+  live.click();
+  assert.equal(count.textContent,'Live · 2 commands');
+  assert.equal(live.hidden,true);
+  assert.deepEqual([older.scrollTop,latest.scrollTop],[60,1620]);
+  scroll(latest,230);
+  assert.equal(ui.pageTranscript({key:'End',ctrlKey:true}),true);
+  assert.deepEqual([older.scrollTop,latest.scrollTop],[60,1620]);
+  assert.equal(live.hidden,true);
+});
+
+test('only the current visible output controls Live, including a restored reading point',async()=>{
+  const {activate,list,get}=outputReadingFixture();
+  const [a]=await activate(owner);
+  a.scrollTop=240;
+  const [b]=await activate({...owner,session:'b'.repeat(32)});
+  list.events.scroll({target:a});
+  const live=get('#block-live');
+  assert.equal(live.hidden,true);
+  b.scrollTop=340;
+  const [again]=await activate(owner);
+  assert.equal(again.scrollTop,240);
+  assert.equal(live.hidden,false);
+  const card=list.children[0];
+  card.open=false;card.events.toggle();
+  assert.equal(live.hidden,true);
+  card.open=true;card.events.toggle();
+  assert.equal(live.hidden,false);
+  live.click();
+  assert.equal(again.scrollTop,1620);
+  assert.equal(b.scrollTop,340);
+});
+
+test('filtered results keep their label and Live resumes the newest unfiltered output',async()=>{
+  const {activate,record,list,get}=outputReadingFixture();
+  const next={...record,exit:0,sequence:'5',revision:'5'.repeat(64)};
+  const [failed,latest]=await activate(owner,[next,{...record,exit:1}]);
+  const control=get('#block-filter'),count=get('#block-count');
+  latest.scrollTop=920;
+  control.value='failed';control.events.change();
+  failed.scrollTop=495;list.events.scroll({target:failed});
+  assert.equal(count.textContent,'Failed · 1 command');
+  get('#block-live').click();
+  assert.equal(control.value,'all');
+  assert.equal(count.textContent,'Live · 2 commands');
+  assert.deepEqual([failed.scrollTop,latest.scrollTop],[495,1620]);
+});
+
+test('continuous scrolling within a long output checks geometry without rereading the capture',async()=>{
+  const {activate,list,get}=outputReadingFixture();
+  const [field]=await activate(owner);
+  Object.defineProperty(field,'value',{get(){assert.fail('read the entire output');}});
+  for(let top=1620;top>=0;top-=10){
+    field.scrollTop=top;
+    list.events.scroll({target:field});
+    assert.equal(get('#block-live').hidden,top===1620);
+  }
+});
+
+test('a trailing blank textarea row does not hide the first output line on Live',async()=>{
+  const {activate,list,get,document,ui}=outputReadingFixture();
+  document.defaultView={getComputedStyle:()=>({lineHeight:'18px'})};
+  const [area]=await activate(owner);
+  Object.assign(area,{scrollTop:0,scrollHeight:198,value:'first line\n'});
+  list.events.scroll({target:list});
+  assert.equal(get('#block-live').hidden,true);
+  ui.goLive();
+  assert.equal(area.scrollTop,0);
+});
 
 test('independent block output positions survive switching panes and a newly completed command',async()=>{
   const f=outputReadingFixture(),peer={...owner,session:'b'.repeat(32)};

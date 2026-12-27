@@ -1026,11 +1026,14 @@ through the same terminal. Fullscreen programs occupy the pane, and ordinary
 shells retain the live terminal. The selected presentation follows the local
 tab while its PTY remains open.
 
-In **Block** and **Chat**, scroll within a long output and switch panes.
-When you return, Aether restores your reading position in the same retained
-command. If the pane width changed, Aether finds the visible text at its new
-line breaks. A new command in the background leaves the earlier output in
-view. Choose **Live** to reach the latest command.
+In **Block** and **Chat**, scroll up inside the latest command's long output
+to read it. The toolbar shows **History** even if the command list is at the
+bottom. Choose **Live** or press **Ctrl+End** at the prompt to see the last
+line. Earlier commands keep their own reading positions.
+
+Switch panes and return to resume reading the same retained command. If the
+pane width changed, Aether finds the visible text at its new line breaks.
+A new command in the background leaves the earlier output in view.
 
 In Block, Unified and Chat, **Live** returns to the running command's cursor. When a
 local Linux jsh reports a foreground process that Aether can verify, the

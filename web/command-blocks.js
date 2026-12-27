@@ -504,7 +504,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     else showOutputFilter(filterTarget());
   }
 
-  let unread=0;
+  let unread=0,readingLatest=false;
   let clearIntent=null;
   function canClear(){return canBrowseBlocks()&&!clearBlocks.disabled&&!clearDialog.open;}
   function canRemove(){return canClear()&&(!chat||chatVisible)&&!!batchRecords().length;}
@@ -602,7 +602,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   function followOnSubmit(){
     if(!chat||!chatVisible||!owner||filter!=='all'||controls.hidden||panel.hidden||
         tools.open||lines?.isOpen()||clearDialog.open)return;
-    if(!atBottom()||currentCommandBlock()||selectedRecords.size||unread)goLive();
+    if(!atBottom()||currentCommandBlock()||selectedRecords.size||unread)resumeLive(false);
   }
   const positions=new Map();
   const positionKey=({session,epoch})=>JSON.stringify([session,epoch]);
@@ -616,13 +616,20 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
   }
   const cardOutput=card=>card.querySelector('textarea')??card.querySelector('.command-block-annotated-output');
-  const outputResize=watchOutputResize(document,list,record=>{
+  function activeOutput(card){
     if(!chat||unified||!chatVisible||controls.hidden||panel.hidden||owner!==getOwner())return;
-    const card=searchCard(record);
     if(!card?.open||card.hidden||card.dataset.filtering)return;
     const field=cardOutput(card);
     if(field?.clientHeight&&!field.dataset.searchHit)return field;
-  });
+  }
+  const outputResize=watchOutputResize(document,list,record=>activeOutput(searchCard(record)));
+  const latestOutput=()=>filter==='all'?activeOutput(cards.get(displayedSequence)):null;
+  function readingOutput(field){
+    if(!field||field.scrollHeight-field.clientHeight-field.scrollTop<2)return false;
+    // Only a short overflow could be the extra empty row after a final LF.
+    // Avoid reading a long textarea value on every scroll event.
+    return field.scrollHeight>2*field.clientHeight||outputEnd(field)>0;
+  }
   const atBottom=()=>!list.clientHeight||list.scrollHeight-list.clientHeight-list.scrollTop<4;
   const followsLive=()=>atBottom()&&!(unified&&(currentCommandBlock()||selectedRecords.size));
   function releaseNavigation(){
@@ -655,7 +662,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(!unified)for(const card of list.children){
       if(card.hidden||!card.open||card.dataset.filtering)continue;
       const field=cardOutput(card);
-      if(!field?.clientHeight||field.scrollHeight-field.clientHeight-field.scrollTop<2||!outputEnd(field))continue;
+      if(!field?.clientHeight||!readingOutput(field))continue;
       if(!output){
         const bounds=field.getBoundingClientRect();
         if(bounds.bottom>top&&bounds.top<bottom){
@@ -704,7 +711,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     showReadingContext();
     if(!chat||controls.hidden||panel.hidden||list.clientHeight===0)return;
     const total=visibleNavigationRows().length;
-    const following=!total||followsLive();
+    const atLatest=!total||followsLive();
+    readingLatest=atLatest&&total>0&&readingOutput(latestOutput());
+    const following=atLatest&&!readingLatest;
     if(following)unread=0;
     const label=filterLabels[filter]??(following?'Live':'History');
     const text=label+' · '+total+(total===1?' command':' commands')+
@@ -724,7 +733,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     empty.hidden=!!total||filter!=='all'||!!request||(!!startupWelcome&&!startupWelcome.hidden);
   }
 
-  function goLive(){
+  function goLive(){resumeLive(true);}
+  function resumeLive(alignOutput){
     lines?.close();
     regions.invalidate();
     if(chat){
@@ -737,6 +747,13 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       search.suspend();
       commandSearchOpen=false;
       list.scrollTop=list.scrollHeight;
+      // Only an explicit return to Live should move a retained output.
+      // Submitting a new command leaves the previous reading point intact.
+      const field=alignOutput&&latestOutput();
+      if(readingOutput(field)){
+        outputResize.clear();
+        field.scrollTop=outputEnd(field);
+      }
       updateNavigationControls();
     }else{manuallyOpen=false;setOpen(false);}
     returnToTerminal();
@@ -1599,6 +1616,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       syncFold();
       if(!card.open)lines?.sync();
       regions.visibilityChanged();
+      if(cards.get(displayedSequence)===card)updateLatestLive();
     });
     const inspection=element('div',undefined,'command-block-inspection');
     const metaGroup=element('div',undefined,'command-block-meta-group');
@@ -1948,9 +1966,16 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(card&&!card.hidden)revealBlock(card,'top');
     showReadingContext();
   });
+  function updateLatestLive(target){
+    if(!atBottom())return;
+    const field=latestOutput();
+    if((!target||target===field)&&readingLatest!==readingOutput(field))showLiveState();
+  }
   list.addEventListener('scroll',event=>{
-    outputResize.scroll(event?.target);
-    if(!event?.target||event.target===list)showLiveState();
+    const target=event?.target;
+    outputResize.scroll(target);
+    if(!target||target===list)showLiveState();
+    else if(target.dataset?.copyRegion==='output')updateLatestLive(target);
   },{capture:true,passive:true});
   list.addEventListener('wheel',event=>{
     if(event.deltaY&&!event.defaultPrevented&&!event.ctrlKey&&!event.metaKey&&list.scrollHeight>list.clientHeight)
