@@ -830,6 +830,18 @@ impl LiveBridge {
     /// calling thread while preserving synchronized-output capture semantics.
     pub fn flush_attached_input(&mut self, epoch: u32) -> Result<bool, String> {
         self.check(epoch)?;
+        // A declined local shortcut or mouse probe can succeed without
+        // enqueueing input. Let the worker drain that output instead of
+        // parsing a full read budget here before admitting the real key.
+        // Keep the normal drive for replies, backpressure and teardown.
+        let session = self.session.as_ref().unwrap();
+        if session.input_idle()
+            && !session.needs_write_retry()
+            && !session.is_exited()
+            && session.write_error().is_none()
+        {
+            return Ok(session.needs_immediate_read_retry());
+        }
         let capture = self.flight.is_none();
         let bytes = self.poll_io(capture)?;
         Ok(bytes != 0 || self.io_needs_retry())

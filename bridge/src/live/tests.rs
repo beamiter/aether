@@ -68,6 +68,52 @@ fn phone_input_tracks_only_a_healthy_explicitly_parked_writer() {
 }
 
 #[test]
+fn idle_shortcut_probe_leaves_output_for_the_worker_and_the_real_key_still_flushes() {
+    let mut bridge = LiveBridge::local_desktop();
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf READY; read -r line && [ "$line" = K ]"#,
+    ]
+    .map(std::ffi::OsString::from);
+    let epoch = bridge
+        .open_prepared_editor(4, 40, &argv, &std::env::temp_dir(), &[])
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !bridge.needs_immediate_read_retry() {
+        assert!(Instant::now() < deadline, "PTY output did not arrive");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let revision = |bridge: &LiveBridge| {
+        bridge
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .history_paint_revision()
+    };
+    let before = revision(&bridge);
+    assert!(bridge.flush_attached_input(epoch + 1).is_err());
+    assert!(bridge.flush_attached_input(epoch).unwrap());
+    assert_eq!(revision(&bridge), before);
+    assert!(bridge.needs_immediate_read_retry());
+
+    bridge.text(epoch, "K").unwrap();
+    bridge.key(epoch, "Enter", false, false, false).unwrap();
+    assert!(bridge.flush_attached_input(epoch).unwrap());
+    assert_ne!(revision(&bridge), before);
+    assert!(bridge.session.as_ref().unwrap().input_idle());
+    while bridge.drained_exit_code(epoch).is_none() {
+        assert!(Instant::now() < deadline, "PTY did not receive the key");
+        bridge.pump_attached_retry(epoch).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(bridge.drained_exit_code(epoch), Some(0));
+    close_shell_fixture(&mut bridge, epoch);
+}
+
+#[test]
 fn editor_startup_wait_expires_and_does_not_apply_to_a_plain_shell() {
     let mut bridge = LiveBridge::local_desktop();
     let epoch = bridge

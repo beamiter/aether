@@ -49,6 +49,28 @@ JWM 下，优化版两轮从 Canvas 绘制到客户端像素可读的中位数�
 
 独立的 Rust 回归用例 `a_refresh_reuses_only_exact_visible_revisions_and_avoids_retransmitting_output` 构造 64 条各含 12 KiB 输出的记录。一条发生变化并移除另一条时，完整快照为 804,187 字节，按序号和版本复用后为 13,053 字节。该数据仅描述序列化体积。
 
+## 连续输出时检查按键和末帧
+
+当本地 PTY 持续输出、前台已经排队等待会话锁时，后台读取线程会在下一次立即读取前短暂让出锁。
+没有产生输入的快捷键探测也会把待读取的输出留给后台线程。实际输入、挂起的回复和未完成的写入仍按原顺序处理。
+
+下面的独立回归测试与上表的按键到像素测量口径不同。先准备同目录的
+`tauri-terminal-lab` 和 `aether-terminal-host`，并把 `jsh` 加入 PATH。
+共享核心的脚本自行启动隔离的 Xvfb 和 D-Bus，需要 Python 3.10+、Pillow、libXtst、
+libXi、xdotool、ImageMagick 的 `import` 和 `xset`。
+
+```sh
+out=$(mktemp -d)
+python3 -B ../jterm_core/scripts/native-pty-burst-smoke.py \
+  --output "$out/stream" --stream-lines 131072 --rounds 4 --timeout 90 \
+  aether="$PWD/target/release/tauri-terminal-lab"
+```
+
+逐轮查看 `$out/stream/aether/trials.jsonl`。先核对 `ok`、`expected_hex` 和
+`actual_hex`，再看输出写入期间 PTY 收到的按键数 `arrivals_during_write`。
+`key_ms` 从发送物理按键计到原始 PTY 收到相应字节。`total_visible_ms` 从开始输出计到屏幕出现末尾标记。
+对比版本时应交替运行，保持相同显示后端、构建配置和负载，并同时检查这两项。
+
 ## 复算和复测
 
 在 Aether 根目录执行。以下命令使用 Bash 和 Python 3。复算只需要仓库中的样本。

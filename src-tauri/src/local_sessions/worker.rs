@@ -17,7 +17,7 @@ const CONTENTION_YIELDS: u8 = 4;
 static IPC_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Tracks foreground IPC threads currently waiting on the `LocalSessions` mutex
-/// so the worker yields promptly when contended and drains without sleeping otherwise.
+/// so the worker steps aside when contended and drains without sleeping otherwise.
 pub(super) struct IpcWaiterGuard;
 
 impl IpcWaiterGuard {
@@ -82,11 +82,15 @@ impl LocalWorker {
                         wait = wait.into_iter().chain(bookkeeping_wait).min();
                     }
                     match wait {
-                        // Yield only when a foreground IPC caller is actually
-                        // waiting on the mutex; otherwise continue draining immediately.
+                        // A yield can resume on this CPU before a woken IPC
+                        // thread runs. Repeated try_lock wins would then delay
+                        // keys and frame ACKs for many PTY reads. Only on a
+                        // contended immediate retry, leave one short interval
+                        // for the waiter. Unlike park_timeout, sleep cannot
+                        // consume a pending PTY wake and immediately re-enter.
                         Some(delay) if delay.is_zero() => {
                             if IPC_WAITERS.load(Ordering::Relaxed) > 0 {
-                                thread::yield_now();
+                                thread::sleep(LOCK_RETRY_FAST);
                             }
                         }
                         Some(delay) => thread::park_timeout(delay),
