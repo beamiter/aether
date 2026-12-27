@@ -7446,11 +7446,12 @@ test(`closing marked ${workspace?'tabs':'panes'} preserves counts and conceals p
  h.click('#workspace-group-private-title');
  await h.click('#new-local-tab');mark();await h.click(button);
  const status=()=>h.el('#status').textContent;
- assert.match(status(),/^Closed 0 of 2 (marked )?panes\. 2 still open\. Private pane/);
+ assert.match(status(),/^Closed 0 of 2 (marked )?panes\. 2 still open\. Close details hidden for privacy\./);
  assert.doesNotMatch(status(),/reveal/);
  await h.click('#new-local-tab');mark();await h.click(button);
  assert.match(status(),/^Closed 2 of 3 (marked )?panes\. 1 still open\./);
- assert.doesNotMatch(status(),/secretpane/iu);
+ assert.match(status(),/Close details hidden for privacy/);
+ assert.doesNotMatch(status(),/secretpane|Private pane close/iu);
  if(workspace)assert.match(status(),/2 workspace tabs closed\. .*Saved state cleanup needs attention/);
 });
 }

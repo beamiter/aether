@@ -3163,7 +3163,7 @@ function closeReporter(result,isPrivate){
       return ' '+(privateTarget||hidden?.test(item.error)?fallback:item.error);
     };
     statusNode.textContent=closeSummary(result,tabs)+hint+
-      detail(failure,hiddenFailure,'Private pane close was not confirmed.')+
+      detail(failure,hiddenFailure,'Close details hidden for privacy.')+
       (result.cleanup_pending.length?' Direct-child cleanup is still pending.':'')+
       detail(warning,hiddenWarning,'Saved state cleanup needs attention.');
   };
