@@ -195,16 +195,33 @@ export function installNotebook(document, invoke) {
   const showOutput = byId('notebook-show-output');
   const cells = new Map();
   let current = null, run = null, busy = false, stopPending = false, timer = null;
-  const copying = new Set();
+  const lanes = ['stdout', 'stderr'];
+  let copying = null, warning = null;
   const request = (action, fields = {}) => invoke('local_notebook', {request: {action, ...fields}});
-  const notice = message => { status.textContent = message; };
+  function notice(message, source = null) {
+    warning = source;
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  function copyControls() {
+    for (const lane of lanes) {
+      const button = byId('notebook-copy-' + lane);
+      const text = run?.[lane];
+      // Native GTK clipboard writes reject empty text and embedded NUL.
+      const reason = !text ? 'No captured ' + lane + ' yet.' :
+        text.includes('\0') ? 'Cannot copy text containing NUL.' : '';
+      const disabled = !!(reason || busy || copying);
+      if (button.disabled !== disabled) button.disabled = disabled;
+      if (button.title !== reason) button.title = reason;
+    }
+  }
 
   function controls() {
     const locked = busy || isRunning(run);
     picker.disabled = locked;
     open.disabled = locked || picker.files.length !== 1;
     close.disabled = locked || !current;
-    for (const lane of ['stdout', 'stderr']) byId('notebook-copy-' + lane).disabled = !run || busy || copying.has(lane);
+    copyControls();
     for (const [cell, {start, stop}] of cells) {
       if (!start) continue;
       start.disabled = locked;
@@ -291,13 +308,15 @@ export function installNotebook(document, invoke) {
       const title = cells.get(value?.cell)?.title.textContent ?? 'Cell';
       byId('notebook-run-title').textContent = value ? title + ' · ' + outcomeLabel(value.outcome) : '';
     }
-    for (const lane of ['stdout', 'stderr']) {
+    for (const lane of lanes) {
       if (run?.[lane] !== value?.[lane]) setPreText(byId('notebook-' + lane), value?.[lane] ?? '');
     }
+    if (run?.runId !== value?.runId || run?.documentId !== value?.documentId) copying = null;
     run = value;
     byId('notebook-output-limit').hidden = !value?.truncated;
     if (!isRunning(value)) stopPending = false;
-    if (!streaming) controls();
+    if (streaming) copyControls();
+    else controls();
     if (isRunning(value)) timer = setTimeout(() => void poll(value), POLL_DELAY);
   }
 
@@ -306,24 +325,25 @@ export function installNotebook(document, invoke) {
       const response = await request('poll', {documentId: previous.documentId, runId: previous.runId, after: previous.revision});
       if (run !== previous) return;
       if (response.kind !== 'run') throw Error('Invalid notebook status receipt.');
+      if (response.value && !acceptsRun(response.value, current?.documentId, previous)) throw Error('Stale notebook status receipt.');
+      if (warning === 'poll') notice('');
       if (response.value) {
-        if (!acceptsRun(response.value, current?.documentId, previous)) throw Error('Stale notebook status receipt.');
         showRun(response.value);
         return;
       }
     } catch (error) {
       if (run !== previous) return;
-      notice(String(error));
+      notice(String(error), 'poll');
     }
     if (run === previous) timer = setTimeout(() => void poll(previous), POLL_DELAY);
   }
 
-  async function perform(action) {
+  async function perform(action, source) {
     if (busy) return;
     busy = true;
     controls();
     try { await action(); }
-    catch (error) { notice(String(error)); }
+    catch (error) { notice(String(error), source); }
     finally { busy = false; controls(); }
   }
 
@@ -343,23 +363,30 @@ export function installNotebook(document, invoke) {
       const response = await request('stop', {documentId: run.documentId, runId: run.runId});
       if (response.kind !== 'stopping') throw Error('Invalid notebook stop receipt.');
       stopPending = isRunning(run);
-    });
+      if (warning === 'stop') notice('');
+    }, 'stop');
   }
 
-  for (const lane of ['stdout', 'stderr']) {
-    byId('notebook-copy-' + lane).addEventListener('click', async () => {
-      if (!run || busy || copying.has(lane)) return;
+  for (const lane of lanes) {
+    const button = byId('notebook-copy-' + lane);
+    button.addEventListener('click', async () => {
+      if (!run || button.disabled) return;
+      // Both lanes share the clipboard. Polls can replace the displayed
+      // snapshot while the native write still belongs to this same run.
       const captured = run;
-      copying.add(lane);
-      controls();
+      copying = captured;
+      copyControls();
       try {
         await copyNotebookStream(captured, lane, invoke);
-        if (run === captured) notice(`Captured ${lane} copied.`);
+        if (copying === captured) notice('Captured ' + lane + ' copied.' +
+          (run[lane] === captured[lane] ? '' : ' Newer output is available.'));
       } catch (error) {
-        if (run === captured) notice(`Could not copy ${lane}: ${String(error)}`);
+        if (copying === captured) notice('Could not copy ' + lane + ': ' + String(error));
       } finally {
-        copying.delete(lane);
-        controls();
+        if (copying === captured) {
+          copying = null;
+          copyControls();
+        }
       }
     });
   }

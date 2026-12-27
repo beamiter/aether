@@ -2101,6 +2101,11 @@ including stdout and stderr separately, a combined 256 KiB output limit, and
 the process exit or stop status. Stopping preserves collected output and
 terminates the cell's owned process group. Other fences stay readable.
 
+**Copy stdout** and **Copy stderr** copy the exact text captured when
+you click. If more output arrives while the clipboard write is pending,
+the confirmation tells you. Empty streams and streams containing a NUL
+character have their copy button disabled.
+
 Cells run as the local user in a new temporary working directory for each
 opened notebook. Relative paths refer to that directory. The file picker
 supplies only the selected bytes and basename.
