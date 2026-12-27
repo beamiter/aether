@@ -352,3 +352,72 @@ test('Files prevents stale actions throughout IME preedit and the GTK commit del
   assert.equal(entries.disabled, false);
   for (const id of filesOnly) assert.equal(get(id).disabled, false, id);
 });
+
+test('Files recovers on blur when IME omits compositionend and waits for the final filter value', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {get, change, choose, names, entries, selected, actions} = await files();
+  const query = get('filter');
+  choose('src10', 'src2');
+  query.fire('compositionstart');
+  change('filter', 'uncommitted');
+  query.fire('blur');
+  t.mock.timers.tick(100);
+  change('filter', 'src2');
+  t.mock.timers.tick(79);
+  assert.deepEqual(selected(), ['src10', 'src2']);
+  assert.equal(entries.disabled, true);
+  assert.equal(get('cut').disabled, true);
+  get('cut').click();
+  t.mock.timers.tick(1);
+  assert.deepEqual(names(), ['src2']);
+  assert.deepEqual(selected(), ['src2']);
+  assert.equal(entries.disabled, false);
+  assert.equal(get('cut').disabled, false);
+  assert.equal(get('enter').disabled, false);
+  assert.deepEqual(actions, [{operation: 'inspect'}]);
+});
+
+test('a new Files composition cancels a pending blur fallback', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {get, change, selected, entries} = await files();
+  const query = get('filter');
+  query.fire('compositionstart');
+  query.fire('blur');
+  t.mock.timers.tick(90);
+  query.fire('compositionstart');
+  change('filter', 'uncommitted');
+  t.mock.timers.tick(180);
+  assert.equal(entries.disabled, true);
+  assert.deepEqual(selected(), ['file10.txt']);
+  query.value = 'txt';
+  query.fire('compositionend', {data: 'txt'});
+  assert.equal(entries.disabled, false);
+  assert.equal(get('preview').disabled, false);
+});
+
+test('switching Files projects discards pending IME blur work and restores only committed filters', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const {get, change, names, entries} = await files(page(), page(remote), page(local));
+  const query = get('filter');
+  change('filter', 'src');
+  query.fire('compositionstart');
+  change('filter', 'src10');
+  query.fire('blur');
+  change('projects', remote.view);
+  await settle();
+  assert.equal(query.value, '');
+  assert.equal(entries.disabled, false);
+  change('filter', 'txt');
+  // A timeout from the old view must not commit the new project's preedit.
+  query.fire('compositionstart');
+  change('filter', 'file2');
+  t.mock.timers.tick(180);
+  assert.equal(entries.disabled, true);
+  assert.deepEqual(names(), ['file10.txt', 'file2.txt']);
+  query.fire('compositionend', {data: 'file2'});
+  assert.deepEqual(names(), ['file2.txt']);
+  change('projects', local.view);
+  await settle();
+  assert.equal(query.value, 'src');
+  assert.deepEqual(names(), ['src10', 'src2']);
+});

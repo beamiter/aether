@@ -1,3 +1,4 @@
+import {bindFilterInput} from './filter-input.js';
 import {encodeFile, pumpDirectoryTransfer, pumpSshTransfer, SSH_TRANSFER_DEADLINE_MS} from './ssh-file-transfer.js';
 
 const MAX_TRANSFER = 1024 * 1024;
@@ -46,7 +47,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
   let page = [], ordered = [], order = null, term = '';
-  let composing = false, compositionTimer = null;
+  const input = bindFilterInput(query, filterEntries, controls);
   const navigationByView = new Map();
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -62,7 +63,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     const locked = busy || !folder;
     const browsingLocked = !folder || (busy && syncingDirectory !== 'follow');
     // During IME preedit the list still represents the last committed filter.
-    const selectionLocked = locked || composing;
+    const selectionLocked = locked || input.composing;
     const chosen = names(), entry = selected(chosen);
     el('connect').hidden = !!folder && !adding;
     el('add-cancel').hidden = !folder || !adding;
@@ -78,7 +79,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('add-cancel').disabled = busy;
     el('projects').disabled = busy || !folder || !folder.projects || folder.projects.length < 2;
     if (folder) el('projects').value = folder.project.view;
-    entries.disabled = browsingLocked || composing || !entries.options.length;
+    entries.disabled = browsingLocked || input.composing || !entries.options.length;
     el('refresh').disabled = locked;
     el('parent').disabled = locked || !folder.directory.path;
     el('next').disabled = locked || !folder.directory.next;
@@ -145,11 +146,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       kind: type.value, sort: sort.value,
     });
     folder = next; clearSnapshot();
-    if (!sameView) {
-      composing = false;
-      clearTimeout(compositionTimer);
-      compositionTimer = null;
-    }
+    if (!sameView) input.reset();
     order = null;
     page = (folder?.directory.entries ?? []).map(entry => {
       const option = document.createElement('option');
@@ -315,7 +312,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   }
   function keydown(event) {
     if (!panel.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        composing || edit || event.metaKey || event.shiftKey) return;
+        input.composing || edit || event.metaKey || event.shiftKey) return;
     const target = event.target;
     if (event.ctrlKey) {
       if (!event.altKey && !adding && !query.disabled && event.key.toLowerCase() === 'f') {
@@ -446,40 +443,11 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     void run(async current => browseManually(current, {kind: 'go', path: projectRelative(folder.project.root, el('path').value)}));
   });
   function filterEntries() {
-    if (!composing) term = query.value;
+    if (!input.composing) term = query.value;
     renderEntries(new Set(names()), false);
     if (snapshot && !names().includes(snapshot.path.split('/').at(-1))) clearSnapshot();
     controls();
   }
-  function startComposition() {
-    clearTimeout(compositionTimer);
-    compositionTimer = null;
-    if (composing) return;
-    composing = true;
-    controls();
-  }
-  function finishComposition() {
-    clearTimeout(compositionTimer);
-    compositionTimer = null;
-    composing = false;
-    filterEntries();
-  }
-  query.addEventListener('compositionstart', startComposition);
-  query.addEventListener('input', event => {
-    if (event?.isComposing) startComposition();
-    else if (!composing) filterEntries();
-  });
-  query.addEventListener('compositionend', event => {
-    if (!composing) return;
-    // GTK can remove preedit before delivering the final input event.
-    // An interim non-match would permanently discard the user's selection.
-    if (event?.data !== '') return finishComposition();
-    clearTimeout(compositionTimer);
-    compositionTimer = setTimeout(finishComposition, 180);
-  });
-  query.addEventListener('keyup', event => {
-    if (compositionTimer !== null && !event.isComposing) finishComposition();
-  });
   for (const control of [type, sort, hidden]) control.addEventListener('change', filterEntries);
   entries.addEventListener('change', () => { clearSnapshot(); status.textContent = ''; controls(); });
   function activateEntry(event) {
@@ -741,7 +709,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     if (current()) display(reply.kind === 'folder' ? reply.folder : null);
   });
   function canFilter() {
-    return !!folder && !busy && !adding && !edit && !composing;
+    return !!folder && !busy && !adding && !edit && !input.composing;
   }
   function filter(value) {
     if (!canFilter() || !visible()) return;

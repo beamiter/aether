@@ -224,6 +224,56 @@ test('preedit and the GTK commit gap suppress stale clicks and keys, privacy ret
   assert.equal(h.buttons().length,0);
 });
 
+test('blur without compositionend keeps Git review locked for 180 ms then uses the final path',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=await opened(),input=h.get('git-filter');
+  input.focus();
+  input.handlers.compositionstart();
+  h.input('位置');
+  input.handlers.blur();
+  const stale=h.buttons()[0];
+  stale.focus();
+  t.mock.timers.tick(179);
+  h.input('<new>');
+  stale.handlers.click();
+  h.key('Enter');
+  h.key('F5');
+  assert.equal(h.pending.length,1);
+  assert.equal(h.buttons().length,4);
+  t.mock.timers.tick(1);
+  assert.deepEqual(h.buttons().map(button=>button.title),['<new>.md']);
+  input.focus();
+  assert.ok(h.key('Enter'));
+  assert.equal(h.pending[1].args.fileId,'added');
+});
+
+test('a pending blur recovery cannot finish preedit in a reopened Git review',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=await opened(),input=h.get('git-filter');
+  input.focus();
+  input.handlers.compositionstart();
+  h.input('位置');
+  input.handlers.blur();
+  t.mock.timers.tick(90);
+  h.get('git-dismiss').handlers.click();
+  h.review.open();
+  h.pending[1].resolve(changes);
+  await tick();
+  assert.equal(input.value,'');
+  input.focus();
+  h.input('src');
+  assert.equal(h.buttons().length,2);
+  input.handlers.compositionstart();
+  h.input('other');
+  t.mock.timers.tick(90);
+  h.key('Enter');
+  assert.equal(h.pending.length,2);
+  assert.equal(h.buttons().length,2);
+  input.handlers.compositionend({data:'other'});
+  assert.ok(h.key('Enter'));
+  assert.equal(h.pending[2].args.fileId,'both');
+});
+
 test('Esc in the path filter closes review while the group selector and IME keep native Esc handling',async()=>{
   const h=await opened();
   h.get('git-kind').focus();

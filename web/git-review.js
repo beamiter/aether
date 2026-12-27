@@ -1,3 +1,5 @@
+import {bindFilterInput} from './filter-input.js';
+
 // Read only the active pane's repository. No paths or shell commands are
 // accepted from terminal text. Every file selection is checked again by Git.
 const groups={unstaged:'Unstaged',staged:'Staged',untracked:'Untracked',conflict:'Conflicts'};
@@ -76,7 +78,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   }
   let current=null, reviewOwner=null, row=null, request=0, selected=null, againstMain=false;
   let entries=[],visible=[],limited=false,details='';
-  let query='',group='',composing=false,compositionTimer=null;
+  let query='',group='';
+  const input=bindFilterInput(filter,applyFilter);
   const node=(tag,value,className)=>{
     const element=document.createElement(tag);
     element.textContent=value;
@@ -89,8 +92,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     entries=visible=[];limited=false;details=matches.textContent='';
     if(resetFilters){
       query=group=filter.value=kind.value='';
-      composing=false;
-      clearTimeout(compositionTimer);compositionTimer=null;
+      input.reset();
     }
     files.replaceChildren();resetPatch();
     branch.textContent=filename.textContent=message.textContent=scope.textContent='';
@@ -128,8 +130,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   // Search the displayed paths only. Never send a query or a path to Git.
   // A staged and an unstaged copy of the same path have different native IDs.
   function applyFilter(restore=false){
-    if(!restore&&(composing||query===filter.value&&group===kind.value))return;
-    if(!composing){query=filter.value;group=kind.value;}
+    if(!restore&&(input.composing||query===filter.value&&group===kind.value))return;
+    if(!input.composing){query=filter.value;group=kind.value;}
     const focused=visible.find(entry=>entry.button===document.activeElement);
     const scroll=files.scrollTop;
     const terms=query.toLowerCase().split(/\s+/u).filter(Boolean);
@@ -237,32 +239,11 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     void load();
   }
   function choose(entry){
-    if(!composing&&query===filter.value&&group===kind.value&&visible.includes(entry))void load(entry.id);
+    if(!input.composing&&query===filter.value&&group===kind.value&&visible.includes(entry))void load(entry.id);
   }
-  function beginComposition(){
-    clearTimeout(compositionTimer);compositionTimer=null;
-    composing=true;
-  }
-  function finishComposition(){
-    clearTimeout(compositionTimer);compositionTimer=null;
-    composing=false;
-    applyFilter();
-  }
-  filter.addEventListener('compositionstart',beginComposition);
-  filter.addEventListener('input',event=>event.isComposing?beginComposition():applyFilter());
-  filter.addEventListener('compositionend',event=>{
-    if(!composing)return;
-    // GTK may report an empty end before the text commit arrives.
-    if(event.data!=='')return finishComposition();
-    clearTimeout(compositionTimer);
-    compositionTimer=setTimeout(finishComposition,180);
-  });
-  filter.addEventListener('keyup',event=>{
-    if(compositionTimer!==null&&!event.isComposing)finishComposition();
-  });
   kind.addEventListener('change',()=>applyFilter());
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229||composing||
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229||input.composing||
       event.altKey||event.metaKey||event.shiftKey)return;
     const key=event.key;
     if(event.ctrlKey){

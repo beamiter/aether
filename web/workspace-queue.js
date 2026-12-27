@@ -1,3 +1,4 @@
+import {bindFilterInput} from './filter-input.js';
 import {workspaceView} from './workspace-views.js';
 
 const labels=new Map([
@@ -49,7 +50,9 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
   let request=0,busy=false,refreshQueued=false,nativeBusy=false,view=null,selectedIdentity=null,stale=false;
   let filter='all',entries=[],options=[],catalog=new Map();
   let planButtons=[];
-  const composing=new Set();
+  const taskInput=bindFilterInput(query,applyFilters,controls);
+  const dependencyInput=bindFilterInput(dependencyQuery,updateOptions,controls);
+  const composing=()=>taskInput.composing||dependencyInput.composing;
   let serial=0;
   const selectedEntry=()=>entries.find(entry=>entry.row.id===selectedIdentity?.task);
   const picked=()=>Array.from(dependencies.selectedOptions,option=>option.value);
@@ -201,6 +204,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     if(!same(next,selectedIdentity)){
       selectedIdentity=next;
       confirm.checked=false;
+      dependencyInput.reset();
       dependencyQuery.value='';
       fillDependencies();
     }
@@ -213,7 +217,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     refresh.disabled=busy;
     tasks.disabled=busy||nativeBusy;
     dependencyQuery.disabled=busy||nativeBusy||selected.hidden||!view||stale;
-    dependencies.disabled=dependencyQuery.disabled||composing.size>0;
+    dependencies.disabled=dependencyQuery.disabled||composing();
     for(const button of planButtons)if(button.disabled!==dependencies.disabled)button.disabled=dependencies.disabled;
     const values=picked(),changed=!sameSet(row?.dependencies??[],values);
     const tooMany=values.length>dependencyLimit;
@@ -237,7 +241,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
         if(isCurrent)item.button.setAttribute('aria-current','true');
         else item.button.removeAttribute('aria-current');
       }
-      const disabled=busy||nativeBusy||composing.has(query)||!isCurrent&&!item.available;
+      const disabled=busy||nativeBusy||taskInput.composing||!isCurrent&&!item.available;
       if(item.button.disabled!==disabled)item.button.disabled=disabled;
     }
   }
@@ -371,35 +375,9 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     display(next,operation==='save'?'Queue plan saved':'Task removed from queue');
   }
 
-  function bindSearch(field,onInput,onEnter,onEscape){
-    let timer=null;
-    function begin(){
-      clearTimeout(timer);timer=null;
-      if(composing.has(field))return;
-      composing.add(field);
-      controls();
-    }
-    function finish(){
-      clearTimeout(timer);timer=null;
-      if(composing.delete(field))onInput();
-    }
-    function delay(){
-      if(!composing.has(field))return;
-      clearTimeout(timer);
-      timer=setTimeout(finish,180);
-    }
-    field.addEventListener('compositionstart',begin);
-    // WebKitGTK may briefly clear preedit before delivering the commit.
-    // Keep queue actions locked until the physical key is released.
-    field.addEventListener('compositionend',event=>event.data===''?delay():finish());
-    field.addEventListener('blur',delay);
-    field.addEventListener('keyup',event=>{if(timer!==null&&!event.isComposing)finish();});
-    field.addEventListener('input',event=>{
-      if(event.isComposing)begin();
-      else if(!composing.has(field))onInput();
-    });
+  function bindSearchKeys(field,onEnter,onEscape){
     field.addEventListener('keydown',event=>{
-      if(event.defaultPrevented||event.isComposing||composing.size||event.keyCode===229||
+      if(event.defaultPrevented||event.isComposing||composing()||event.keyCode===229||
          event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       if(event.key==='Escape'){
         event.preventDefault();
@@ -411,7 +389,7 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
     });
   }
 
-  bindSearch(query,applyFilters,key=>{
+  bindSearchKeys(query,key=>{
     const first=entries.find(entry=>!entry.item.hidden&&!entry.button.disabled);
     if(first){
       if(key==='Enter')first.button.click();
@@ -420,8 +398,8 @@ export function installWorkspaceQueue(document,{invoke,source,launch}){
       feedback('No matching task controls are available. Refresh the queue.',true);
     }
   },reset);
-  const updateOptions=()=>{filterOptions();controls();};
-  bindSearch(dependencyQuery,updateOptions,()=>dependencies.focus(),()=>{
+  function updateOptions(){filterOptions();controls();}
+  bindSearchKeys(dependencyQuery,()=>dependencies.focus(),()=>{
     dependencyQuery.value='';updateOptions();
   });
   clear.addEventListener('click',()=>{reset();query.focus();});

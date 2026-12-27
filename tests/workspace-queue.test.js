@@ -508,6 +508,41 @@ test('empty GTK composition end cannot open a task or commit a plan before the f
   assert.equal(h.get('save').disabled,false);
 });
 
+test('leaving the task search cannot end an overlapping dependency composition',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=await fixture({selected:active}),filter=h.get('dependency-query');
+  h.get('confirm').checked=true;
+  h.get('confirm').fire('change');
+  h.query.fire('compositionstart');
+  h.query.input('Ready');
+  h.query.fire('blur');
+  filter.fire('compositionstart');
+  filter.input('等待',{isComposing:true});
+  t.mock.timers.tick(180);
+  assert.deepEqual(h.visible(),[taskId('one'),taskId('three')]);
+  assert.equal(h.get('dependencies').disabled,true);
+  h.get('launch').click();
+  assert.deepEqual(h.launches,[]);
+  filter.fire('compositionend',{data:'等待'});
+  assert.deepEqual(h.options().map(option=>option.value),[taskId('four')]);
+  assert.equal(h.get('dependencies').disabled,false);
+  assert.equal(h.get('confirm').checked,false);
+  assert.equal(h.get('launch').disabled,true);
+});
+
+test('changing the active task retires an unfinished dependency filter and its lock',async()=>{
+  const h=await fixture({selected:active}),filter=h.get('dependency-query');
+  filter.input('等待',{isComposing:true});
+  assert.equal(h.get('dependencies').disabled,true);
+  h.choose({...active,identity:{...identity,task:taskId('three')}});
+  assert.equal(filter.value,'');
+  assert.equal(h.get('dependencies').disabled,false);
+  assert.equal(h.options().length,3);
+  filter.input('等待');
+  assert.deepEqual(h.options().map(option=>option.value),[taskId('four')]);
+  assert.deepEqual(h.requests,[{operation:'read'}]);
+});
+
 test('the queue plan stays bounded for a select-all operation and stale edits remain locked after error',async()=>{
   const tasks=Array.from({length:4096},(_,i)=>task(String(i),'Task '+i));
   const h=await fixture({selected:active,call:(_,attempt)=>{
