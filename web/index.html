@@ -2353,7 +2353,12 @@
 </dialog>
 <dialog id="workspace-block-search" aria-labelledby="workspace-block-title">
   <div class="workspace-search-head">
-    <h2 id="workspace-block-title">Search across panes</h2>
+    <h2 id="workspace-block-title">Search <span>across </span>panes</h2>
+    <div id="workspace-block-pane-navigation" role="group" aria-label="Panes with matching commands" title="Panes with matching commands" hidden>
+      <button type="button" id="workspace-block-pane-previous" title="Previous pane with matches (Ctrl+↑)" aria-label="Previous pane with matches" aria-keyshortcuts="Control+ArrowUp" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
+      <span>Pane</span><span id="workspace-block-pane-position"></span>
+      <button type="button" id="workspace-block-pane-next" title="Next pane with matches (Ctrl+↓)" aria-label="Next pane with matches" aria-keyshortcuts="Control+ArrowDown" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
+    </div>
     <button id="workspace-block-close" type="button" aria-label="Close command search" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
   <div class="workspace-search-fields">

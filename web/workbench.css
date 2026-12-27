@@ -887,6 +887,21 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 .workspace-search-head {justify-content: space-between; margin-block-end: 10px;}
 .workspace-search-head h2 {margin: 0; font-size: 1.15rem; font-weight: 650;}
+#workspace-block-search .workspace-search-head {flex-wrap: nowrap;}
+#workspace-block-title {min-width: 0;}
+#workspace-block-pane-navigation:not([hidden]) {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-size: .92rem;
+  font-variant-numeric: tabular-nums;
+}
+#workspace-block-pane-navigation button {padding: 4px; color: var(--accent);}
+#workspace-block-pane-previous svg {transform: rotate(180deg);}
+#workspace-block-pane-position {color: var(--ui-text);}
 #workspace-block-close, #workspace-block-refresh {padding: 5px; background: transparent; border-color: transparent; color: var(--muted);}
 #workspace-block-close:hover, #workspace-block-refresh:hover {background: var(--accent-soft); color: var(--accent);}
 #workspace-block-query {flex: 1 1 16rem; min-width: 0;}
@@ -962,9 +977,26 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #workspace-block-results .workspace-match-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em;}
   .workspace-match-preview:has(mark) > span:first-child {display: inline-block; vertical-align: bottom; max-width: 100%;}
 }
+@media (width < 420px) {
+  #workspace-block-title span {display: none;}
+  #workspace-block-pane-navigation:not([hidden]) {gap: 3px;}
+  #workspace-block-pane-navigation span:first-of-type {display: none;}
+  #workspace-block-search .workspace-search-head {gap: 4px;}
+}
 @media (height < 500px) {
   #workspace-block-search {top: 2vh; max-height: 96vh;}
   #workspace-block-search footer {display: none;}
+  #workspace-block-search .workspace-search-head {margin-block-end: 5px;}
+  #workspace-block-filters {margin-block-start: 5px;}
+  #workspace-block-filters button {padding: 3px 6px;}
+  #workspace-block-status {margin-block: 4px; line-height: 1.3;}
+}
+@media (height < 400px) {
+  #workspace-block-search {padding-block: 6px;}
+  #workspace-block-search :is(input, select) {padding-block: 4px;}
+  #workspace-block-search .workspace-search-fields {row-gap: 4px;}
+  #workspace-block-filters button {font-size: .86rem; padding: 2px 4px;}
+  #workspace-block-status {flex-shrink: 0; max-height: 2.6em; overflow: auto;}
 }
 
 /* Docked connection inspector. The body scrolls independently of the PTY. */

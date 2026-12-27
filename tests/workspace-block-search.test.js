@@ -40,7 +40,7 @@ function harness({ResizeObserver}={}){
       setAttribute(key,value){this.attributes[key]=value;},getAttribute(key){return this.attributes[key];},
       removeAttribute(key){delete this.attributes[key];},addEventListener(key,fn){this.events[key]=fn;},
       append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
-      focus(){},scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
+      focus(){document.activeElement=this;},scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
       click(){this.events.click();}};
   }
   const document={...node(),defaultView:{...node(),ResizeObserver},createElement:node,querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
@@ -293,4 +293,180 @@ test('a failed read of a retired pane also removes its title and retires the tar
   assert.match(h.control('status').textContent,/Pane unavailable/);
   h.key('F5');
   assert.equal(h.scans.length,2);
+});
+
+const numbered=(pane,sequence)=>({...hit(),target:{session:pane.session,epoch:pane.epoch},
+  record:{sequence:String(sequence),revision:'b'.repeat(64)}});
+const selected=h=>h.control('results').children.findIndex(row=>row.getAttribute('aria-selected')==='true');
+
+test('pane navigation wraps among matching PTYs, skipping empty panes and distinguishing identical titles',async()=>{
+  const h=harness(),position=h.control('pane-position');
+  const live=['a','b','c','d'].map((session,i)=>({session,epoch:i+1,label:'Build'}));
+  h.change(live);
+  h.search.open('ok');
+  assert.equal(h.control('pane-navigation').hidden,true);
+  const hits=[numbered(live[0],3),numbered(live[0],2),numbered(live[2],2),numbered(live[2],1),numbered(live[3],1)];
+  h.scans[0].resolve({...reply(hits),scannedPanes:4,capped:true});await tick();
+  assert.equal(position.textContent,'1 / 3');
+  assert.equal(h.control('pane-navigation').hidden,false);
+  h.key('ArrowDown');
+  h.key('ArrowDown',{ctrlKey:true});
+  assert.equal(selected(h),2);
+  assert.equal(position.textContent,'2 / 3');
+  h.control('pane-next').focus();
+  h.control('pane-next').click();
+  assert.equal(selected(h),4);
+  assert.equal(h.document.activeElement,h.control('query'));
+  h.key('ArrowDown',{ctrlKey:true});
+  assert.equal(selected(h),0);
+  h.key('ArrowUp',{ctrlKey:true});
+  assert.equal(selected(h),4);
+  h.control('pane-previous').click();
+  assert.equal(selected(h),2);
+  assert.equal(h.control('query').getAttribute('aria-activedescendant'),'workspace-match-2');
+  assert.match(h.control('status').textContent,/Result limit/);
+  assert.equal(h.scans.length,1);
+  assert.equal(h.jumps.length,0);
+  h.key('Enter');await tick();
+  assert.equal(h.jumps[0].pane,live[2]);
+  assert.equal(h.jumps[0].hit.record.sequence,'2');
+  assert.equal(position.textContent,'');
+});
+
+test('a single matching pane leaves group navigation disabled and Ctrl shortcuts preserve the query',async()=>{
+  const h=harness();
+  h.search.open('needle');
+  h.scans[0].resolve(reply([1,2,3].map(n=>numbered(panes[1],n))));await tick();
+  assert.ok(h.control('pane-previous').disabled&&h.control('pane-next').disabled);
+  assert.ok(h.control('pane-navigation').hidden);
+  for(const [key,i] of [['p',2],['N',0],['End',2],['P',1],['ArrowUp',1],['Home',0]]){
+    assert.ok(h.key(key,{ctrlKey:true}).defaultPrevented);
+    assert.equal(selected(h),i);
+  }
+  assert.ok(!h.key('End').defaultPrevented);
+  assert.ok(!h.key('Home',{ctrlKey:true,shiftKey:true}).defaultPrevented);
+  assert.ok(!h.key('n',{ctrlKey:true,target:h.control('pane')}).defaultPrevented);
+  assert.equal(h.control('query').value,'needle');
+  assert.equal(h.scans.length,1);
+});
+
+test('Page Up and Page Down use the live list height, support tall rows and stop at the ends',async()=>{
+  const h=harness(),list=h.control('results');
+  h.search.open();
+  const offsets=[0,45,105,190,590,655];
+  h.scans[0].resolve(reply(offsets.map((_,i)=>numbered(panes[0],i+1))));await tick();
+  list.children.forEach((row,i)=>row.offsetTop=offsets[i]);
+  list.clientHeight=121;
+  for(const index of [2,3,4,5,5]){
+    h.key('PageDown');
+    assert.equal(selected(h),index);
+  }
+  list.clientHeight=80;
+  for(const index of [4,3,2,1,0,0]){
+    h.key('PageUp');
+    assert.equal(selected(h),index);
+  }
+  assert.equal(h.scans.length,1);
+});
+
+test('delayed GTK input and a missing compositionend each scan only the final text',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const finish of ['blur','compositionend']){
+    const h=harness(),query=h.control('query');
+    h.search.open('old');
+    h.scans[0].resolve(reply());await tick();
+    query.events.compositionstart();
+    query.value='中';
+    query.events[finish]({data:''});
+    let prevented=false;
+    h.control('search').events.cancel({preventDefault(){prevented=true;}});
+    assert.ok(prevented);
+    assert.equal(h.control('results').children.length,0);
+    assert.equal(h.control('pane-position').textContent,'');
+    t.mock.timers.tick(135);
+    query.value='中文';
+    query.events.input({isComposing:false});
+    h.key('Enter');h.key('F5');
+    assert.equal(h.scans.length,1);
+    t.mock.timers.tick(45);
+    t.mock.timers.tick(120);
+    assert.deepEqual(h.scans.map(scan=>scan.query),['old','中文']);
+    h.scans[1].resolve(reply());await tick();
+    h.key('ArrowDown');
+    query.events.input();
+    t.mock.timers.tick(500);
+    assert.equal(h.scans.length,2);
+    assert.equal(selected(h),1);
+    assert.equal(h.jumps.length,0);
+  }
+});
+
+test('an uncommitted field change cannot publish or open a stale command',async()=>{
+  for(const change of [
+    h=>h.control('query').value='replacing',
+    h=>h.control('scope').value='output',
+    h=>h.control('pane').value='2',
+    h=>h.control('failed').setAttribute('aria-pressed','true'),
+    h=>h.change([panes[0]]),
+  ]){
+    for(const waiting of [true,false]){
+      const h=harness();
+      h.search.open('old');
+      if(waiting)change(h);
+      h.scans[0].resolve(reply());await tick();
+      if(!waiting)change(h);
+      const first=h.control('results').children[0];
+      h.key('Enter');first?.click();await tick();
+      assert.equal(h.jumps.length,0);
+      assert.equal(h.control('results').children.length,0);
+      assert.equal(h.control('results').getAttribute('aria-busy'),'false');
+      assert.equal(h.control('query').getAttribute('aria-activedescendant'),undefined);
+      assert.equal(h.control('pane-navigation').hidden,true);
+    }
+  }
+});
+
+test('reopening during a pending IME blur or just after Enter cannot reach the earlier pane',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(),query=h.control('query');
+  h.search.open('old');
+  h.scans[0].resolve(reply());await tick();
+  query.events.compositionstart();query.events.blur();
+  h.control('close').click();
+  h.search.open('new');
+  h.scans[1].resolve(reply());await tick();
+  t.mock.timers.tick(500);
+  assert.equal(h.scans.length,2);
+  h.key('Enter');
+  h.search.open('latest');
+  await tick();
+  assert.equal(h.jumps.length,0);
+  assert.equal(query.value,'latest');
+  assert.equal(h.scans.length,3);
+});
+
+test('refresh keeps the exact command across new arrivals, but never follows a reused sequence or epoch',async()=>{
+  for(const change of ['unchanged','revision','epoch']){
+    const h=harness();
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    h.key('ArrowDown',{ctrlKey:true});
+    const old=h.control('results').children[1];
+    const next=hit(1);
+    if(change==='revision')next.record.revision='c'.repeat(64);
+    if(change==='epoch')next.target.epoch++;
+    const live=[panes[0],{...next.target,label:'Renamed'}];
+    h.change(live);
+    h.key('F5');
+    assert.equal(h.control('results').children.length,0);
+    old.click();
+    h.control('refresh').click();
+    h.scans[1].resolve(reply());await tick();
+    assert.equal(h.control('results').children.length,0);
+    h.scans[2].resolve(reply([numbered(live[0],2),hit(),numbered(live[1],2),next]));
+    await tick();
+    assert.equal(selected(h),change==='unchanged'?3:0);
+    assert.equal(h.control('pane-position').textContent,change==='unchanged'?'2 / 2':'1 / 2');
+    assert.equal(h.jumps.length,0);
+  }
 });

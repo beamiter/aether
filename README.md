@@ -674,10 +674,19 @@ clears the query and search options.
 
 Use `Ctrl+Shift+Alt+F` to search across non-private local jsh panes.
 Each result shows a snippet for the first match in that record.
+In the search field, use `Ctrl+P` and `Ctrl+N` to move one result at a
+time, `Page Up` and `Page Down` to move by the visible list height, and
+`Ctrl+Home` and `Ctrl+End` to reach the first and last results.
+With matches in multiple panes, use the arrows beside the pane counter or
+`Ctrl+↑` and `Ctrl+↓` to cycle through the first result in each matching
+pane. This leaves the search scope unchanged. Press Enter to open the
+selected command. `F5` refreshes the results and keeps the selected command
+when its original revision is still present.
+
 Choose a pane from **All panes** to give that pane the full search budget.
 This runs a new search even if the previous results reached the limit.
 If the selected pane closes or becomes private, choose another pane or
-**All panes** to resume. Press `F5` to refresh the current search.
+**All panes** to resume.
 
 Bookmark a command on its card or directly from a result. `Ctrl+Shift+B`
 toggles the bookmark on the selected result. **Bookmarked only**
