@@ -19,8 +19,9 @@ export function acceptHistory(value, epoch, rowLimit=1024) {
       count>Math.min(HISTORY_PAGE_ROWS,value.total_rows-value.offset)))throw new Error('invalid history snapshot row count');
   return Object.freeze({...value});
 }
-// Maximum ordinary page size in LiveBridge::history.
+// LiveBridge::history halves dense pages to fit its byte budget.
 const HISTORY_PAGE_ROWS=128;
+const MIN_HISTORY_PAGE_ROWS=32;
 const MAX_HISTORY_MATCHES=65536;
 const oldestOffset=(total,rows=HISTORY_PAGE_ROWS)=>Math.max(0,total-rows);
 const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode(text).length<=128&&
@@ -29,7 +30,7 @@ const validQuery=text=>text.length>0&&text.length<=128&&new TextEncoder().encode
 // Keep one validated window per active search. Newer hosts accept its ID in
 // place of retransmitting every row. Legacy hosts still send the full page.
 const SEARCH_PAGE_CACHE_UNITS=256*1024;
-const MAX_PENDING_MATCH_STEPS=8;
+const MAX_PENDING_STEPS=8;
 const seeksEdge=direction=>direction==='newest'||direction==='oldest';
 function canNavigate(search,direction){
   if(!search?.hasHit||search.busy||seeksEdge(direction)&&!search.canSeek)return false;
@@ -814,7 +815,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     const search=activeSearch;
     if(!search?.hasHit)return find(true,direction);
     if(search.steps){
-      if(search.steps.length<MAX_PENDING_MATCH_STEPS)search.steps.push(direction);
+      if(search.steps.length<MAX_PENDING_STEPS)search.steps.push(direction);
       else searchControls.status.textContent='Search navigation queue full. Wait or choose Cancel.';
       return;
     }
@@ -836,7 +837,50 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     }
   }
 
-  function load(delta,keepViewport=false,boundary=null) {
+  function canPageGrid(){
+    const viewport=visual?.viewport,document=output.ownerDocument;
+    return viewport&&!viewport.hidden&&viewport.clientHeight>0&&group?.owner===getOwner()&&
+      group?.projection?.sources.length>1&&!group.bookmark&&!group.search&&!group.context&&
+      !activeSearch?.busy&&!hasSelection()&&format(group.owner).frameVersion&&
+      (!document||document.hasFocus()&&document.activeElement===viewport);
+  }
+  // Move one viewport with a row of overlap. Read only when crossing a
+  // window edge, and use a retained cell instead of a moving offset from
+  // the live end. Keep distinct key presses in order across an SSH reply.
+  async function pageGrid(direction,repeat){
+    const current=group,viewport=visual.viewport;
+    if(current.pageSteps){
+      if(!repeat&&current.pageSteps.length<MAX_PENDING_STEPS)current.pageSteps.push(direction);
+      return;
+    }
+    if(current.promise)return;
+    const steps=current.pageSteps=[direction];
+    try{
+      while(steps.length&&group===current&&current.pageSteps===steps&&canPageGrid()){
+        const {sources}=current.projection,rows=sources.length;
+        const chunk=Math.min(MIN_HISTORY_PAGE_ROWS,rows)-1;
+        const stride=Math.min(chunk,Math.max(1,Math.floor(viewport.clientHeight/CELL_HEIGHT)-1));
+        const top=grid.scrollTop(),next=top+steps.shift()*stride*CELL_HEIGHT;
+        const end=Math.max(0,rows*CELL_HEIGHT-viewport.clientHeight);
+        const older=next<0&&current.offset+rows<current.total;
+        const newer=next>end&&current.offset>0;
+        if(!older&&!newer){
+          viewport.scrollTop=Math.max(0,Math.min(end,next));
+          continue;
+        }
+        // Prefetch older rows ahead of the old first cell. Going forward,
+        // the next viewport's first row is already in the current window.
+        const row=older?0:Math.min(rows-1,Math.floor(next/CELL_HEIGHT));
+        const move={steps,anchor:sources[row],shift:older?-chunk:0,relative:next/CELL_HEIGHT-row,top:top/CELL_HEIGHT};
+        await load(-row-move.shift,false,null,move);
+        if(!move.complete)break;
+      }
+    }finally{
+      if(current.pageSteps===steps)current.pageSteps=null;
+    }
+  }
+
+  function load(delta,keepViewport=false,boundary=null,move=null) {
     const owner=getOwner();if(owner===null)return Promise.resolve();
     // Automatic width changes reflow the context without retiring the
     // search. Explicit page actions still switch to ordinary browsing.
@@ -850,6 +894,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
       group={owner,offset,total,rows,desired:offset,pending:null,promise:null,projection:retainedShell?group.projection:null};
     }
     const current=group;
+    if(!move)current.pageSteps=null;
     const isCurrent=()=>group===current&&getOwner()===owner;
     const options=format(owner);
     const limit=options.frameVersion?MAX_PROJECTED_HISTORY_ROWS:1024;
@@ -865,7 +910,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     // or an append that changed the row count since the last snapshot.
     current.boundary=boundary;
     current.pending={offset:boundary==='first'?limit:desired,corrected:false,
-      centerSelection:delta===0&&!keepViewport&&!boundary,keepViewport,boundary,
+      centerSelection:delta===0&&!keepViewport&&!boundary,keepViewport,boundary,move,
       focus:boundary?output.ownerDocument?.activeElement:null};
     if(current.promise)return current.promise;
     current.promise=(async()=>{
@@ -873,7 +918,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
         const request=current.pending;
         current.pending=null;
         current.resizedTo=null;
-        const {offset:requested,corrected,centerSelection,keepViewport,boundary,focus}=request;
+        const {offset:requested,corrected,centerSelection,keepViewport,boundary,focus,move}=request;
         try {
           const source=current.projection?.sources[0];
           const bookmark=current.bookmark;
@@ -885,13 +930,22 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           const viewRow=restoring?Math.floor(bookmark.scrollRow):
             keepViewport?Math.floor(grid.scrollTop()/CELL_HEIGHT):-1;
           const viewSource=current.projection?.sources[viewRow];
-          const position=viewSource?{anchor:viewSource,shift:-viewRow}:
+          const position=move?{anchor:move.anchor,shift:move.shift}:viewSource?{anchor:viewSource,shift:-viewRow}:
             anchored?{anchor:source,shift:current.offset-requested}:{};
           const value=await invoke('history_shell',{owner,offset:requested,...options,...position});
           if(!isCurrent())return;
           // A newer request already owns the output. Do not validate or encode
           // the abandoned reply, and do not disturb selected text.
           if(current.pending!==null)continue;
+          if(move&&(current.pageSteps!==move.steps||!canPageGrid()||Math.abs(grid.scrollTop()-move.top*CELL_HEIGHT)>1)){
+            current.desired=current.offset;
+            // A canceled key must not also cancel the pane's resize.
+            if(current.resizedTo!==null&&current.resizedTo!==current.projection.cols){
+              current.pending={offset:current.offset,keepViewport:true,corrected:false};
+              continue;
+            }
+            return;
+          }
           const projection=options.frameVersion?acceptHistoryProjection(value,owner,false,options.frameVersion):null;
           if(isExpired(projection,owner)){
             // Eviction can race an SSH reply. Retry only a fresh boundary,
@@ -932,8 +986,15 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           const context=hit&&(unchanged?[hit.start,hit.end]:remapSelection(current.projection,projection,hit.start,hit.end));
           const direction=selection[2];
           const sameLayout=restoring&&samePage&&projection?.cols===bookmark.columns;
-          const scrollTop=restoring||keepViewport?reflowedScrollTop(current.projection,projection,
+          let scrollTop=restoring||keepViewport?reflowedScrollTop(current.projection,projection,
             restoring?cellPixels(bookmark.scrollRow,CELL_HEIGHT):grid.scrollTop()):null;
+          if(move){
+            const row=historySourceIndex(projection.sources,move.anchor);
+            if(row<0||projection.cols===current.projection.cols&&!sameSource(projection.sources[row],move.anchor))
+              throw new Error('Could not locate the archive row. Refresh to view retained rows.');
+            const end=rows*CELL_HEIGHT-visual.viewport.clientHeight;
+            scrollTop=Math.max(0,Math.min(end,cellPixels(row+move.relative,CELL_HEIGHT)));
+          }
           const rectangle=bookmark?.rectangle;
           const sameRectangleRows=sameLayout&&rectangle&&
             current.projection.sources.slice(rectangle.range.top,rectangle.range.bottom+1)
@@ -966,6 +1027,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
           const end=snapshot.total_rows-snapshot.offset,start=Math.max(1,end-rows+1);
           const extent=end>0?`archived rows ${start}–${end} of ${snapshot.total_rows}`:'no archived rows';
           label.textContent=`Snapshot ${snapshot.revision} · ${extent} · ${snapshot.offset} newer rows skipped. Choose Latest rows for new output.`;
+          if(move)move.complete=true;
         }catch(e){
           if(isCurrent()){
             // A failed superseded request must not erase newer user intent.
@@ -1119,18 +1181,34 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     first.addEventListener('click',()=>load(0,false,'first'));
     latest.addEventListener('click',()=>load(0,false,'latest'));
     const jump=event=>{
-      if(event.defaultPrevented||!event.altKey||event.metaKey||event.ctrlKey||event.shiftKey||
+      if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||
           event.isComposing||event.keyCode===229||beforeComposition!==null||
           output.closest?.('details')?.open===false||!getOwner())return;
       if(event.key!=='PageUp'&&event.key!=='PageDown')return;
+      if(!event.altKey){
+        if(event.target!==visual?.viewport||!canPageGrid())return;
+        event.preventDefault();
+        return pageGrid(event.key==='PageUp'?-1:1,event.repeat);
+      }
       event.preventDefault();
       if(!event.repeat)return load(0,false,event.key==='PageUp'?'first':'latest');
     };
     output.addEventListener('keydown',jump);
     visual?.viewport.addEventListener('keydown',jump);
+    visual?.viewport.addEventListener('blur',()=>{if(group)group.pageSteps=null;});
   }
   return {
     hasSelection,
+    async focusGrid(){
+      const current=group,document=output.ownerDocument;
+      if(!current||!document||!visual||current.owner!==getOwner())return;
+      const focus=document.activeElement;
+      if(current.promise)await current.promise;
+      if(group===current&&current.owner===getOwner()&&current.projection?.rows?.length&&
+          !current.search&&!current.context&&!activeSearch?.busy&&!hasSelection()&&
+          !visual.viewport.hidden&&output.closest?.('details')?.open!==false&&
+          document.hasFocus()&&document.activeElement===focus)visual.viewport.focus();
+    },
     selectionText:()=>readSelection('text'),
     park(){
       const owner=getOwner(),page=group?.projection;
@@ -1176,7 +1254,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
       grid?.finishDrag();
       stopSearch();
       // Preserve the visible page, but retire any outstanding page request.
-      if(group)group={...group,desired:group.offset,pending:null,promise:null};
+      if(group)group={...group,desired:group.offset,pending:null,promise:null,pageSteps:null};
     },
     updateRetained(owner,first){
       retained={owner,first:first===null?null:channelCounter(first)};

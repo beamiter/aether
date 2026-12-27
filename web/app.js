@@ -4627,8 +4627,10 @@ function showHistory(search=false){
     historyPanel.scrollTop=0;
     historyQuery.focus({preventScroll:true});
   }else revealPanel(historyPanel);
-  if((!search||!canFind)&&owner&&!document.querySelector('#history-output').value)
-    document.querySelector('#history-refresh').click();
+  if((!search||!canFind)&&owner){
+    if(!document.querySelector('#history-output').value)document.querySelector('#history-refresh').click();
+    void history.focusGrid();
+  }
 }
 function showTool(id){return workbench.showTool(id.slice(1));}
 for(const [button,panel,show] of [

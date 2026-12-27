@@ -633,9 +633,16 @@ process output and input while holding the last complete frame through a
 short repaint burst. It publishes once output is quiet or the one-second
 hold limit is reached.
 
-Open **History** to read the active shell's archive. The history
-viewport displays retained styles and images at the current terminal width.
-Select cells in the viewport or use the text field to copy its snapshot.
+Open **History** to read the active shell's archive. The grid displays
+retained styles and images at the current terminal width. With the grid
+focused, press `Page Up` or `Page Down` to read one screen at a time.
+Each step overlaps one row and continues across snapshots, even while the
+shell prints more output. If a read is pending, Aether remembers up to
+eight more key presses. The last visible snapshot stays still at its end.
+
+Select cells in the grid or use the text field to copy its snapshot.
+While selecting text or viewing a search match, paging stays inside the
+current snapshot.
 Use **First rows** or **Latest rows** to jump across a long log. With the
 archive grid or text focused, press `Alt+PageUp` or `Alt+PageDown`.
 Each jump gets the current end of the archive and keeps it still for

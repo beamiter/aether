@@ -33,7 +33,7 @@ function fixture(projected=true){
   const key=(target,key,extra={})=>{
     target.focus();
     let prevented=false;
-    const pending=target.handlers.keydown({key,altKey:true,preventDefault(){prevented=true;},...extra});
+    const pending=target.handlers.keydown({target,key,altKey:true,preventDefault(){prevented=true;},...extra});
     return {prevented,pending};
   };
   return {owner,requests,output,viewport,document,panel,label,ui,first,latest,refresh,reply,click,key,
@@ -156,4 +156,145 @@ test('archive shortcuts ignore composition, repetitions and other modifier chord
   h.panel.open=false;
   assert.equal(h.key(h.viewport,'PageUp').prevented,false);
   assert.equal(h.requests.length,0);
+});
+
+async function browsing(start=373,total=500){
+  const h=fixture();
+  h.viewport.clientHeight=12*CELL_HEIGHT;
+  const reply=(row,now=total,count=128)=>h.reply(row,'X'.repeat(count),now-row-count+1,now);
+  const pending=h.click(h.refresh);
+  h.requests[0].resolve(reply(start));await pending;
+  h.viewport.focus();
+  const press=(key,extra={})=>h.key(h.viewport,key,{altKey:false,...extra});
+  return {...h,reply,press};
+}
+
+test('Page Up crosses a dense archive edge by one screen with overlap and no repeated reads',async()=>{
+  const h=await browsing();
+  h.viewport.scrollTop=5;
+  h.viewport.scrollLeft=40;
+  const {pending,prevented}=h.press('PageUp');
+  assert.equal(prevented,true);
+  assert.deepEqual(h.requests[1].args.anchor,{row:'373',column:0});
+  assert.equal(h.requests[1].args.shift,-31);
+  // The byte budget of the earlier window only allows 32 projected rows.
+  h.requests[1].resolve(h.reply(342,540,32));await pending;
+  assert.equal(h.viewport.scrollTop,20*CELL_HEIGHT,'clamp the partial row at the bottom');
+  assert.equal(h.viewport.scrollLeft,40);
+  assert.equal(h.document.activeElement,h.viewport);
+  await h.press('PageUp').pending;
+  assert.equal(h.viewport.scrollTop,9*CELL_HEIGHT);
+  await h.press('PageDown').pending;
+  assert.equal(h.viewport.scrollTop,20*CELL_HEIGHT);
+  assert.equal(h.requests.length,2);
+});
+
+test('Page Down anchors the overlapping row across appends and clamps at the new last page',async()=>{
+  const h=await browsing(100,300);
+  h.viewport.scrollTop=116*CELL_HEIGHT;
+  const {pending}=h.press('PageDown');
+  assert.deepEqual(h.requests[1].args.anchor,{row:'227',column:0});
+  assert.equal(h.requests[1].args.shift,0);
+  h.requests[1].resolve(h.reply(183,310));await pending;
+  assert.equal(h.viewport.scrollTop,44*CELL_HEIGHT);
+  assert.match(h.label.textContent,/183–310 of 310/);
+  for(let i=0;i<20;i++)await h.press('PageDown').pending;
+  assert.equal(h.viewport.scrollTop,116*CELL_HEIGHT);
+  assert.equal(h.requests.length,2,'paging at the last known row stays on the snapshot');
+});
+
+test('archive paging orders quick reversals and bounds distinct steps during an SSH read',async()=>{
+  const h=await browsing();
+  h.viewport.scrollTop=3;
+  const {pending}=h.press('PageUp');
+  for(let i=0;i<20;i++)h.press('PageUp',{repeat:true});
+  h.press('PageUp');
+  for(let i=0;i<20;i++)h.press('PageDown');
+  assert.equal(h.requests.length,2);
+  h.requests[1].resolve(h.reply(342));
+  await pending;
+  assert.equal(h.viewport.scrollTop,(31-2*11+7*11)*CELL_HEIGHT+3);
+  assert.equal(h.requests.length,2);
+});
+
+test('a late archive step cannot displace a manual selection, scroll, new pane or changed focus',async()=>{
+  for(const reason of ['selection','scroll','blur','owner','dismiss','expired']){
+    const h=await browsing();
+    const {pending}=h.press('PageUp');
+    h.press('PageUp');
+    if(reason==='selection')h.output.setSelectionRange(1,4);
+    if(reason==='scroll')h.viewport.scrollTop=4*CELL_HEIGHT;
+    if(reason==='blur'){h.viewport.handlers.blur();h.viewport.focus();}
+    if(reason==='owner')h.rotate();
+    if(reason==='dismiss')h.ui.dismiss();
+    if(reason==='expired')h.ui.updateRetained(h.owner,'380');
+    h.requests[1].resolve(h.reply(342));await pending;
+    assert.equal(h.requests.length,2,reason);
+    if(reason==='expired')assert.equal(h.output.value,'');
+    else assert.match(h.label.textContent,/373–500 of 500/,reason);
+    if(reason==='selection')assert.equal(h.output.selectionEnd,4);
+    if(reason==='scroll')assert.equal(h.viewport.scrollTop,4*CELL_HEIGHT);
+  }
+});
+
+test('Page Up and Page Down keep native text selection and shortcuts outside the plain grid',async()=>{
+  const h=await browsing();
+  for(const extra of [{defaultPrevented:true},{ctrlKey:true},{metaKey:true},{shiftKey:true},
+    {isComposing:true},{keyCode:229}])assert.equal(h.press('PageUp',extra).prevented,false);
+  assert.equal(h.key(h.output,'PageUp',{altKey:false}).prevented,false);
+  h.output.setSelectionRange(0,3);
+  assert.equal(h.press('PageDown').prevented,false);
+  assert.equal(h.press('PageUp').prevented,false);
+  assert.equal(h.requests.length,1);
+});
+
+test('opening History focuses its projected grid without overriding later focus, selection or dismissal',async()=>{
+  for(const reason of ['grid','legacy','empty','moved','hidden','blur','owner','closed']){
+    const h=fixture(reason!=='legacy');
+    h.click(h.refresh);
+    const pending=h.ui.focusGrid();
+    if(reason==='moved')h.output.focus();
+    if(reason==='hidden')h.panel.open=false;
+    if(reason==='blur')h.document.hasFocus=()=>false;
+    if(reason==='owner')h.rotate();
+    if(reason==='closed')h.ui.dismiss();
+    h.requests[0].resolve(h.reply(1,reason==='empty'?'':'ABCDE'));
+    await pending;
+    assert.equal(h.document.activeElement,reason==='grid'?h.viewport:reason==='moved'?h.output:h.refresh,reason);
+  }
+  const h=await browsing();
+  h.output.focus();
+  h.output.setSelectionRange(1,2);
+  await h.ui.focusGrid();
+  assert.equal(h.document.activeElement,h.output);
+});
+
+test('a late paging reply cannot erase a boundary jump or a separate width correction',async()=>{
+  for(const reason of ['latest','resize']){
+    const h=await browsing();
+    const {pending}=h.press('PageUp');
+    h.press('PageUp');
+    if(reason==='latest')h.click(h.latest);
+    else{
+      h.ui.refreshProjection(2);
+      h.viewport.handlers.blur();
+      h.output.focus();
+    }
+    h.requests[1].resolve(h.reply(342));await new Promise(setImmediate);
+    assert.equal(h.requests.length,3,reason);
+    const read=h.requests[2];
+    if(reason==='latest'){
+      assert.equal(read.args.anchor,undefined);
+      assert.equal(read.args.offset,0);
+      read.resolve(h.reply(401,528));
+    }else{
+      assert.deepEqual(read.args.anchor,{row:'373',column:0});
+      const current=JSON.parse(h.reply(373));
+      read.resolve(JSON.stringify({...current,cols:2}));
+    }
+    await pending;
+    assert.equal(h.requests.length,3,reason);
+    assert.equal(h.viewport.scrollTop,reason==='latest'?116*CELL_HEIGHT:0);
+    if(reason==='resize')assert.equal(h.document.activeElement,h.output);
+  }
 });
