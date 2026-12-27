@@ -1347,6 +1347,11 @@ target, then inspect local Git and validation evidence through the shared
 Workspace host. A current clean inspection can freeze the observed candidate.
 Saved inspections reopen as historical observations. Inspect again to verify
 the current candidate and its delivery gates.
+If you change tasks while drafting, **Use this draft for selected task**
+transfers the draft to the new task. Check its worktree and run first.
+Open a selected plan before saving or freezing it. Switching plans or
+editing a plan clears its inspection. If creation is unconfirmed, refresh
+Missions and check the saved plans before trying again.
 
 Use **Tools** to search the shared evidence index and open a particular saved
 record and revision. A search can cover the workspace or the selected native

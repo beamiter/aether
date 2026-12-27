@@ -1704,7 +1704,8 @@
       <button id="mission-refresh" type="button">Refresh Missions</button>
     </div>
     <form id="mission-create" aria-label="Create Mission from a native task">
-      <p id="mission-source"></p>
+      <p id="mission-source" aria-live="polite"></p>
+      <button id="mission-use-task" type="button" hidden>Use this draft for selected task</button>
       <label>Mission title <input id="mission-title" maxlength="256" required></label>
       <label>Acceptance goal <textarea id="mission-goal" rows="3" maxlength="16384" required></textarea></label>
       <label>Repository identity <input id="mission-repository" placeholder="owner/repository" maxlength="256" required></label>
