@@ -730,9 +730,16 @@ def run(args):
                 # WebKit's Wayland plain-text clipboard uses CRLF.
                 return payload.replace(b"\r\n", b"\n")
 
-                fixtures["exercise_command_blocks"](driver, root, output_review=True,
-                                                    read_clipboard=read_clipboard, data_home=Path(env["XDG_DATA_HOME"]))
+            fixtures["exercise_command_blocks"](driver, root, output_review=True,
+                                                read_clipboard=read_clipboard, data_home=Path(env["XDG_DATA_HOME"]))
+            # A success receipt must be backed by both downloads of the same
+            # frozen review, even if a future fixture bypasses the export step.
+            files = [path for directory in (root, root / "Downloads") for path in directory.glob("aether-output-*")
+                     if path.suffix in (".json", ".md") and path.is_file() and path.stat().st_size]
+            if len({path.stem for path in files}) != 1 or sorted(path.suffix for path in files) != [".json", ".md"]:
+                raise AssertionError("missing paired JSON and Markdown review downloads")
             result = {"case_id": "PRODUCT.REVIEW.001.NATIVE.001", "result": "passed",
+                      "download_sha256": {file.suffix[1:]: hashlib.sha256(file.read_bytes()).hexdigest() for file in files},
                       "backend": "wayland", "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
             (root / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result), flush=True)
