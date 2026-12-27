@@ -679,6 +679,59 @@ test('find limits literal matches to a numbered or latest confirmed question acr
  assert.equal(get('input').value,'keep draft');
 });
 
+test('Find steps through inclusive question ranges and resolves the last confirmed turn after paging',()=>{
+ const h=transcriptHarness(),{api,get,items}=h;
+ const entries=[message(99,'hit'),message(98,'#2..3 and #3..4th','user'),message(97,'hit'),
+  message(42,'two','user'),message(43,'Hit hit'),message(0,'hit','user'),
+  message(4,'three','user'),{...message(5,'Patch','activity'),item_type:'fileChange',details:'+hit'},
+  message(6,'four','user'),message(7,'hit')];
+ const render=revision=>api.render(view({thread_id:'a',revision,entries:entries.slice()}));
+ const status=()=>get('find-status').textContent;
+ render(1);
+ find(h,'#2..3');assert.equal(status(),'1 / 4');assert(items.children[3].dataset.findCurrent);
+ find(h,' #02..03\t HIT ');assert.equal(status(),'1 / 3');assert(items.children[4].dataset.findCurrent);
+ get('find-prev').click();assert(items.children[7].open);assert.equal(status(),'3 / 3');
+ scope(h,'changes');assert.equal(status(),'1 / 1');
+ scope(h,'all');assert.equal(status(),'3 / 3');
+ for(const query of ['#3..2','#0..3','#2..5','#2..99999999999999999999']) {
+  find(h,query);assert.equal(status(),'No matches');
+ }
+ for(const query of ['##2..3','#3..4th']) {
+  find(h,query);assert.equal(status(),'1 / 1');assert(items.children[1].dataset.findCurrent);
+ }
+ find(h,'#3..LAST hit');assert.equal(status(),'1 / 2');
+ entries.push(message(8,'five','user'),message(9,'hit'),message(0,'hit','user'));render(2);
+ assert.equal(status(),'1 / 3');
+ entries.unshift(message(102,'earlier','user'));render(3);
+ assert.equal(status(),'3 / 5');assert(items.children[8].dataset.findCurrent);
+ find(h,'#2..3 hit');get('find-go').handlers.pointerdown();
+ entries.shift();render(4);get('find-go').handlers.click({detail:1});
+ assert.equal(get('find').value,'#2..3 hit');assert(items.children[4].dataset.findCurrent);
+});
+
+test('Find highlights the exact occurrence across Markdown blocks, empty rows and wrapped navigation',()=>{
+ const h=harness(()=>assert.fail()),{api,get,document}=h;
+ let active;
+ document.createTreeWalker=block=>{
+  const node={text:block.textContent,length:block.textContent.length};
+  let done=false;
+  return {nextNode(){if(!done){done=true;return node;}}};
+ };
+ document.createRange=()=>({
+  setStart(node,offset){active=[node.text,offset];},
+  setEnd(node,offset){assert.equal(node.text,active[0]);active.push(offset);},
+  getBoundingClientRect(){return null;},
+ });
+ api.render(view({entries:[message(1,'hit','user'),message(2,'empty'),message(3,'# HiT\n\n🙂hit hit\n\nlast hit')]}));
+ find(h,'#1..last hit');
+ assert.deepEqual(active,['hit',0,3]);
+ get('find-prev').click();assert.deepEqual(active,['last hit',5,8]);
+ get('find-prev').click();assert.deepEqual(active,['🙂hit hit',6,9]);
+ get('find-prev').click();assert.deepEqual(active,['🙂hit hit',2,5]);
+ get('find-prev').click();assert.deepEqual(active,['HiT',0,3]);
+ get('find-next').click();assert.deepEqual(active,['🙂hit hit',2,5]);
+});
+
 test('a prepended turn or new prompt cannot retarget a pending numbered search jump',()=>{
  const h=transcriptHarness(),{api,get,items}=h,go=get('find-go');
  const entries=[message(6,'one','user'),message(7,'reply'),message(12,'two','user'),message(13,'reply')];
@@ -3050,6 +3103,33 @@ test('A numbered question narrows the search to paths, even when the prompt name
  for(const query of ['#3 使用 说明','#3 check','#0','#2','#33','#9999999999999999999999']){
   files.search(query);assert.deepEqual(files.paths(),[]);
  }
+});
+
+test('Changes by question shares Find ranges, counting prompts with no files and keeping reviews separate',()=>{
+ const {get,change,render}=noteHarness();
+ const rows=[message(80,'Issue #2..3 and #last','user'),change(81,'old.rs'),
+  message(7,'No changes','user'),message(8,'Review src/','user'),change(9,'src/a.rs'),change(10,'notes.md'),
+  message(2,'Again','user'),change(3,'src/b.rs'),message(0,'Pending','user')];
+ render(1,rows);get('files-toggle').click();
+ const files=questionFiles(get);
+ for(const query of ['##2..3','##last']){
+  files.search(query);assert.deepEqual(files.paths(),['old.rs']);
+ }
+ for(const query of ['#2..2','#3..5','#0..4','#4..3']){
+  files.search(query);assert.deepEqual(files.paths(),[]);
+ }
+ files.search('#2..4 SRC/');assert.deepEqual(files.paths(),['src/b.rs','src/a.rs']);
+ assert.equal(files.heading(1).children[0].textContent,'Question 3');
+ assert.equal(files.matching(1).textContent,'Review 1 match');
+ files.matching(1).click();
+ assert.match(get('input').value,/src\/a\.rs/);assert.doesNotMatch(get('input').value,/src\/b|notes\.md/);
+ files.search('#LAST');assert.deepEqual(files.paths(),['src/b.rs']);
+ const retired=files.jump(0);retired.handlers.pointerdown();
+ rows.push(message(4,'No files yet','user'));render(2,rows);
+ retired.handlers.click({detail:1});assert(!get('files-pane').hidden);assert.deepEqual(files.paths(),[]);
+ rows.push(change(5,'src/c.rs'));render(3,rows);
+ assert.deepEqual(files.paths(),['src/c.rs']);
+ files.search('#3..last src/');assert.deepEqual(files.paths(),['src/c.rs','src/b.rs','src/a.rs']);
 });
 
 test('Review matches spans pages and excludes other files, prompts, notes and diffs',()=>{

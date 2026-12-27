@@ -1421,6 +1421,9 @@ direct access. Search for `codex cli` to browse CLI conversations instead.
 
 In [Codex IDE](docs/CODEX-IDE.md), open **Questions** to jump to a prompt
 or use Ctrl+F to search all messages, questions, replies or activities.
+Try `#2..5 error` to search questions 2 through 5 and their responses.
+In **Files → Changes by question**, `#3..last src/` shows matching paths
+from question 3 through the latest loaded question.
 Press Alt+Enter in the search field to keep reading at the match, or Esc
 to return to your previous position. Use **Files** to filter the project
 paths mentioned in this conversation, preview a file or find its last

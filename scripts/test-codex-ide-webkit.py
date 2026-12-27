@@ -128,6 +128,11 @@ EXERCISE = r"""
   query.dispatchEvent(new Event('input'));
   check(get('find-status').textContent === '1 / 190' &&
         items.children[5].dataset.findCurrent === 'true', 'numbered reply not scoped');
+  query.value = '#2..4 review';
+  query.dispatchEvent(new Event('input'));
+  get('find-prev').click();
+  check(get('find-status').textContent === '3 / 3' &&
+        items.children[7].dataset.findCurrent === 'true', 'range search did not wrap within its bounds');
   query.value = '#last needle';
   query.dispatchEvent(new Event('input'));
   const tool = items.querySelector('[data-find-current] pre');

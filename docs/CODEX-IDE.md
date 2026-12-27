@@ -71,9 +71,13 @@ Shift+F3 also work.
 Enter `#3` to step through the third question, its replies and activities,
 one match per nonempty message. Enter `#3 src/main.rs` to search only that
 turn for a path. Use `#last` or `#last failed` to follow the most recent
-confirmed question. You can combine either selector with a search scope.
-The numbers follow the loaded questions and may change when older history
-loads. Use `##3` or `##last` to search for the literal text.
+confirmed question. You can combine any selector with a search scope.
+
+Use `#2..5` for questions 2 through 5, including both endpoints. Try
+`#3..last failed` to follow matches from question 3 as new questions arrive.
+Both endpoints must be loaded and in ascending order. The numbers follow
+the loaded questions and may change when older history loads. Use `##3`,
+`##last` or `##2..5` to search for the literal text.
 
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new
@@ -139,10 +143,11 @@ of whitespace in the question and query as one space for prompt matches.
 Path matches preserve spaces inside file names. This view keeps a separate
 query from the other file views. Switching conversations clears both.
 
-Enter `#3` to see only question 3. Enter `#3 src/` to filter that question
-by path, even when the prompt mentions `src/`. Numbers follow the loaded
-question list and may change when you load older history. Use `##3` to
-search for the literal text `#3`.
+Enter `#3` to see only question 3. The same ranges as **Find** work here.
+For example, `#2..last src/` filters by path within those questions, even
+when the prompt mentions `src/`. A question with no changes still counts
+in the numbering, so `#last` can show an empty list. Use `##3` to search
+for the literal text `#3`.
 
 When a filter hides some files, choose **Review N matches** to draft a read-only
 review of the matching paths in that question across all pages.

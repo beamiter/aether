@@ -1,6 +1,6 @@
 // Message heights vary with Markdown, previews and expanded activity. Locate
 // the reading position without measuring every message on every scroll.
-function firstIndex(rows, matches) {
+export function firstIndex(rows, matches) {
   let low = 0, high = rows.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
@@ -8,6 +8,25 @@ function firstIndex(rows, matches) {
     else low = middle + 1;
   }
   return low;
+}
+
+// Find and Changes by question share the same first-word selector. Keep
+// ordinary whitespace literal and let ## escape an issue number or range.
+export function parseQuestionQuery(value) {
+  const prefix = value.match(/^\s*#(#?)(\d+|last)(?:\.\.(\d+|last))?(?:\s+|$)/iu);
+  if (!prefix) return {needle:value};
+  if (prefix[1]) return {needle:value.trimStart().slice(1)};
+  const first = prefix[2].toLowerCase(), last = prefix[3]?.toLowerCase() ?? first;
+  return {
+    needle:value.slice(prefix[0].length).trimEnd(),
+    // Re-evaluate both endpoints when older history loads or a new question
+    // arrives. Never silently narrow a range to a partial history page.
+    bounds(count) {
+      const from = first === 'last' ? count : Number(first);
+      const to = last === 'last' ? count : Number(last);
+      return from > 0 && from <= to && to <= count ? {from, to} : null;
+    },
+  };
 }
 
 export function readingPosition(items, rows) {

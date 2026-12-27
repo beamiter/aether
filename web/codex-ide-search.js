@@ -1,26 +1,4 @@
-import {readingPosition, readingTop} from './codex-ide-navigation.js';
-
-// A selector must occupy the first word. Keep literal whitespace in ordinary
-// searches and let ##3 or ##last escape a literal issue or tag.
-function parseTurn(value) {
-  const prefix = value.match(/^\s*#(#?)(\d+|last)(?:\s+|$)/iu);
-  if (!prefix) return {turn:null, needle:value};
-  if (prefix[1]) return {turn:null, needle:value.trimStart().slice(1)};
-  const turn = prefix[2].toLowerCase() === 'last' ? 'last' : Number(prefix[2]);
-  return {turn, needle:value.slice(prefix[0].length).trimEnd()};
-}
-
-function turnRows(rows, turn) {
-  if (turn === null) return rows;
-  // Resuming a thread can assign fresh IDs to every entry. Use the same
-  // document order as Questions, excluding the provisional local echo.
-  const confirmed = rows.filter(row => row.id > 0);
-  const starts = [];
-  confirmed.forEach((row, i) => { if (row.kind === 'user') starts.push(i); });
-  const index = turn === 'last' ? starts.length - 1 : turn - 1;
-  if (!(index >= 0 && index < starts.length)) return [];
-  return confirmed.slice(starts[index], starts[index + 1]);
-}
+import {firstIndex, parseQuestionQuery, readingPosition, readingTop} from './codex-ide-navigation.js';
 
 // Search displayed text, including syntax tokens and inline Markdown, without
 // rewriting message nodes or disturbing a selection, copy button or approval.
@@ -48,12 +26,18 @@ function scan(row, pattern) {
       length = match[0].length;
       if (!pattern.global) break;
     }
-    if (starts.length) blocks.push({block, starts});
+    if (starts.length) blocks.push({block, starts, offset:count});
     count += starts.length;
     // A bare selector gives one short anchor per nonempty message.
     if (!pattern.global && count) break;
   }
   return {pattern, blocks, count, length};
+}
+
+// Only nonempty rows and blocks are indexed. The first starts at zero,
+// so an occurrence belongs to the last offset at or below its index.
+function containing(parts, index) {
+  return parts[firstIndex(parts, part => part.offset > index) - 1];
 }
 
 // One range for the selected occurrence, even across multiple syntax spans.
@@ -84,7 +68,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const highlights = win?.CSS?.highlights;
   const name = 'codex-conversation-hit';
   let rows = [], term = '', pattern = null, total = 0, index = 0;
-  let turn = null, candidates = [];
+  let bounds, questionStarts = null, hits = [];
   let selected = null, autoOpened = null, origin = null, composing = false;
   scope.value = 'all';
   go.disabled = true;
@@ -146,42 +130,56 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   function show(reveal, moved = false) {
     updateControls();
     if (!total) { release(); return; }
-    let ordinal = index;
-    for (const row of candidates) {
-      if (!inScope(row)) continue;
-      if (ordinal >= row.matches.count) { ordinal -= row.matches.count; continue; }
-      // Reattaching nodes invalidates a live Range even if their text is unchanged.
-      if (!reveal && !moved && selected?.matches === row.matches && selected.ordinal === ordinal) return;
-      const hit = {row, matches: row.matches, ordinal};
-      for (const {block, starts} of row.matches.blocks) {
-        if (ordinal >= starts.length) { ordinal -= starts.length; continue; }
-        release();
-        go.disabled = !(row.id > 0);
-        row.node.dataset.findCurrent = 'true';
-        if (row.isActivity && block !== row.heading && !row.node.open) {
-          autoOpened = row.node;
-          autoOpened.open = true;
-        }
-        const start = starts[ordinal];
-        const range = matchRange(document, block, start, start + row.matches.length);
-        selected = {...hit, range, block};
-        if (range && highlights && win.Highlight) highlights.set(name, new win.Highlight(range));
-        if (reveal) revealHit(selected);
-        return;
-      }
+    // Binary search both levels without walking all preceding messages.
+    const {row, offset} = containing(hits, index);
+    const matches = row.matches, ordinal = index - offset;
+    // Reattaching nodes invalidates a live Range even if their text is unchanged.
+    if (!reveal && !moved && selected?.matches === matches && selected.ordinal === ordinal) return;
+    const {block, starts, offset:blockOffset} = containing(matches.blocks, ordinal);
+    release();
+    go.disabled = !(row.id > 0);
+    row.node.dataset.findCurrent = 'true';
+    if (row.isActivity && block !== row.heading && !row.node.open) {
+      autoOpened = row.node;
+      autoOpened.open = true;
     }
+    const start = starts[ordinal - blockOffset];
+    const range = matchRange(document, block, start, start + matches.length);
+    selected = {row, matches, ordinal, range, block};
+    if (range && highlights && win.Highlight) highlights.set(name, new win.Highlight(range));
+    if (reveal) revealHit(selected);
   }
   function refresh(entries, moved = false, reveal = false) {
+    if (entries !== rows) questionStarts = null;
     rows = entries;
     if (!term) return;
-    total = 0;
-    candidates = turnRows(rows, turn);
-    for (const row of candidates) {
-      if (!inScope(row)) continue;
+    hits.length = total = 0;
+    let start = 0, end = rows.length;
+    if (bounds) {
+      // Use loaded document order, just like Questions. Streaming changes
+      // text in place but replaces the row array when the order or kind changes.
+      if (!questionStarts) {
+        questionStarts = [];
+        rows.forEach((row, i) => {
+          if (row.id > 0 && row.kind === 'user') questionStarts.push(i);
+        });
+      }
+      const range = bounds(questionStarts.length);
+      if (!range) end = 0;
+      else {
+        start = questionStarts[range.from - 1];
+        end = questionStarts[range.to] ?? rows.length;
+      }
+    }
+    for (let i = start; i < end; i++) {
+      const row = rows[i];
+      if ((bounds && !(row.id > 0)) || !inScope(row)) continue;
       if (row.matches?.pattern !== pattern) row.matches = scan(row, pattern);
+      if (!row.matches.count) continue;
       // Older turns can be prepended and the server can evict old messages.
       if (row.key === selected?.row.key && selected.ordinal < row.matches.count)
         index = total + selected.ordinal;
+      hits.push({row, offset:total});
       total += row.matches.count;
     }
     index = Math.max(0, Math.min(index, total - 1));
@@ -191,7 +189,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     release();
     for (const row of rows) row.matches = null;
     scope.value = 'all';
-    turn = null; candidates = [];
+    bounds = null; questionStarts = null; hits = [];
     pattern = null; term = query.value = ''; total = index = 0;
     composing = false;
     updateControls();
@@ -238,8 +236,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!term) origin = readingPosition(items, rows);
     release();
     term = query.value;
-    const parsed = parseTurn(term);
-    turn = parsed.turn;
+    const parsed = parseQuestionQuery(term);
+    bounds = parsed.bounds;
     pattern = parsed.needle ?
       new RegExp(parsed.needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : /\S{1,24}/u;
     rescan();

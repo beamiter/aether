@@ -1,5 +1,5 @@
 import {codexReferences} from './codex-reader.js';
-import {questionPreview} from './codex-ide-navigation.js';
+import {parseQuestionQuery, questionPreview} from './codex-ide-navigation.js';
 import {copyText, setLabel, syncElements} from './codex-ide-render.js';
 
 // This only identifies references for the UI. Opening a file still goes
@@ -131,7 +131,7 @@ function changesByQuestion(rows) {
     }
   }
   for (const group of groups) group.number = questions + 1 - group.number;
-  return groups;
+  return {groups, questions};
 }
 
 function sameRevision(a, b) {
@@ -287,7 +287,7 @@ export function installConversationFiles(document, get, actions) {
   let editing = null, composing = false;
   let inspecting = false, revision = 0, browseTop = 0;
   let rows = null, files = new Map(), shown = new Map(), limit = PAGE;
-  let timeline = new Map(), groups = null, returning = null;
+  let timeline = new Map(), changeHistory = null, returning = null;
   let searchingQuestions = false, otherFilter = '';
   const byQuestion = () => !inspecting && scope.value === 'questions';
   function updateToggle() {
@@ -771,19 +771,19 @@ export function installConversationFiles(document, get, actions) {
   function questionRows(query) {
     shown.clear();
     get('files-review-bar').hidden = get('files-draft').hidden = get('files-notes').hidden = true;
-    filter.placeholder = 'Question, path or #3 src/…';
-    filter.setAttribute('aria-label', 'Filter questions or paths. Use #3 to select question 3, then optionally type a path.');
-    groups ??= changesByQuestion(rows);
-    // After a question number, match only paths, even if the question
-    // itself names that file. A second # escapes a literal issue number.
-    const prefix = query.match(/^#(\d+)(?:\s+|$)/u);
-    const term = prefix ? query.slice(prefix[0].length) : query.replace(/^#(?=#\d+(?:\s|$))/u, '');
+    filter.placeholder = 'Question, path or #2..last src/…';
+    filter.setAttribute('aria-label', 'Filter questions or paths. Use #3, #last or #2..5, then optionally type a path.');
+    changeHistory ??= changesByQuestion(rows);
+    // Count even questions without changes so #last always identifies the
+    // same turn as Find. After a selector match only paths, never prompts.
+    const {bounds, needle:term} = parseQuestionQuery(query);
+    const range = bounds?.(changeHistory.questions);
     const prompt = term.replace(/\s+/gu, ' ');
     let questions = 0, paths = 0;
     const next = new Map();
-    for (const group of groups) {
-      if (prefix && group.number !== Number(prefix[1])) continue;
-      const matches = !term || (!prefix && group.search.includes(prompt)) ? group.files :
+    for (const group of changeHistory.groups) {
+      if (bounds && (!range || group.number < range.from || group.number > range.to)) continue;
+      const matches = !term || (!bounds && group.search.includes(prompt)) ? group.files :
         group.files.filter(ref => ref.path.toLowerCase().includes(term));
       if (!matches.length) continue;
       questions++;
@@ -883,7 +883,7 @@ export function installConversationFiles(document, get, actions) {
     if (restoring && !ready) return;
     if (!restoring && !refsChanged && entries === rows) return;
     rows = entries;
-    groups = null;
+    changeHistory = null;
     const next = indexFiles(entries);
     const old = files.values();
     let unchanged = next.size === files.size;
