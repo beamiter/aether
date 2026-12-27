@@ -121,6 +121,28 @@ def run(args):
                 painted:p.id==='active-pane'||!!p.querySelector('canvas').dataset.geometry};}),
               saved:JSON.parse(localStorage.getItem('aether.local-shell-layout.v5')||'null')?.layout};""")
 
+        def arrange(preset):
+            selector = "#pane-layout-" + preset
+            driver.element_path(selector)
+            wait(lambda: driver.execute("return document.querySelector(arguments[0]).matches(':enabled')", [selector]),
+                 f"{preset} layout unavailable")
+            driver.click(selector)
+            wait(lambda: driver.execute("return !document.querySelector('#pane-menu').open && !document.querySelector('#split-local').disabled"),
+                 f"{preset} layout did not finish")
+            def painted_layout():
+                view = nested()
+                leaves = view["leaves"]
+                if view["enabled"] and len(leaves) == 8 and all(p["painted"] for p in leaves):
+                    return view
+
+            view = wait(painted_layout, f"{preset} observers did not paint")
+            current = state()
+            require(current["writable"] and current["current_tab"] == epochs[-1] and
+                    current["draft"] == "UNSENT_NESTED_DRAFT", f"{preset} changed the active input")
+            require(all(F["birth"](item["pid"]) == item["birth"] for item in identities),
+                    f"{preset} restarted a PTY")
+            return view
+
         try:
             wait(lambda: F["opened_page"](driver), "native page not loaded")
             driver.command("POST", "/window/rect", {"width": 1380, "height": 1000})
@@ -138,7 +160,11 @@ def run(args):
                     "arrangement":arrangement,"trigger":trigger,
                 }
                 (output/"last-split.json").write_text(json.dumps(split_step,indent=2)+"\n")
-                if index==3:
+                if index == 3 and args.backend == "wayland":
+                    # Use the compositor's keyboard for the modifier chord.
+                    subprocess.run(["wtype", "-s", "100", "-M", "ctrl", "-M", "shift", "-k", "d",
+                                    "-m", "shift", "-m", "ctrl"], env=env, check=True, timeout=5)
+                elif index==3:
                     chord=["\ue009","\ue008","D"]
                     actions=[{"type":"keyDown","value":key} for key in chord]
                     actions.extend({"type":"keyUp","value":key} for key in reversed(chord))
@@ -180,6 +206,25 @@ def run(args):
             driver.click("#maximize-active-pane")
             driver.click("#maximize-active-pane")
             require(state()["draft"]=="UNSENT_NESTED_DRAFT", "zoom lost draft")
+            for preset, axis, extent in [("main_left", "x", "width"), ("main_top", "y", "height")]:
+                panes = arrange(preset)["leaves"]
+                active = next(p for p in panes if p["id"] == "active-pane")
+                origin = min(p[axis] for p in panes)
+                size = max(p[axis] + p[extent] for p in panes) - origin
+                require(active[axis] == origin and abs(active[extent] / size - .6) < .01,
+                        f"{preset} did not give the active pane 60%")
+                require(arrange("previous")["saved"]["tree"] == geometry["saved"]["tree"],
+                        f"Previous did not restore the original splits after {preset}")
+            for preset, axis, extent in [("columns", "x", "width"), ("rows", "y", "height")]:
+                panes = arrange(preset)["leaves"]
+                sizes = [p[extent] for p in panes]
+                require(len({p[axis] for p in panes}) == 8 and max(sizes) - min(sizes) < 2,
+                        f"{preset} did not divide the workspace evenly")
+            geometry = arrange("grid")
+            grid = geometry["leaves"]
+            rows = sorted({p["y"] for p in grid})
+            require([len({p["x"] for p in grid if p["y"] == y}) for y in rows] == [3, 3, 2],
+                    "eight-pane grid did not form three balanced rows")
             driver.clear("#input")
             driver.click("#split-focused-rows")
             wait(lambda: "Eight panes" in state()["status"], "eight-pane limit not explained")
@@ -214,6 +259,7 @@ def run(args):
             result={"case_id":"PRODUCT.NESTED_PANES.NATIVE.001","result":"passed","backend":args.backend,
                     "binary_sha256":args.sha256,"eight_distinct_live_ptys":True,"all_observers_painted":True,
                     "normal_ui_recursive_splits":True,"explicit_restart_restores_eight_fresh_ptys":True,"zoom_preserves_draft":True,"nested_layout_saved":True,
+                    "layout_presets_preserve_draft_and_ptys":True,"previous_restores_original_tree":True,"grid_restored_after_restart":True,
                     "immediate_split_close_and_all_children_reaped":True,"before_restore":before_restore,"identities":identities,"geometry":geometry}
             (output/"result.json").write_text(json.dumps(result,indent=2)+"\n")
             print(json.dumps(result),flush=True)
