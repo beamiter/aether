@@ -152,8 +152,12 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     }
     patch.scrollLeft=0;
     if(find.reveal())return;
-    if(anchor&&patch.contains(anchor))patch.scrollTop+=anchor.getBoundingClientRect().top-box.top-offset;
-    else hunks[hunkIndex]?.scrollIntoView({block:'start',inline:'nearest'});
+    if(anchor&&patch.contains(anchor)){
+      const rect=anchor.getBoundingClientRect();
+      // A many-screen wrapped row may now occupy just one line. Its old
+      // intra-row scroll offset would put the whole row above the viewport.
+      patch.scrollTop+=rect.top-box.top-(rect.height+offset<=2?0:offset);
+    }else hunks[hunkIndex]?.scrollIntoView({block:'start',inline:'nearest'});
   }
   split.addEventListener('click',()=>toggleLayout('split',split));
   wrap.addEventListener('click',()=>toggleLayout('wrap',wrap));

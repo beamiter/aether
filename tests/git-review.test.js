@@ -671,3 +671,13 @@ test('switching layouts in the middle of a large hunk anchors the first visible 
   h.key('F6');
   assert.equal(patch.scrollTop,350);
 });
+
+test('unwrapping a many-screen line keeps that line in view when the old offset no longer exists',async()=>{
+  const h=await withDiff(),patch=h.get('git-patch'),line=patch.children[1];
+  Object.assign(patch,{clientWidth:500,scrollTop:600,getBoundingClientRect:()=>({left:20,top:50})});
+  patch.dataset.wrap='true';
+  line.getBoundingClientRect=()=>({top:-523,height:patch.dataset.wrap==='true'?1428:21});
+  h.document.elementFromPoint=()=>({closest:()=>line});
+  h.get('git-wrap').handlers.click();
+  assert.equal(patch.scrollTop,27);
+});

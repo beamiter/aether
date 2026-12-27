@@ -327,9 +327,12 @@
   align-content: start;
   grid-auto-rows: max-content;
 }
-#git-patch[data-split=true] .git-line {grid-column: 1 / -1;}
-#git-patch[data-split=true] .git-line:is(.add,.remove) {
+#git-patch[data-split=true] .git-line {
+  grid-column: 1 / -1;
   width: 100%;
+  grid-template-columns: 5.5ch 5.5ch minmax(0,1fr);
+}
+#git-patch[data-split=true] .git-line:is(.add,.remove) {
   grid-template-columns: 5.5ch minmax(0,1fr);
 }
 #git-patch[data-split=true] .git-line.remove {grid-column: 1;}
@@ -340,8 +343,8 @@
   grid-area: 1 / 2;
   padding-inline: 1ch;
 }
-#git-patch[data-split=true][data-wrap=false] :is(.add,.remove) span,
-#git-patch[data-split=true] :is(.add,.remove) [data-long-line] {overflow-x: auto;}
+#git-patch[data-split=true][data-wrap=false] .git-line span,
+#git-patch[data-split=true] .git-line [data-long-line] {overflow-x: auto;}
 .git-line.hunk[data-current] {box-shadow: inset 3px 0 var(--accent);}
 .git-line::before,.git-line::after {
   text-align: right;
