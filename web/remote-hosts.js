@@ -1,4 +1,5 @@
 import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 
 // Display stored targets without testing connections or staging a deployment.
 // The native side always resolves a revision + index again before launching.
@@ -63,7 +64,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   let library = null, page = 'browse', current = null, confirmation = '', initial = '';
   let safeMode = false, busy = false, choosingFiles = false, ticket = 0;
   const items = new Map();
-  let visible = [], choices = [], term = '', filter = 'all', filterEdited = false;
+  let visible = [], choices = [], term = '', filter = 'all', filterEdits = 0;
   const input = bindFilterInput(search, applyFilter, controls);
 
   let pendingFocus = null;
@@ -95,7 +96,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     list.inert = locked;
   }
   async function perform(task) {
-    if (busy) return;
+    if (busy || !dialog.open) return;
     const request = ++ticket;
     busy = true;
     controls();
@@ -126,7 +127,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   }
   function applyFilter() {
     if (page !== 'browse' || !dialog.open || input.composing) return;
-    filterEdited = true;
+    filterEdits++;
     term = search.value;
     filter = kind.value;
     if (library) render();
@@ -134,7 +135,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   }
   function resetFilter() {
     input.reset();
-    filterEdited = false;
+    filterEdits = 0;
     term = search.value = '';
     filter = kind.value = 'all';
   }
@@ -191,7 +192,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     if (rows.length === visible.length && rows.every((row,i) => row === visible[i])) return;
     visible = rows;
     const results = rows.map(row => items.get(row));
-    choices = results.map(result => result.primary).filter(button => !button.disabled);
+    choices = results.filter(result => !result.primary.disabled);
     list.replaceChildren(...results.map(result => result.item));
     list.scrollTop = 0;
   }
@@ -221,17 +222,20 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     const focus = index == null ? null : list.querySelector('[data-index="' + index + '"] button:enabled');
     focusAfterUpdate(focus || search);
   }
-  function close() {
+  function clear() {
     ++ticket;
     busy = false;
     pendingFocus = null;
-    dialog.close();
     library = current = null;
     resetFilter();
     clearItems();
     form.reset();
     get('details').textContent = get('confirm-name').textContent = get('path').textContent = '';
     get('path').title = '';
+  }
+  function close() {
+    clear();
+    dialog.close();
   }
   function reload(index) {
     return perform(async active => {
@@ -241,7 +245,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
       browse(snapshot);
       // An edit during the initial read supersedes a shortcut, even if
       // the user clears the search before the library arrives.
-      if (index == null || choosingFiles || filterEdited || !filterReady()) return;
+      if (index == null || choosingFiles || filterEdits || !filterReady()) return;
       const row = snapshot.entries[index];
       if (!row?.profile || row.index !== index || row.issue) message(row?.issue || 'Add a host at position ' + (index + 1) + ' to use this shortcut.', true);
       else if (row.profile.connection === 'jsh') review('launch',row);
@@ -252,8 +256,10 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     if (safeMode || !invoke || dialog.open) return;
     const settings = document.querySelector('#appearance');
     if (settings.open) settings.close();
+    // A native dialog.close() can be followed by a new open before its
+    // close event runs. Never reuse an earlier picker or pending request.
+    clear();
     choosingFiles = forFiles;
-    resetFilter();
     get('empty').hidden = true;
     get('count').textContent = '';
     get('manual').hidden = forFiles;
@@ -267,9 +273,10 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   }
   function resolve(row, forFiles, reviewed = false) {
     return perform(async active => {
+      const edits = filterEdits;
       const target = await call('resolve', {selection:{revision:library.revision,index:row.index}});
       if (!active()) return;
-      if (!reviewed && (!filterReady() || !visible.includes(row))) return;
+      if (!reviewed && (edits !== filterEdits || !filterReady() || !visible.includes(row))) return;
       // Both replies come from the same native Profile serializer. Reject a
       // different endpoint or deployment even if the index still matches.
       if (target?.index !== row.index || target.issue || target.files !== row.files ||
@@ -388,6 +395,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (page !== 'form') return;
     return perform(async active => {
       const index = current?.index ?? null;
       const snapshot = await call('save',{revision:library.revision,index,profile:profile()});
@@ -398,34 +406,48 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
   });
   kind.addEventListener('change', applyFilter);
   dialog.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || busy || !filterReady() ||
-        event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return;
+    // A held Enter can follow focus from a row into review, or from a
+    // confirmation into the next row. Keep native multiline editing.
+    if (event.key === 'Enter' && event.repeat && event.target.tagName !== 'TEXTAREA' && event.target.tagName !== 'SELECT') {
+      event.preventDefault();
+      return;
+    }
+    if (busy || !filterReady() || event.altKey || event.metaKey || event.shiftKey) return;
+    let key = event.key;
     if (event.ctrlKey) {
-      if (event.key.toLowerCase() === 'f') {
+      if (key.toLowerCase() === 'f') {
         event.preventDefault();
         search.focus();
         search.select();
+        return;
       }
-      return;
+      if (key.toLowerCase() === 'n') key = 'ArrowDown';
+      else if (key.toLowerCase() === 'p') key = 'ArrowUp';
+      else if (key !== 'Home' && key !== 'End') return;
     }
-    const index = choices.indexOf(event.target);
+    const index = choices.findIndex(result => result.primary === event.target);
     if (event.target !== search && index < 0) return;
-    if (event.key === 'Enter' && (index < 0 || event.repeat)) {
+    if (key === 'Enter' && index < 0) {
       event.preventDefault();
-      if (!event.repeat) choices[0]?.click();
+      choices[0]?.primary.click();
       return;
     }
     const last = choices.length - 1;
     let next;
-    if (event.key === 'ArrowDown') next = index + 1;
-    else if (event.key === 'ArrowUp') next = index < 0 ? last : index - 1;
-    else if (event.key === 'PageDown') next = Math.min(index + 10, last);
-    else if (event.key === 'PageUp') next = index < 0 ? last : Math.max(index - 10, 0);
-    else if (index >= 0 && event.key === 'Home') next = 0;
-    else if (index >= 0 && event.key === 'End') next = last;
+    if (key === 'ArrowDown') next = index + 1;
+    else if (index < 0 && (key === 'ArrowUp' || key === 'PageUp')) next = last;
+    else if (key === 'ArrowUp') next = index - 1;
+    else if (key === 'PageUp' || key === 'PageDown') {
+      next = pageIndex(choices, Math.max(index,0), key === 'PageDown' ? 1 : -1, list.clientHeight, result => result.item);
+    } else if ((index >= 0 || event.ctrlKey) && key === 'Home') next = 0;
+    else if ((index >= 0 || event.ctrlKey) && key === 'End') next = last;
     else return;
     event.preventDefault();
-    (choices[next] || search).focus();
+    if (!choices[next]) return search.focus();
+    const {primary,item} = choices[next];
+    primary.focus({preventScroll:true});
+    (item.offsetHeight > list.clientHeight ? primary : item).scrollIntoView?.({block:'nearest'});
   });
   return {open,setSafeMode};
 }

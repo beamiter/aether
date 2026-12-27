@@ -60,3 +60,13 @@
   .host-fields {grid-template-columns: minmax(0,1fr);}
   #remote-host-path {font-size: .85rem;}
 }
+@media (max-height: 480px) {
+  #remote-hosts {max-height: calc(100vh - 18px); padding: 10px;}
+  /* Let the list absorb the height of a wrapped toolbar or status message. */
+  #remote-hosts[open]:has(#remote-host-browse:not([hidden])) {display: flex; flex-direction: column;}
+  #remote-host-browse {display: contents;}
+  #remote-hosts header {margin-bottom: 8px;}
+  #remote-host-list {margin: 5px 0;}
+  #remote-host-list:not(:empty) {min-height: min(7rem, 40vh);}
+  .host-footer {padding-top: 6px;}
+}

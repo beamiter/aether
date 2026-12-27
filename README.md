@@ -947,10 +947,13 @@ owns one waits for the cleared frame's feedback and the daemon's acceptance.
 Open **Remote hosts** with **Ctrl+Shift+S**, from Settings or from the sidebar
 **+** menu. Press `Ctrl+F` to search by name, address, login or session.
 Combine words with the SSH, Docker, Files compatibility or issue filter.
-Use Up and Down to move between available hosts, or Page Up and Page Down
-to move ten at a time. Enter in the search field chooses the first available
-result. **Quick SSH** opens the one-off form. In **Add host**, enter the login
-and port separately from the host. Keep passwords out of profiles.
+Use Up and Down or `Ctrl+P` and `Ctrl+N` to move between available hosts.
+Page Up and Page Down move by the visible list height, including wrapped rows.
+`Ctrl+Home` and `Ctrl+End` jump to the first and last available hosts.
+Enter in the search field chooses the first available result. Release Enter
+before confirming a remote shell. **Quick SSH** opens the one-off form.
+In **Add host**, enter the login and port separately from the host.
+Keep passwords out of profiles.
 Configure authentication in OpenSSH.
 
 - **SSH · Aether helper** is the default for new profiles. It needs a known

@@ -50,6 +50,7 @@ function fixture(...replies) {
       click(){ if (!this.disabled) this.emit('click'); },
       append(...nodes){ this.children.push(...nodes); },replaceChildren(...nodes){ this.children = nodes; },
       setAttribute(k,v){ this[k] = v; },focus(){ document.activeElement = this; },reset(){},
+      scrollIntoView(options){ this.scrolled = options; },
       select(){ this.selected = true; },
       showModal(){ this.open = true; },close(){ this.open = false; },
     };
@@ -174,15 +175,23 @@ test('navigation jumps among enabled results in a full library without invoking 
   assert.equal(h.get('count').textContent,'256 / 300');
   assert.match(h.get('status').textContent,/first 256/);
   assert.equal(h.get('add').disabled,true);
-  const press = key => h.key(key,{target:h.document.activeElement});
+  const press = (key,ctrlKey=false) => h.key(key,{target:h.document.activeElement,ctrlKey});
   const focused = index => assert.equal(h.document.activeElement,h.action('connect',index));
+  h.list.clientHeight = 200;
+  h.list.children.forEach((item,index) => { item.offsetTop = index*20 + (index > 3 ? 70 : 0); });
+  press('Home');
   press('End');
   assert.equal(h.document.activeElement,h.search);
   press('ArrowDown'); focused(0);
-  press('PageDown'); focused(20);
-  press('ArrowDown'); focused(22);
+  press('PageDown'); focused(6);
+  assert.deepEqual(h.list.children[6].scrolled,{block:'nearest'});
+  press('ArrowDown'); focused(8);
   press('PageUp'); focused(2);
   press('PageUp'); focused(0);
+  h.list.clientHeight = 30;
+  h.list.children[2].offsetHeight = 60;
+  press('PageDown'); focused(2);
+  assert.deepEqual(h.action('connect',2).scrolled,{block:'nearest'});
   press('End'); focused(126);
   press('PageDown'); focused(126);
   press('Home'); focused(0);
@@ -192,10 +201,59 @@ test('navigation jumps among enabled results in a full library without invoking 
   h.key('f',{target:h.document.activeElement,ctrlKey:true});
   assert.equal(h.document.activeElement,h.search);
   assert.equal(h.search.selected,true);
+  press('PageUp'); focused(126);
+  press('n',true);
+  assert.equal(h.document.activeElement,h.search);
+  press('PageDown'); focused(2);
+  press('P',true); focused(0);
+  press('p',true);
+  assert.equal(h.document.activeElement,h.search);
+  press('End',true); focused(126);
+  press('f',true);
+  press('Home',true); focused(0);
+  press('N',true); focused(2);
+  for (const flags of [{isComposing:true},{keyCode:229},{getModifierState:() => true},{shiftKey:true},{altKey:true}]) {
+    h.key('n',{target:h.document.activeElement,ctrlKey:true,...flags});
+    focused(2);
+  }
   for (const flags of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true},{shiftKey:true}]) {
     h.key('Enter',flags);
   }
   assert.deepEqual(h.calls,[{operation:'list'}]);
+});
+
+test('a held Enter cannot approve, cancel, save or activate a new row when focus moves',async () => {
+  const h = fixture(library(),row);
+  await h.hosts.open();
+  function blocked(target,flags={}) {
+    let prevented = false;
+    h.key('Enter',{target,repeat:true,preventDefault(){ prevented = true; },...flags});
+    return prevented;
+  }
+  for (const target of [h.search,h.action('connect'),h.action('edit'),h.action('files'),h.action('delete')]) {
+    assert.ok(blocked(target));
+  }
+  h.key('Enter');
+  await tick();
+  assert.ok(blocked(h.document.activeElement));
+  assert.ok(blocked(h.get('launch-confirm')));
+  assert.equal(blocked(h.get('launch-confirm'),{repeat:false}),false);
+  h.get('back').click();
+  h.action('delete').click();
+  assert.ok(blocked(h.get('delete-confirm')));
+  h.get('back').click();
+  h.action('edit').click();
+  assert.ok(blocked(h.get('name')));
+  assert.equal(blocked(h.get('name'),{isComposing:true}),false);
+  assert.equal(blocked({tagName:'TEXTAREA'}),false);
+  assert.equal(blocked({tagName:'SELECT'}),false);
+  h.get('name').value = 'Revised';
+  h.get('cancel').click();
+  assert.ok(blocked(h.get('discard')));
+  await h.get('form').emit('submit');
+  assert.equal(h.get('confirm').hidden,false);
+  assert.deepEqual(h.calls.map(c => c.operation),['list','resolve']);
+  assert.deepEqual(h.connections,[]);
 });
 
 test('preedit and delayed GTK commits keep stale host actions inert, including clicks and Enter',async t => {
@@ -295,6 +353,56 @@ test('a late resolution for a host no longer visible cannot launch a connection'
   assert.equal(h.search.readOnly,false);
   assert.equal(h.list.inert,false);
   assert.deepEqual(h.connections,[]);
+});
+
+test('a committed filter edit invalidates a pending action even if the same host is visible again',async () => {
+  const helper = {...row,profile:{...shell,connection:'aether',session:null}};
+  for (const forFiles of [false,true]) {
+    let finish;
+    const h = fixture(library([helper,container]),new Promise(resolve => { finish = resolve; }),helper);
+    await h.hosts.open({forFiles});
+    h.key('Enter');
+    if (forFiles) {
+      h.kind('docker');
+      h.kind('all');
+    } else {
+      h.search.emit('compositionstart');
+      h.filter('生产');
+      h.search.emit('compositionend',{data:'生产'});
+      h.filter('');
+    }
+    finish(helper);
+    await tick();
+    assert.deepEqual(h.indices(),['0','1']);
+    assert.deepEqual(h.connections,[]);
+    assert.deepEqual(h.files,[]);
+    h.key('Enter');
+    await tick();
+    assert.equal(forFiles ? h.files[0] : h.connections[0].target,helper);
+  }
+});
+
+test('a native close and immediate reopen for Files cannot revive an old connection request',async () => {
+  let finish;
+  const helper = {...row,profile:{...shell,connection:'aether',session:null}};
+  const h = fixture(library([helper]),new Promise(resolve => { finish = resolve; }),library([row,container],'v2'),container);
+  await h.hosts.open();
+  const old = h.action('connect');
+  old.click();
+  h.dialog.close();
+  await h.hosts.open({forFiles:true});
+  old.click();
+  finish(helper);
+  await tick();
+  assert.deepEqual(h.connections,[]);
+  assert.deepEqual(h.files,[]);
+  assert.deepEqual(h.indices(),['0','1']);
+  h.key('End',{ctrlKey:true});
+  assert.equal(h.document.activeElement,h.action('files',1));
+  h.document.activeElement.click();
+  await tick();
+  assert.deepEqual(h.calls.at(-1),{operation:'resolve',selection:{index:1,revision:'v2'}});
+  assert.deepEqual(h.files,[container]);
 });
 
 test('a failed keyboard resolve restores lost focus without overriding a new focus target',async () => {
