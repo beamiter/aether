@@ -156,6 +156,24 @@ fn session_member(other: i32, sessions: &[i32]) -> io::Result<Option<(usize, Sta
     }
 }
 
+const INSPECTION_TIMEOUT: &str = "Terminal process inspection timed out. Prepare again.";
+const INSPECTION_BUDGET: &str = "Terminal process inspection exceeded its budget. Prepare again.";
+const INSPECTION_FAILED: &str = "Terminal process inspection failed. Prepare again.";
+
+fn inspection_failed(_: io::Error) -> &'static str {
+    INSPECTION_FAILED
+}
+
+fn check_scan_budget(until: Instant, index: usize) -> Result<(), &'static str> {
+    if Instant::now() >= until {
+        return Err(INSPECTION_TIMEOUT);
+    }
+    if index >= 32768 {
+        return Err(INSPECTION_BUDGET);
+    }
+    Ok(())
+}
+
 // Share enumeration only *within* a phase. Nothing survives a call, and
 // the two work observations never use the identity pass as their evidence.
 fn scan_members(
@@ -166,15 +184,15 @@ fn scan_members(
     if sessions.is_empty() {
         return Ok(());
     }
+    #[cfg(test)]
+    let budget = tests::scan_budget(budget);
     let until = Instant::now() + budget;
-    for (count, entry) in fs::read_dir("/proc")
-        .map_err(|e| e.to_string())?
+    for (index, entry) in fs::read_dir("/proc")
+        .map_err(inspection_failed)?
         .enumerate()
     {
-        if count >= 32768 || Instant::now() > until {
-            return Err("Terminal process inspection exceeded its budget.".into());
-        }
-        let entry = entry.map_err(|error| error.to_string())?;
+        check_scan_budget(until, index)?;
+        let entry = entry.map_err(inspection_failed)?;
         let Some(other) = entry
             .file_name()
             .to_str()
@@ -182,11 +200,16 @@ fn scan_members(
         else {
             continue;
         };
-        if let Some((index, member)) = session_member(other, sessions).map_err(|e| e.to_string())? {
+        if let Some((index, member)) = session_member(other, sessions).map_err(inspection_failed)? {
             if visit(index, other, member)? {
                 break;
             }
         }
+    }
+    // A final read or visitor may have exhausted the wall-clock budget,
+    // even when no further directory entry triggers a check.
+    if Instant::now() >= until {
+        return Err(INSPECTION_TIMEOUT.into());
     }
     Ok(())
 }
@@ -209,21 +232,20 @@ impl WorkProbe {
 type Target<'a> = (&'a LiveBridge, &'a Attachment);
 type Member = (i32, [u8; 32]);
 
-fn observe_work(targets: &[Target<'_>]) -> Vec<CloseWork> {
+fn observe_work(targets: &[Target<'_>]) -> Result<Vec<CloseWork>, String> {
     let probes: Vec<_> = targets
         .iter()
         .map(|(bridge, _)| bridge.probe_work())
-        .collect();
+        .collect::<Result<_, _>>()?;
     let sessions: Vec<_> = probes.iter().filter_map(WorkProbe::session).collect();
     let mut attached = Vec::with_capacity(sessions.len());
-    let complete = scan_members(&sessions, Duration::from_millis(100), |index, other, _| {
+    scan_members(&sessions, Duration::from_millis(100), |index, other, _| {
         let sid = sessions[index];
         if other != sid && !attached.contains(&sid) {
             attached.push(sid);
         }
         Ok(attached.len() == sessions.len())
-    })
-    .is_ok();
+    })?;
     targets
         .iter()
         .zip(probes)
@@ -235,11 +257,10 @@ fn observe_work(targets: &[Target<'_>]) -> Vec<CloseWork> {
                 {
                     Some("background")
                 }
-                _ if !complete => Some("unknown"),
                 WorkProbe::Exited(_) => Some("exited"),
-                WorkProbe::Interactive(pid, first) => bridge.verify_idle(pid, first),
+                WorkProbe::Interactive(pid, first) => bridge.verify_idle(pid, first)?,
             };
-            CloseWork::from_reason(owner, reason)
+            Ok(CloseWork::from_reason(owner, reason))
         })
         .collect()
 }
@@ -266,13 +287,12 @@ fn work_identities(targets: &[Target<'_>]) -> Result<Vec<String>, String> {
             let pid = sessions[index];
             let (bridge, _) = targets[index];
             if identities.len() >= 256 {
-                return Err("Too many attached processes to prepare a close.".into());
+                return Err(INSPECTION_BUDGET.into());
             }
             let executable =
-                fs::metadata(format!("/proc/{other}/exe")).map_err(|error| error.to_string())?;
-            let argv =
-                read(format!("/proc/{other}/cmdline"), 65536).map_err(|error| error.to_string())?;
-            let after = stat(other).map_err(|error| error.to_string())?;
+                fs::metadata(format!("/proc/{other}/exe")).map_err(inspection_failed)?;
+            let argv = read(format!("/proc/{other}/cmdline"), 65536).map_err(inspection_failed)?;
+            let after = stat(other).map_err(inspection_failed)?;
             if before.start != after.start
                 || before.group != after.group
                 || before.session != after.session
@@ -374,9 +394,9 @@ impl LiveBridge {
         for &(bridge, owner) in targets {
             bridge.validate_attachment(owner)?;
         }
-        let before = observe_work(targets);
+        let before = observe_work(targets)?;
         let identities = work_identities(targets)?;
-        let after = observe_work(targets);
+        let after = observe_work(targets)?;
         if before.iter().zip(&after).any(|(a, b)| {
             a.reason != b.reason || a.requires_confirmation != b.requires_confirmation
         }) {
@@ -390,45 +410,55 @@ impl LiveBridge {
     }
     pub fn close_work(&self, owner: &Attachment) -> Result<CloseWork, String> {
         self.validate_attachment(owner)?;
-        Ok(observe_work(&[(self, owner)]).remove(0))
+        // Only a standalone close may request confirmation on incomplete evidence.
+        Ok(match observe_work(&[(self, owner)]) {
+            Ok(mut work) => work.remove(0),
+            Err(_) => CloseWork::from_reason(owner, Some("unknown")),
+        })
     }
-    fn probe_work(&self) -> WorkProbe {
+
+    /// Recheck an admitted batch member without downgrading a scan failure
+    /// to a confirmable work classification.
+    pub fn close_work_for_batch(&self, owner: &Attachment) -> Result<CloseWork, String> {
+        self.validate_attachment(owner)?;
+        Ok(observe_work(&[(self, owner)])?.remove(0))
+    }
+
+    fn probe_work(&self) -> Result<WorkProbe, String> {
         let Some(session) = self.session.as_ref() else {
-            return WorkProbe::Known("unknown");
+            return Ok(WorkProbe::Known("unknown"));
         };
         let Some(pid) = self.close_pid else {
-            return WorkProbe::Known("unknown");
+            return Ok(WorkProbe::Known("unknown"));
         };
         if session.is_exited() {
-            return WorkProbe::Exited(pid);
+            return Ok(WorkProbe::Exited(pid));
         }
-        let first = match stat(pid) {
-            Ok(value) => value,
-            Err(_) => return WorkProbe::Known("unknown"),
-        };
+        let first = stat(pid).map_err(inspection_failed)?;
         if matches!(first.state, 'Z' | 'X' | 'x') {
-            return WorkProbe::Exited(pid);
+            return Ok(WorkProbe::Exited(pid));
         }
         if self.close_start != Some(first.start) {
-            return WorkProbe::Known("unknown");
+            return Ok(WorkProbe::Known("unknown"));
         }
         if matches!(self.close_profile, Profile::Explicit) {
-            return WorkProbe::Known("explicit");
+            return Ok(WorkProbe::Known("explicit"));
         }
         if first.foreground <= 0 || first.tty == 0 || first.group != pid || first.session != pid {
-            return WorkProbe::Known("unknown");
+            return Ok(WorkProbe::Known("unknown"));
         }
         if first.foreground != pid {
-            return WorkProbe::Known("foreground");
+            return Ok(WorkProbe::Known("foreground"));
         }
         if first.state != 'S' {
-            return WorkProbe::Known("unknown");
+            return Ok(WorkProbe::Known("unknown"));
         }
 
-        match self.same_program(pid) {
-            Ok(true) => {}
-            Ok(false) => return WorkProbe::Known("replaced"),
-            Err(_) => return WorkProbe::Known("unknown"),
+        if matches!(self.close_profile, Profile::Unknown) {
+            return Ok(WorkProbe::Known("unknown"));
+        }
+        if !self.same_program(pid).map_err(inspection_failed)? {
+            return Ok(WorkProbe::Known("replaced"));
         }
         if !session.input_idle()
             || (session.terminal().completed_command_blocks().is_some()
@@ -436,10 +466,10 @@ impl LiveBridge {
             || session.terminal().command_running()
             || session.terminal().alternate_screen_active()
         {
-            return WorkProbe::Known("input");
+            return Ok(WorkProbe::Known("input"));
         }
 
-        WorkProbe::Interactive(pid, first)
+        Ok(WorkProbe::Interactive(pid, first))
     }
     fn same_program(&self, pid: i32) -> io::Result<bool> {
         let Profile::Interactive { executable, .. } = &self.close_profile else {
@@ -457,17 +487,19 @@ impl LiveBridge {
             && args.len() == 2
             && args[1] == b"-i")
     }
-    fn verify_idle(&self, pid: i32, first: Stat) -> Option<&'static str> {
+    fn verify_idle(&self, pid: i32, first: Stat) -> Result<Option<&'static str>, String> {
         let Some(session) = self.session.as_ref() else {
-            return Some("unknown");
+            return Ok(Some("unknown"));
         };
-        if stat(pid).ok().as_ref() != Some(&first) || self.same_program(pid).ok() != Some(true) {
-            return Some("unknown");
+        if stat(pid).map_err(inspection_failed)? != first
+            || !self.same_program(pid).map_err(inspection_failed)?
+        {
+            return Ok(Some("unknown"));
         }
         if self.close_touched && session.terminal().completed_command_blocks().is_none() {
-            return Some("input");
+            return Ok(Some("input"));
         }
-        None
+        Ok(None)
     }
     pub fn close_guarded(
         &mut self,
@@ -475,6 +507,24 @@ impl LiveBridge {
         confirmed: bool,
     ) -> Result<CloseOutcome, String> {
         let work = self.close_work(owner)?;
+        self.finish_close(work, confirmed)
+    }
+
+    pub(crate) fn close_guarded_for_batch(
+        &mut self,
+        approved: &CloseWork,
+        confirmed: bool,
+    ) -> Result<CloseOutcome, String> {
+        let work = self.close_work_for_batch(&approved.owner)?;
+        if work.reason != approved.reason
+            || work.requires_confirmation != approved.requires_confirmation
+        {
+            return Err("Terminal activity changed during close inspection. Prepare again.".into());
+        }
+        self.finish_close(work, confirmed)
+    }
+
+    fn finish_close(&mut self, work: CloseWork, confirmed: bool) -> Result<CloseOutcome, String> {
         if work.requires_confirmation && !confirmed {
             return Ok(CloseOutcome {
                 closed: false,
@@ -482,7 +532,7 @@ impl LiveBridge {
                 cleanup_pending: false,
             });
         }
-        let status = self.close(owner.epoch)?;
+        let status = self.close(work.owner.epoch)?;
         Ok(CloseOutcome {
             closed: true,
             work,
@@ -494,6 +544,97 @@ impl LiveBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static EXPIRE_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn scan_budget(normal: Duration) -> Duration {
+        EXPIRE_SCAN.with(|ordinal| {
+            let remaining = ordinal.get();
+            ordinal.set(remaining.saturating_sub(1));
+            if remaining == 1 {
+                Duration::ZERO
+            } else {
+                normal
+            }
+        })
+    }
+
+    #[test]
+    fn scan_errors_distinguish_time_capacity_and_private_io_failures() {
+        let until = Instant::now() + Duration::from_secs(5);
+        assert!(check_scan_budget(until, 32767).is_ok());
+        assert_eq!(
+            check_scan_budget(until, 32768).unwrap_err(),
+            "Terminal process inspection exceeded its budget. Prepare again."
+        );
+        assert_eq!(
+            scan_members(&[1], Duration::ZERO, |_, _, _| unreachable!()).unwrap_err(),
+            "Terminal process inspection timed out. Prepare again."
+        );
+        assert_eq!(
+            inspection_failed(io::Error::other("private path and process metadata")),
+            "Terminal process inspection failed. Prepare again."
+        );
+    }
+
+    #[test]
+    fn failed_batch_observations_never_become_confirmable_unknown_work() {
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge.open(4, 40).unwrap();
+        let owner = bridge.attachment(epoch).unwrap();
+
+        // An unreadable live root cannot become an approval for unknown work.
+        let pid = bridge.close_pid.replace(i32::MAX);
+        assert_eq!(
+            LiveBridge::inspect_close_batch(&[(&bridge, &owner)]).unwrap_err(),
+            INSPECTION_FAILED
+        );
+        let unknown = bridge.close_work(&owner).unwrap();
+        assert_eq!(unknown.reason, "unknown");
+        assert!(unknown.requires_confirmation);
+        bridge.close_pid = pid;
+
+        // A reaped leader still needs a scan for attached jobs. This gives
+        // each observation an unambiguous path, independent of shell timing.
+        let session = bridge.session.as_mut().unwrap();
+        session.close().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while session.cleanup_pending() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(session.is_exited());
+        let expected = bridge.close_work_for_batch(&owner).unwrap();
+        assert_eq!(expected.reason, "exited");
+        for ordinal in 1..=3 {
+            // Before, identity, after. No other phase may mask a failure.
+            EXPIRE_SCAN.with(|n| n.set(ordinal));
+            assert_eq!(
+                LiveBridge::inspect_close_batch(&[(&bridge, &owner)]).unwrap_err(),
+                INSPECTION_TIMEOUT
+            );
+            assert_eq!(EXPIRE_SCAN.with(|n| n.get()), 0);
+        }
+        EXPIRE_SCAN.with(|n| n.set(1));
+        let single = bridge.close_guarded(&owner, false).unwrap();
+        assert!(!single.closed && single.work.requires_confirmation);
+        assert_eq!(single.work.reason, "unknown");
+        EXPIRE_SCAN.with(|n| n.set(1));
+        assert_eq!(
+            bridge.close_guarded_for_batch(&expected, true).unwrap_err(),
+            INSPECTION_TIMEOUT
+        );
+        bridge.validate_attachment(&owner).unwrap();
+        assert!(
+            bridge
+                .close_guarded_for_batch(&expected, false)
+                .unwrap()
+                .closed
+        );
+    }
+
     #[test]
     fn process_scan_only_skips_vanished_entries() {
         for errno in [libc::ENOENT, libc::ESRCH] {
@@ -523,9 +664,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_expired_close_scans_never_report_an_idle_session() {
+    fn empty_close_scans_do_not_authorize_an_empty_batch() {
         assert!(scan_members(&[], Duration::ZERO, |_, _, _| unreachable!()).is_ok());
-        assert!(scan_members(&[1], Duration::ZERO, |_, _, _| unreachable!()).is_err());
         assert!(LiveBridge::inspect_close_batch(&[]).is_err());
     }
 
