@@ -1,4 +1,5 @@
 import {bindFilterInput} from './filter-input.js';
+import {markEdits,patchLayout} from './git-patch-layout.js';
 import {installGitPatchSearch} from './git-patch-search.js';
 import {pageIndex} from './list-page.js';
 import {setPreText} from './preformatted-text.js';
@@ -109,7 +110,8 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   const patch=get('git-patch'),message=get('git-message'),scope=get('git-scope');
   const find=installGitPatchSearch(document,patch);
   const hunkControls=get('git-hunks'),position=get('git-position'),wrap=get('git-wrap');
-  let hunks=[],hunkIndex=0;
+  const split=get('git-split');
+  let hunks=[],hunkIndex=0,clearEdits;
   function showHunk(index){
     if(hunks[hunkIndex])delete hunks[hunkIndex].dataset.current;
     hunkIndex=index;
@@ -136,15 +138,28 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     }
     if(start!==hunkIndex)showHunk(start);
   });
-  wrap.addEventListener('click',()=>{
-    const active=patch.dataset.wrap!=='true';
-    patch.dataset.wrap=String(active);
-    wrap.setAttribute('aria-pressed',String(active));
+  function toggleLayout(option,button){
+    const active=patch.dataset[option]!=='true';
+    const box=patch.getBoundingClientRect?.();
+    const lineAt=x=>document.elementFromPoint(x,box.top+2)?.closest('.git-line');
+    const anchor=box&&(lineAt(box.left+8)??lineAt(box.left+patch.clientWidth-8));
+    const offset=anchor&&anchor.getBoundingClientRect().top-box.top;
+    patch.dataset[option]=String(active);
+    button.setAttribute('aria-pressed',String(active));
+    if(option==='split'){
+      patch.setAttribute('aria-label',active?'Side-by-side diff':'Unified diff');
+      button.title=active?'Show unified diff (F6)':'Show changes side by side (F6)';
+    }
     patch.scrollLeft=0;
-    if(!find.reveal())hunks[hunkIndex]?.scrollIntoView({block:'start',inline:'nearest'});
-  });
+    if(find.reveal())return;
+    if(anchor&&patch.contains(anchor))patch.scrollTop+=anchor.getBoundingClientRect().top-box.top-offset;
+    else hunks[hunkIndex]?.scrollIntoView({block:'start',inline:'nearest'});
+  }
+  split.addEventListener('click',()=>toggleLayout('split',split));
+  wrap.addEventListener('click',()=>toggleLayout('wrap',wrap));
   function resetPatch(dismiss=false){
     find.reset(dismiss);
+    clearEdits?.();clearEdits=null;
     hunks=[];
     hunkControls.hidden=true;
     showHunk(0);
@@ -278,8 +293,10 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     const {rows,added,removed,limited}=patchLines(data.patch);
     counts.replaceChildren();
     if(added||removed)counts.append(node('span','+'+added,'git-add'),node('span','−'+removed,'git-remove'));
+    const layout=patchLayout(rows);
     const lines=rows.map(row=>{
       const line=node('div','','git-line '+row.kind);
+      line.style.gridRow=String(layout.get(row).track);
       if(row.kind==='hunk')hunks.push(line);
       line.dataset.old=row.left;line.dataset.new=row.right;
       row.body=document.createElement('span');
@@ -288,6 +305,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       return line;
     });
     patch.replaceChildren(...lines);patch.scrollTop=patch.scrollLeft=0;
+    clearEdits=markEdits(document,layout);
     hunkControls.hidden=hunks.length<2;
     showHunk(0);
     message.textContent=data.message||(limited?'Preview limited to 5,000 rows. Counts cover visible changes.':
@@ -349,6 +367,11 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
     }
     if(event.altKey||event.metaKey||event.getModifierState?.('AltGraph')||find.keydown(event))return;
     const key=event.key;
+    if(key==='F6'&&!event.ctrlKey&&!event.shiftKey){
+      event.preventDefault();
+      if(!event.repeat)toggleLayout('split',split);
+      return;
+    }
     if(key==='F7'&&!event.ctrlKey&&hunks.length){
       event.preventDefault();
       if(!event.repeat)jump(event.shiftKey?-1:1);

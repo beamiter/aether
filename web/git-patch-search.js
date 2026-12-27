@@ -57,6 +57,14 @@ export function installGitPatchSearch(document,patch){
   // on a long line. Reuse the range without changing keyboard focus.
   function reveal(){
     if(!target)return false;
+    // Each unwrapped edit has its own horizontal scroller in split mode.
+    // Reveal the match there before fitting the outer vertical viewport.
+    const {body,kind}=hits[index].row;
+    if(patch.dataset.split==='true'&&(kind==='add'||kind==='remove')&&body.scrollWidth>body.clientWidth){
+      const rect=target.getBoundingClientRect();
+      const x=rect.left-body.getBoundingClientRect().left;
+      if(x<0||x+rect.width>body.clientWidth)body.scrollLeft+=x-Math.max(0,(body.clientWidth-rect.width)/2);
+    }
     const rect=target.getBoundingClientRect?.();
     if(rect){
       const box=patch.getBoundingClientRect(),y=rect.top-box.top,x=rect.left-box.left;

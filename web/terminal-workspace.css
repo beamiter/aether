@@ -219,7 +219,7 @@
 #git-changes header > svg {color: var(--accent);}
 #git-heading {margin: 0;white-space: nowrap;}
 #git-branch {font: .95rem monospace; color: var(--accent);}
-#git-find-toggle {margin-inline-start: auto;}
+#git-split {margin-inline-start: auto;}
 #git-changes header button {
   display: grid;
   place-items: center;
@@ -237,13 +237,15 @@
 #git-find-scope {min-width: 0;}
 #git-find button {display: grid; place-items: center; background: transparent; border-color: transparent;}
 #git-find button:hover:enabled {background: var(--surface-ghost-hover);}
-#git-find button[aria-pressed=true], #git-changes #git-find-toggle[aria-expanded=true] {
+#git-find button[aria-pressed=true], #git-changes #git-find-toggle[aria-expanded=true], #git-changes #git-split[aria-pressed=true] {
   background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);
 }
 #git-find :is(input,select,button) {font-size: .93rem; padding: 5px;}
 #git-find #git-find-scope {padding-right: 21px;}
 #git-find-count {font: .9rem monospace; color: var(--muted); white-space: nowrap;}
 #git-find-count:empty {display: none;}
+#git-patch .add span::highlight(aether-git-edit) {background-color: color-mix(in srgb,var(--success) 29%, transparent);}
+#git-patch .remove span::highlight(aether-git-edit) {background-color: color-mix(in srgb,var(--failure) 29%, transparent);}
 #git-patch span::highlight(aether-git-hit) {background-color: var(--accent); color: var(--accent-ink);}
 #git-patch mark {background: var(--accent); color: var(--accent-ink);}
 #git-changes footer {border-top: 1px solid var(--border);color: var(--muted);font-size: .93rem;overflow-wrap: anywhere;}
@@ -317,6 +319,29 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Context and hunk headers span both sides. No duplicate lines in the
+   searchable text or the clipboard. Each edit keeps its own line number. */
+#git-patch[data-split=true] {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  align-content: start;
+  grid-auto-rows: max-content;
+}
+#git-patch[data-split=true] .git-line {grid-column: 1 / -1;}
+#git-patch[data-split=true] .git-line:is(.add,.remove) {
+  width: 100%;
+  grid-template-columns: 5.5ch minmax(0,1fr);
+}
+#git-patch[data-split=true] .git-line.remove {grid-column: 1;}
+#git-patch[data-split=true] .git-line.add {grid-column: 2;}
+#git-patch[data-split=true] .remove::after, #git-patch[data-split=true] .add::before {content: none;}
+#git-patch[data-split=true] .add::after {grid-area: 1 / 1;}
+#git-patch[data-split=true] :is(.add,.remove) span {
+  grid-area: 1 / 2;
+  padding-inline: 1ch;
+}
+#git-patch[data-split=true][data-wrap=false] :is(.add,.remove) span,
+#git-patch[data-split=true] :is(.add,.remove) [data-long-line] {overflow-x: auto;}
 .git-line.hunk[data-current] {box-shadow: inset 3px 0 var(--accent);}
 .git-line::before,.git-line::after {
   text-align: right;

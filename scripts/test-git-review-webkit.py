@@ -100,6 +100,26 @@ def run(binary, output):
         click("#git-baseline")
         check("document.querySelectorAll('#git-patch .add').length===3 && document.querySelectorAll('#git-patch .remove').length===1")
         shot("comparison")
+        # Two new guard lines precede the modified expression. Match the
+        # expression, then switch layouts without losing the search cursor.
+        click("#git-find-toggle")
+        driver.type("#git-find-query", "len(samples)")
+        check("document.querySelector('#git-find-count').textContent==='1/1'")
+        driver.keys("\ue036")  # F6
+        check("document.querySelector('#git-split').getAttribute('aria-pressed')==='true' && "
+              "document.activeElement.id==='git-find-query' && document.querySelector('#git-find-count').textContent==='1/1'")
+        check("""(()=> {
+            const old = document.querySelector('#git-patch .remove').getBoundingClientRect();
+            const next = document.querySelector('#git-patch .add[data-new="4"]').getBoundingClientRect();
+            return old.right <= next.left + 1 && Math.abs(old.top - next.top) < 1 &&
+              (!window.Highlight || !CSS.highlights || Array.from(CSS.highlights.get('aether-git-edit') || [])
+                .some(range => range.toString() === ' / len(samples)'));
+        })()""")
+        shot("side-by-side")
+        click("#git-find-close")
+        click("#git-split")
+        check("document.querySelector('#git-patch').dataset.split==='false' && "
+              "document.querySelectorAll('#git-patch .context').length===2")
         click("#git-wrap")
         check("document.querySelector('#git-patch').dataset.wrap==='false'")
         click("#git-wrap")

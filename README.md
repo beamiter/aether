@@ -392,6 +392,14 @@ until you close the search or leave Git review. `F7` and `Shift+F7` jump
 between change blocks. Very long lines scroll horizontally even with
 **Wrap** on.
 
+Press `F6` or choose **Side-by-side changes** to align deletions on the
+left and additions on the right. Unchanged lines appear once. Switching
+views keeps the current search match and uses the same loaded diff.
+Similar lines are paired within each change, with large groups paired in
+order. On supported WebViews, stronger shading marks the edited part of
+each pair (up to 2,048 ranges, on lines up to 2,048 UTF-16 units).
+Press `F6` again to return to the unified diff.
+
 For a remote PTY, run `aether-terminal-host serve` on the Linux host and use
 **Open SSH shell** with an OpenSSH host alias or `user@host`. The same terminal
 view displays local and SSH cell updates. After an SSH interruption, **Recover

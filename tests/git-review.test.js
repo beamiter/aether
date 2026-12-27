@@ -25,7 +25,7 @@ function harness(defaultView){
   const pending=[];
   const elements=new Map();
   function create(tag){
-    return {tag,hidden:true,open:false,handlers:{},dataset:{},children:[],textContent:'',attrs:{},
+    return {tag,hidden:true,open:false,handlers:{},style:{},dataset:{},children:[],textContent:'',attrs:{},
       addEventListener(name,fn){this.handlers[name]=fn;},
       setAttribute(key,value){this.attrs[key]=value;},removeAttribute(key){delete this.attrs[key];},
       focus(){document.activeElement=this;},select(){this.selected=true;},
@@ -40,7 +40,7 @@ function harness(defaultView){
     if(!elements.has(id))elements.set(id,create());
     return elements.get(id);
   };
-  const document={defaultView,body:create('body'),getElementById:get,createElement:create,addEventListener(){},dispatchEvent(){}};
+  const document={defaultView,elementFromPoint:()=>null,body:create('body'),getElementById:get,createElement:create,addEventListener(){},dispatchEvent(){}};
   get('git-hunks').append(get('git-previous'),get('git-next'));
   get('git-find').append(get('git-find-query'),get('git-find-case'),get('git-find-scope'));
   let active={session:'a',epoch:3},focused=0;
@@ -615,4 +615,59 @@ test('a late GTK commit cannot navigate stale matches or trigger Git through an 
   assert.equal(h.count(),'1/2');
   h.key('Enter',{shiftKey:true});
   assert.equal(h.count(),'2/2');
+});
+
+test('F6 and the split control switch layouts without losing search, hunk or file selection',async()=>{
+  const h=await withDiff(),{get,key}=h;
+  const patch=get('git-patch'),lines=patch.children;
+  assert.deepEqual(lines.map(line=>line.style.gridRow),['1','2','2','3','4','4']);
+  key('F7');key('F3');h.query('value');key('F3');
+  const mark=lines[2].children[0].children[1];
+  assert.ok(key('F6'));
+  assert.equal(patch.dataset.split,'true');
+  assert.equal(patch.attrs['aria-label'],'Side-by-side diff');
+  assert.equal(get('git-split').attrs['aria-pressed'],'true');
+  key('F6',{repeat:true});
+  assert.equal(patch.dataset.split,'true');
+  assert.equal(h.count(),'2/3');
+  assert.equal(get('git-position').textContent,'2 / 2');
+  assert.equal(h.document.activeElement,get('git-find-query'));
+  for(const option of [{isComposing:true},{keyCode:229},{ctrlKey:true},{altKey:true},{shiftKey:true}])
+    assert.equal(key('F6',option),false);
+  get('git-split').handlers.click();
+  assert.equal(patch.dataset.split,'false');
+  assert.equal(get('git-split').attrs['aria-pressed'],'false');
+  assert.equal(patch.attrs['aria-label'],'Unified diff');
+  assert.equal(patch.children,lines);
+  assert.equal(lines[2].children[0].children[1],mark);
+  assert.equal(h.pending.length,1);
+  assert.equal(h.buttons()[1].attrs['aria-current'],'true');
+});
+
+test('split diff find reveals the match in its own column and preserves the other column',async()=>{
+  const h=await withDiff(),patch=h.get('git-patch');
+  h.key('F6');h.key('F3');h.query('new');
+  const old=patch.children[1].children[0],body=patch.children[2].children[0];
+  old.scrollLeft=20;
+  Object.assign(body,{scrollWidth:900,clientWidth:180,scrollLeft:0,getBoundingClientRect:()=>({left:220})});
+  Object.assign(patch,{clientHeight:100,clientWidth:400,scrollLeft:0,scrollTop:0,
+    getBoundingClientRect:()=>({left:0,top:20})});
+  body.children[1].getBoundingClientRect=()=>({left:850-body.scrollLeft,top:220,width:30,height:20});
+  h.get('git-wrap').handlers.click();
+  assert.equal(body.scrollLeft,555);
+  assert.equal(old.scrollLeft,20);
+  assert.equal(patch.scrollLeft,0);
+  assert.equal(patch.scrollTop,160);
+});
+
+test('switching layouts in the middle of a large hunk anchors the first visible line',async()=>{
+  const h=await withDiff(),patch=h.get('git-patch');
+  const line=patch.children[2];
+  Object.assign(patch,{clientWidth:500,scrollTop:350,getBoundingClientRect:()=>({left:20,top:50})});
+  line.getBoundingClientRect=()=>({top:patch.dataset.split==='true'?128:46});
+  h.document.elementFromPoint=()=>({closest:()=>line});
+  h.key('F6');
+  assert.equal(patch.scrollTop,432);
+  h.key('F6');
+  assert.equal(patch.scrollTop,350);
 });
