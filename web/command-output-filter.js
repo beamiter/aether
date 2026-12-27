@@ -1,5 +1,6 @@
 import {MAX_OUTPUT_BYTES} from './command-block-limits.js';
 import {outputLineOffsets} from './command-output-lines.js';
+import {bindFilterInput} from './filter-input.js';
 
 function indexOutput(text){
   if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES)throw Error('Invalid output filter.');
@@ -62,14 +63,27 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   const matchCase=get('case'),regex=get('regex'),word=get('word'),drop=get('drop'),context=get('context');
   const numbers=get('numbers'),copyButton=get('copy'),dismiss=get('close');
   const drafts=new WeakMap();
-  let active=null,version=0,applying=false,pending=false,timer=null,projection=null;
+  let active=null,criteria=null,applying=null,pending=false,timer=null,projection=null;
+  const composition=bindFilterInput(query,()=>schedule(85),invalidate);
 
   function current(view=active){
     return !!view&&active===view&&getOwner()===view.owner&&cardFor(view.record)===view.card&&
       view.card.open&&!view.card.hidden&&view.card.isConnected;
   }
+  function matches(opts){
+    return !!opts&&opts.query===query.value&&opts.options.matchCase===matchCase.checked&&
+      opts.options.regex===regex.checked&&opts.options.wholeWord===word.checked;
+  }
+  // The field can already have a new value before its input event fires.
+  // Retire the discarded request so a subsequent edit back to the original
+  // text can run again instead of being mistaken for a duplicate commit.
+  function verifyInput(opts){
+    if(matches(opts))return true;
+    invalidate();
+    return false;
+  }
   function invalidate(){
-    ++version;
+    criteria=null;
     clearTimeout(timer);
     pending=false;
     projection=null;
@@ -79,9 +93,12 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     status.textContent='';
   }
   function close(focus=false){
+    composition.reset();
     if(!active)return;
-    const {card,output,composing,committed}=active;
-    drafts.set(card,{query:composing?committed:query.value,matchCase:matchCase.checked,regex:regex.checked,
+    // A deferred blur may finish after the pane changed but before sync().
+    // Only schedule() can commit a query for this card.
+    const {card,output,committed}=active;
+    drafts.set(card,{query:committed,matchCase:matchCase.checked,regex:regex.checked,
       word:word.checked,drop:drop.checked,context:context.value,numbers:numbers.checked});
     active=null;
     invalidate();
@@ -109,8 +126,8 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   // These controls change only the projection. Read them after the native
   // scan finishes so changes during a scan never issue another request.
   function render(view,scanOptions,reply){
-    const opts={...scanOptions,drop:drop.checked&&!!scanOptions.query,context:Number(context.value)};
-    const value=project(view,opts,reply,numbers.checked);
+    const opts={...scanOptions,drop:drop.checked&&!!scanOptions.query,context:Number(context.value),numbers:numbers.checked};
+    const value=project(view,opts,reply,opts.numbers);
     projection={view,opts,reply,text:value.text};
     result.textContent=value.numbered??value.text;
     result.hidden=!value.shown;
@@ -129,7 +146,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   }
   function redisplay(){
     if(!projection||!current(projection.view))return;
-    if(projection.stale)return schedule();
+    if(projection.stale||!matches(projection.opts))return schedule();
     try{
       render(projection.view,projection.opts,projection.reply);
     }catch(error){
@@ -138,33 +155,44 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
   }
   async function apply(){
-    if(!current()||active.composing)return;
+    if(!current()||!criteria||!verifyInput(criteria))return;
     if(applying){pending=true;return;}
-    applying=true;
-    const view=active,token=version;
-    const opts={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked}};
+    const view=active,opts=criteria;
+    const valid=()=>current(view)&&criteria===opts&&verifyInput(opts);
+    applying=opts;
     try{
       const reply=await request(view,opts);
-      if(!current(view)||version!==token)return;
+      if(!valid())return;
       render(view,opts,reply);
     }catch(error){
-      if(current(view)&&version===token)status.textContent=String(error?.message??error);
+      if(valid())status.textContent=String(error?.message??error);
     }finally{
-      applying=false;
+      applying=null;
       if(pending){pending=false;void apply();}
     }
   }
   function schedule(delay=0){
-    if(!current()||active.composing)return;
+    if(!current()||composition.composing)return;
+    // A late input can repeat the committed text even after its scan has
+    // finished. Explicit submissions still retry a finished scan.
+    if(matches(criteria)&&(delay||applying===criteria||pending))return;
     active.committed=query.value;
     invalidate();
+    criteria={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked}};
     status.textContent='Filtering…';
     timer=setTimeout(()=>void apply(),delay);
   }
   async function copyLines(){
     const source=projection;
-    if(copyButton.disabled||!copy||!source||!current(source.view))return;
-    const valid=()=>projection===source&&current(source.view);
+    if(copyButton.disabled||!copy||!source)return;
+    const {opts}=source;
+    function valid(){
+      if(projection!==source||!current(source.view)||!verifyInput(opts))return false;
+      if(opts.drop===(drop.checked&&!!opts.query)&&opts.context===Number(context.value)&&opts.numbers===numbers.checked)return true;
+      redisplay();
+      return false;
+    }
+    if(!valid())return;
     let verifiedSource=false;
     copyButton.disabled=true;
     try{
@@ -201,7 +229,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     drop.checked=!!saved?.drop;
     numbers.checked=!!saved?.numbers;
     context.value=saved?.context??'0';
-    active={record,card,owner:getOwner(),output,composing:false,committed:query.value};
+    active={record,card,owner:getOwner(),output,committed:query.value};
     card.open=true;
     card.dataset.filtering='true';
     card.insertBefore(form,output);
@@ -213,7 +241,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     schedule();
   }
   form.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||active?.composing||event.isComposing||event.keyCode===229)return;
+    if(event.defaultPrevented||composition.composing||event.isComposing||event.keyCode===229)return;
     if(event.key==='Escape'){
       event.preventDefault();event.stopPropagation();
       if(!event.repeat)close(true);
@@ -223,19 +251,6 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
   });
   form.addEventListener('submit',event=>{event.preventDefault();schedule();});
-  // Keep the last committed draft if the card is closed during preedit.
-  function beginComposition(){
-    if(!active||active.composing)return;
-    active.composing=true;
-    invalidate();
-  }
-  query.addEventListener('compositionstart',beginComposition);
-  query.addEventListener('input',event=>{if(event.isComposing)beginComposition();else schedule(85);});
-  query.addEventListener('compositionend',()=>{
-    if(!active?.composing)return;
-    active.composing=false;
-    schedule(85);
-  });
   for(const field of [matchCase,regex,word])field.addEventListener('change',()=>schedule());
   for(const field of [drop,context,numbers])field.addEventListener('change',redisplay);
   copyButton.addEventListener('click',()=>void copyLines());

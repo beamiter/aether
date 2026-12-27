@@ -525,7 +525,9 @@ Case, whole words, regular expressions and up to ten lines of context are
 supported. Turn on **Line numbers** to see positions in the retained output,
 starting at 1. A colon marks lines kept by the filter and a dash marks
 context. **Copy lines** rechecks the source positions and copies the original
-text without these prefixes. Escape restores the full text.
+text without these prefixes. Changing the filter during that check cancels
+the pending copy. Escape restores the full text. Reopen the same card's
+filter to resume the last committed query.
 
 In command search, press `Ctrl+P` to inspect a frozen preview.
 Use `F3` or `Shift+F3` to step between occurrences and `Home` or `End`

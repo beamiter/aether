@@ -38,7 +38,7 @@ test('filtering and inverting every combination of nearby ranges preserves exact
   }
 });
 
-function fixture(text='one\ntwo\nthree'){
+function fixture(text='one\ntwo\nthree',onCopy){
   const nodes=new Map();
   const make=()=>({
     events:{},hidden:false,value:'',dataset:{},open:false,isConnected:true,
@@ -52,8 +52,8 @@ function fixture(text='one\ntwo\nthree'){
   const card=make(),output=make(),pending=[],copies=[];
   card.querySelector=()=>output;
   const filter=installOutputFilter(document,{
-    panel:make(),getOwner:()=>owner,cardFor:()=>retained?card:null,copy:text=>copies.push(text),
-    scan:(_,selection,query)=>new Promise(resolve=>pending.push({selection,query,resolve})),returnToTerminal(){},
+    panel:make(),getOwner:()=>owner,cardFor:()=>retained?card:null,copy:text=>{copies.push(text);return onCopy?.();},
+    scan:(_,selection,query,options)=>new Promise((resolve,reject)=>pending.push({selection,query,options,resolve,reject})),returnToTerminal(){},
   });
   const reply=(ranges=[[1,2]],id=identity)=>pending.shift().resolve({ranges,record:id});
   const submit=query=>{node('query').value=query;node('form').events.submit({preventDefault(){}});};
@@ -63,9 +63,11 @@ function fixture(text='one\ntwo\nthree'){
     field.events.change();
   }
   return {node,pending,copies,identity,reply,submit,change,output,open:()=>filter.open(record,card),
-    close:filter.close,expire:()=>{retained=false;filter.sync();},switch:()=>{owner={};filter.sync();}};
+    close:filter.close,expire:()=>{retained=false;filter.sync();},switch:()=>{owner={};filter.sync();},
+    changeOwner:()=>{owner={};}};
 }
 const tick=()=>new Promise(resolve=>setTimeout(resolve,7));
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
 test('numbered filtering keeps source positions and marks shared context without rescanning',async()=>{
   const h=fixture('a\n文\n\n🧪\ne\nf\ng\nh\ni\n終');
@@ -177,6 +179,125 @@ test('filter preedit retires the previous projection without saving or submittin
   assert.deepEqual(h.pending.map(item=>item.query),['中文']);
   h.reply([]);await tick();
   assert.match(h.node('status').textContent,/0 of 3 lines/);
+});
+
+test('a missing IME end recovers on blur, waiting through a second preedit and coalescing late input',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture('one\n中文\nthree'),query=h.node('query'),events=query.events;
+  h.open();h.submit('one');t.mock.timers.tick(0);h.reply([[0,1]]);await flush();
+  h.node('copy').events.click();
+  events.compositionstart();
+  query.value='zhong';events.input({isComposing:true});events.blur();
+  h.reply([[0,1]]);await flush();
+  assert.deepEqual(h.copies,[]);
+  t.mock.timers.tick(120);
+  events.compositionstart();
+  query.value='zhongwen';events.input({isComposing:true});
+  h.change('case',true);
+  t.mock.timers.tick(400);
+  assert.equal(h.pending.length,0);
+  assert.equal(h.node('copy').disabled,true);
+  events.blur();
+  query.value='中文';events.input({isComposing:false});
+  t.mock.timers.tick(179);
+  assert.equal(h.pending.length,0);
+  t.mock.timers.tick(1);t.mock.timers.tick(85);
+  assert.deepEqual(h.pending.map(item=>item.query),['中文']);
+  assert.equal(h.pending[0].options.matchCase,true);
+  // The late commit and an unchanged input must not replace an in-flight
+  // scan or invalidate the verified result once it has rendered.
+  events.compositionend({data:'文'});events.input({isComposing:false});
+  t.mock.timers.tick(100);
+  h.reply();await flush();
+  events.input({isComposing:false});t.mock.timers.tick(100);
+  assert.equal(h.pending.length,0);
+  assert.equal(h.node('result').textContent,'中文\n');
+  assert.equal(h.node('copy').disabled,false);
+});
+
+test('GTK empty end waits for commit and implicit input pairs unblock a pending scan',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture(),query=h.node('query'),events=query.events;
+  h.open();t.mock.timers.tick(0);
+  events.compositionstart();
+  query.value='u4e2d';events.input({isComposing:true});
+  query.value='';events.input({isComposing:true,inputType:'deleteCompositionText'});
+  events.compositionend({data:''});
+  h.reply([[0,3]]);await flush();t.mock.timers.tick(100);
+  assert.equal(h.pending.length,0);
+  assert.equal(h.node('result').textContent,'');
+  query.value='中';events.input({isComposing:true,inputType:'insertFromComposition'});
+  events.compositionend({data:'中'});events.keyup({isComposing:false});
+  t.mock.timers.tick(100);
+  assert.deepEqual(h.pending.map(item=>item.query),['中']);
+  query.value='t';events.input({isComposing:true});
+  query.value='two';events.input({isComposing:false});
+  t.mock.timers.tick(100);
+  h.pending.shift().reject(Error('obsolete scan'));await flush();
+  assert.equal(h.node('status').textContent,'Filtering…');
+  assert.deepEqual(h.pending.map(item=>item.query),['two']);
+  h.reply();await flush();
+  assert.equal(h.node('result').textContent,'two\n');
+});
+
+test('deferred blur never saves uncommitted text across a close or an owner change before sync',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const delayedClose of [true,false]){
+    const h=fixture(),query=h.node('query'),events=query.events;
+    h.open();h.submit('two');t.mock.timers.tick(0);h.reply();await flush();
+    events.compositionstart();
+    query.value='uncommitted';events.input({isComposing:true});events.blur();
+    if(delayedClose){h.changeOwner();t.mock.timers.tick(300);}
+    h.close();h.open();
+    t.mock.timers.tick(300);
+    assert.equal(query.value,'two');
+    assert.deepEqual(h.pending.map(item=>item.query),['two']);
+    h.reply();await flush();
+    assert.equal(h.node('result').textContent,'two\n');
+  }
+});
+
+test('a scan or copy recheck cannot use controls that changed before their event arrived',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture(),query=h.node('query');
+  h.open();h.submit('two');t.mock.timers.tick(0);
+  query.value='one';h.reply();await flush();
+  assert.equal(h.node('result').textContent,'');
+  assert.equal(h.node('copy').disabled,true);
+  query.value='two';query.events.input();t.mock.timers.tick(100);h.reply();await flush();
+  for(const field of ['context','drop','numbers','case','word','regex','query']){
+    h.node('copy').events.click();
+    const control=h.node(field);
+    if(field==='context')control.value='1';
+    else if(field==='query')control.value='three';
+    else control.checked=true;
+    h.reply();await flush();
+    assert.deepEqual(h.copies,[],field);
+    if(field==='query'){
+      query.value='two';query.events.input();t.mock.timers.tick(100);
+    }else control.events.change();
+    t.mock.timers.tick(0);
+    if(['context','drop','numbers'].includes(field))assert.equal(h.pending.length,0);
+    else{h.reply();await flush();}
+    assert.equal(h.node('copy').disabled,false,field);
+  }
+});
+
+test('a clipboard completion cannot update a later preedit or the next copy operation',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const writes=[],h=fixture(undefined,()=>new Promise((resolve,reject)=>writes.push({resolve,reject})));
+  h.open();h.submit('one');t.mock.timers.tick(0);h.reply([[0,1]]);await flush();
+  h.node('copy').events.click();h.reply([[0,1]]);await flush();
+  h.node('query').events.compositionstart();
+  h.node('query').value='two';h.node('query').events.compositionend({data:'two'});
+  t.mock.timers.tick(100);h.reply();await flush();
+  h.node('copy').events.click();
+  writes[0].reject(Error('expired write'));await flush();
+  assert.equal(h.node('copy').disabled,true);
+  assert.equal(h.node('status').textContent,'1 of 3 lines · 1 matched');
+  h.reply();await flush();writes[1].resolve();await flush();
+  assert.deepEqual(h.copies,['one\n','two\n']);
+  assert.equal(h.node('status').textContent,'Copied 1 line.');
 });
 
 test('output copy verifies the same query, record, and projected text before writing',async()=>{
