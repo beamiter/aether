@@ -92,25 +92,25 @@ export function recallKey(event) {
   return eligibleKey(event) && !event.altKey;
 }
 
+const nextRow = (index, from) => index < 0 ? from : index + 1;
+const motions = new Map([
+  ['ctrl+home', () => 0],
+  ['ctrl+end', (index, from, last) => last],
+  ['pageup', (index, from, last, page) => page?.(from, -1) ?? Math.max(0, from - 6)],
+  ['pagedown', (index, from, last, page) => page?.(from, 1) ?? from + 6],
+  ['ctrl+p', (index, from, last) => index < 0 ? last : index - 1],
+  ['arrowup', index => index < 0 ? undefined : index - 1],
+  ['ctrl+n', nextRow],
+  ['arrowdown', nextRow],
+]);
+const shortcut = event => (event.ctrlKey ? 'ctrl+' : '') + event.key.toLowerCase();
+
 export function moveRecallFocus(event, input, buttons, selected, page) {
   const index = buttons.indexOf(event.target);
   if (!buttons.length || (index < 0 && event.target !== input)) return;
   const from = index < 0 ? Math.max(0, buttons.indexOf(selected)) : index;
-  let next;
-  switch ((event.ctrlKey ? 'ctrl+' : '') + event.key.toLowerCase()) {
-    case 'ctrl+home': next = 0; break;
-    case 'ctrl+end': next = buttons.length - 1; break;
-    case 'pageup': next = page?.(from, -1) ?? Math.max(0, from - 6); break;
-    case 'pagedown': next = page?.(from, 1) ?? from + 6; break;
-    case 'ctrl+p': next = index < 0 ? buttons.length - 1 : index - 1; break;
-    case 'arrowup':
-      if (index < 0) return;
-      next = index - 1;
-      break;
-    case 'ctrl+n':
-    case 'arrowdown': next = index < 0 ? from : index + 1; break;
-    default: return;
-  }
+  const next = motions.get(shortcut(event))?.(index, from, buttons.length - 1, page);
+  if (next === undefined) return;
   event.preventDefault();
   (buttons[Math.min(next, buttons.length - 1)] ?? input).focus();
 }
@@ -470,10 +470,44 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     }
   }
 
+  function pageMove(from, step) {
+    if (results.clientHeight > 0) return pageIndex(active.entries, from, step, results.clientHeight, entry => entry.item);
+  }
+
+  function cancelMoves() {
+    if (active?.moves) active.moves.length = 0;
+  }
+
+  // Resolve only in-page navigation against the rows actually returned by
+  // this read. Never retain input events or replay clicks, Enter or copying.
+  function finishMoves(view) {
+    const moves = view.moves;
+    view.moves = null;
+    if (!moves.length || view.error || document.activeElement !== query ||
+        document.hasFocus?.() === false || !available(view, view.selected)) return;
+    const last = view.entries.length - 1;
+    let index = -1, preview = false;
+    for (const key of moves) {
+      if (key === 'f4') {
+        index = Math.max(0, index);
+        preview = !preview;
+      } else if (preview) {
+        if (key === 'ctrl+n' && index < last) index++;
+        if (key === 'ctrl+p' && index > 0) index--;
+      } else {
+        const next = motions.get(key)(index, Math.max(0, index), last, pageMove);
+        if (next !== undefined) index = Math.min(next, last);
+      }
+    }
+    if (preview) showPreview(view, view.entries[index]);
+    else view.entries[index]?.button.focus();
+  }
+
   function load(view) {
     if (document.activeElement === retry) query.focus();
     hidePreview();
     view.loading = true;
+    view.moves = [];
     view.error = view.catalogId = view.preferred = view.matches = null;
     view.page = 0;
     view.rows = [];
@@ -498,6 +532,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       } finally {
         view.loading = false;
         render(view);
+        finishMoves(view);
       }
     });
   }
@@ -518,6 +553,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
 
   function changeFilter(action) {
     if (!active || !current(active)) return;
+    cancelMoves();
     if (active.preview) {
       if ([detail, copyButton, back].includes(document.activeElement)) query.focus();
       hidePreview();
@@ -555,6 +591,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   for (const control of [cwd, outcome]) control.addEventListener('change', () => changeFilter());
   function beginComposition() {
     if (!active) return;
+    cancelMoves();
     if (active.preview) hidePreview();
     clearTimeout(active.compositionTimer);
     active.compositionTimer = null;
@@ -570,6 +607,8 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     render(view);
   }
   query.addEventListener('compositionstart', beginComposition);
+  query.addEventListener('blur', cancelMoves);
+  win?.addEventListener?.('blur', cancelMoves);
   query.addEventListener('input', event => {
     if (event?.isComposing) beginComposition();
     else if (!active?.composing) changeFilter();
@@ -601,6 +640,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     if (event.altKey) {
       if (event.ctrlKey || (event.key !== 'PageUp' && event.key !== 'PageDown')) return;
       event.preventDefault();
+      cancelMoves();
       if (!event.repeat) turnPage(event.key === 'PageUp' ? -1 : 1);
       return;
     }
@@ -618,6 +658,19 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       return;
     }
     if (active.inserting) return;
+    if (active.loading && event.target === query) {
+      const step = shortcut(event);
+      if (step === 'enter') {
+        event.preventDefault();
+        cancelMoves();
+        return;
+      }
+      if (step === 'f4' || motions.has(step)) {
+        event.preventDefault();
+        if (active.moves.length < pageSize && !(step === 'f4' && event.repeat)) active.moves.push(step);
+        return;
+      }
+    }
     if (!event.ctrlKey && key === 'f4') {
       event.preventDefault();
       if (!event.repeat) {
@@ -628,6 +681,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     }
     if (event.ctrlKey && key === 'f') {
       event.preventDefault();
+      cancelMoves();
       if (!event.repeat) {
         if (active.preview) { hidePreview(); render(active); }
         query.focus(); query.select();
@@ -646,10 +700,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       return;
     }
     const control = event.target === active.selected?.inspect ? 'inspect' : 'button';
-    moveRecallFocus(event, query, active.entries.map(entry => entry[control]), active.selected?.[control],
-      (from, step) => results.clientHeight > 0
-        ? pageIndex(active.entries, from, step, results.clientHeight, entry => entry.item)
-        : undefined);
+    moveRecallFocus(event, query, active.entries.map(entry => entry[control]), active.selected?.[control], pageMove);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Enter' && heldEnter.has(event.code) && (!dialog.open || event.repeat)) {

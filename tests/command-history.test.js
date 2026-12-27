@@ -91,7 +91,6 @@ test('history arrows browse enabled results and Enter keeps the focused resultâ€
   const h = setup(async () => ({catalogId: 'catalog', rows: [row, {...row, id: 8, command: 'printf second'}], diagnostics: []}));
   const query = h.control('query');
   h.control('open').handlers.click();
-  assert.equal(h.key('ArrowDown'), false);
   await tick();
   const [first, second] = h.control('results').querySelectorAll();
   assert.equal(h.key('ArrowDown', {isComposing: true}), false);
@@ -529,6 +528,138 @@ test('history keeps the focused record through reordering and disables reused ac
 });
 
 const pageRows = n => Array.from({length:n}, (_, i) => ({...row, id:i+1, command:'echo ' + (i+1)}));
+
+test('keys during a catalog read preview the chosen result in the latest completed query', async () => {
+  let release;
+  const h = setup(() => new Promise(resolve => { release = resolve; }));
+  h.picker.open();
+  await tick();
+  search(h, 'cmd:echo');
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'F4']) assert(h.key(key));
+  assert(h.key('F4', {repeat: true}));
+  assert(h.key('n', ctrl));
+  assert(h.key('n', ctrl));
+  assert(h.key('p', ctrl));
+  assert.equal(h.focused(), h.control('query'));
+  assert.equal(h.control('text').textContent, '');
+  release(history([row, ...pageRows(120)]));
+  await tick();
+  assert.equal(h.focused(), h.control('detail'));
+  assert.equal(h.control('text').textContent, 'echo 4');
+  assert.equal(h.control('location').textContent, row.cwd);
+  assert.equal(h.insertions.length, 0);
+  assert(h.key('F4'));
+  assert.equal(h.focused().textContent, 'echo 4');
+  await h.focused().handlers.click();
+  assert.deepEqual(h.insertions[0].selection, {catalogId: 'native', recordId: 4});
+});
+
+test('loaded and loading history use the same keyboard navigation and page boundaries', async () => {
+  for (const [steps, expected] of [
+    [['PageDown', 'PageDown'], 'echo 13'],
+    [['PageDown', 'PageUp', 'ArrowUp'], ''],
+    [['p', 'p', 'ArrowDown'], 'echo 100'],
+    [['End', 'Home', 'n'], 'echo 2'],
+    [['F4', 'p', 'n', 'F4'], 'echo 2'],
+    [['ArrowDown', 'ArrowUp', 'ArrowDown'], 'echo 1'],
+  ]) {
+    for (const ready of [false, true]) {
+      const h = setup(async () => history(pageRows(101)));
+      h.picker.open();
+      if (ready) await tick();
+      for (const key of steps) assert(h.key(key, ['p', 'n', 'Home', 'End'].includes(key) ? ctrl : {}));
+      await tick();
+      assert.equal(h.focused().textContent, expected);
+      assert.equal(h.control('preview').hidden, true);
+      assert.equal(h.insertions.length, 0);
+    }
+  }
+});
+
+test('a later edit, filter, composition, blur or Enter cancels pending history navigation', async () => {
+  const win = element();
+  for (const cancel of [
+    h => search(h, 'echo 1'),
+    h => h.key('f', ctrl),
+    h => h.key('u', ctrl),
+    h => h.key('Enter'),
+    h => h.control('query').handlers.blur(),
+    h => win.handlers.blur(),
+    h => {
+      h.control('query').handlers.compositionstart();
+      h.control('query').handlers.compositionend({data:'e'});
+    },
+  ]) {
+    const h = setup(async () => history(pageRows(10)), {defaultView:win});
+    h.picker.open();
+    assert(h.key('End', ctrl));
+    assert(h.key('F4'));
+    cancel(h);
+    await tick();
+    assert.equal(h.focused(), h.control('query'));
+    assert.equal(h.control('preview').hidden, true);
+    assert.equal(h.control('results').children[0].children[0].attributes['aria-current'], 'true');
+    assert.equal(h.insertions.length, 0);
+  }
+});
+
+test('keys held throughout a long read have a one-page bound and cannot insert on release', async () => {
+  const h = setup(async () => history(pageRows(2000)));
+  h.picker.open();
+  for (let i = 0; i < 100; i++) assert(h.key('ArrowDown', {repeat:i > 0}));
+  for (let i = 0; i < 100; i++) assert(h.key('ArrowUp', {repeat:i > 0}));
+  await tick();
+  assert.equal(h.focused().textContent, 'echo 100');
+  assert.equal(h.insertions.length, 0);
+});
+
+test('queued navigation stays local to the read and ignores unrelated controls and IME keys', async () => {
+  let release;
+  const h = setup(() => new Promise(resolve => { release = resolve; }));
+  h.picker.open();
+  await tick();
+  h.key('F4');
+  h.picker.open();
+  release(history(pageRows(5)));
+  await tick();
+  h.control('outcome').focus();
+  assert.equal(h.key('ArrowDown'), false);
+  h.control('query').focus();
+  for (const extra of [{isComposing:true}, {keyCode:229}, {shiftKey:true}, {altKey:true},
+      {metaKey:true}, {getModifierState: () => true}]) {
+    assert.equal(h.key('ArrowDown', extra), false);
+    assert.equal(h.key('F4', extra), false);
+  }
+  release(history(pageRows(3)));
+  await tick();
+  assert.equal(h.focused(), h.control('query'));
+  assert.equal(h.control('preview').hidden, true);
+  h.picker.open();
+  await tick();
+  assert(h.key('F4'));
+  h.rotate();
+  release(history(pageRows(3)));
+  await tick();
+  assert.equal(h.control('').open, false);
+  assert.equal(h.control('text').textContent, '');
+  assert.equal(h.insertions.length, 0);
+});
+
+test('queued navigation cannot open a failed, empty or invalid history search', async () => {
+  for (const [query, read] of [
+    ['', async () => { throw new Error('unavailable'); }],
+    ['', async () => history([])],
+    ['is:unknown', async () => history(pageRows(10))],
+  ]) {
+    const h = setup(read);
+    h.picker.open(query);
+    assert(h.key('F4'));
+    await tick();
+    assert.equal(h.focused(), h.control('query'));
+    assert.equal(h.control('preview').hidden, true);
+    assert.equal(h.insertions.length, 0);
+  }
+});
 
 test('history pages the full ranking from one catalog and inserts the last match by record ID', async () => {
   let reads = 0;

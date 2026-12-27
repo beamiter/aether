@@ -2465,6 +2465,12 @@ the visible list height on that page. Use **Previous page** and
 **Next page** or `Alt+PageUp` and `Alt+PageDown` to browse the loaded
 records. Changing a filter or reloading returns to the first page.
 
+You can type a query and start browsing while history loads. The picker
+remembers up to 100 in-page moves and `F4` presses, then focuses the
+chosen match once the results arrive. Editing the query, changing a
+filter, starting IME composition or leaving the search field cancels
+those keys. Press Enter after the results appear to insert a command.
+
 Choose **Preview** or press `F4` to read the complete recorded command and
 directory. Use `Ctrl+P` and `Ctrl+N` to preview other results on this page.
 **Copy command** (`Ctrl+Shift+C`) copies only the command, preserving
