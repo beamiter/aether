@@ -70,7 +70,8 @@ if the welcome screen is disabled. Animation slows during typing and terminal
 output, and pauses when the window loses focus or a modal dialog opens.
 Clear **Animate wallpaper** in Settings to keep the welcome and workspace
 scenes still. **Toggle wallpaper animation** in the command palette does the
-same, also searchable as `切换壁纸动画` or `壁纸动画`. The preference is saved
+same, also searchable as `切换壁纸动画` or `壁纸动画`. To assign a shortcut,
+bind `wallpaper:motion` in **Keyboard shortcuts**. The preference is saved
 independently of the scene and visibility, with animation enabled by default.
 Resuming preserves the animation phase and respects reduced-motion settings.
 Daylight's local clock still updates once per minute while the window is active.
@@ -546,7 +547,9 @@ keep the full-line fallback.
 
 Edits on the active text grid can also mix cached plain text with new
 glyphs. At 1×, edited spans may be separated by unchanged rows or by
-unchanged text on the same row. Short spans such as counters draw directly
+unchanged text on the same row. A few bold or underlined characters can
+draw directly while adjacent plain text stays cached. Each styled glyph
+counts as a cache miss. Short spans such as counters draw directly
 without affecting cache reuse for longer spans. At 2×, mixing new and
 cached glyphs requires consecutive rows with one continuous span per row.
 Each cached span needs at least 16 cells and three cache hits per miss.
@@ -739,6 +742,9 @@ physical rows, use literal search. Invalid patterns or captures and matches
 exceeding resource limits show an error. Pattern matching runs in a cancellable
 worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
 and **Newer match** navigate the same immutable search source from cached offsets.
+If navigation reaches the match or text limit, the current result stays
+available to copy. Retrying reports the limit again without skipping the
+next result. Narrow the query to continue.
 Enter or F3 moves older, while Shift+Enter or Shift+F3 moves newer inside the
 open history panel. After the first match, you can tap these keys while
 the next result loads. Aether keeps up to eight more steps in order and
@@ -2027,8 +2033,11 @@ clears them.
 
 Press Alt+Y in Find or choose **Copy…** in Results to preview excerpts
 from the current message, this page or all matching messages. Use **Choose**
-to pick individual messages across pages. Move with ↑ and ↓, toggle with
-Space and change pages with Page Up or Page Down. The preview follows
+to pick individual messages across pages. **Select page** checks the
+confirmed messages on this page or clears just this page when all are
+checked. **Selected only** brings your choices together for review.
+Move with ↑ and ↓, toggle with Space and change pages with Page Up or
+Page Down. The preview follows
 conversation order and skips unconfirmed input. **Copy preview** copies
 exactly the text shown, up to 100 messages and 64 KiB. If the selection
 becomes stale, refresh and review the excerpts again before copying.
@@ -2758,6 +2767,15 @@ them as Markdown or JSON. Both formats preserve command order and capture
 status. The files are saved under `$XDG_DATA_HOME/aether/exports/`, normally
 `~/.local/share/aether/exports/`. The command palette can open the review or
 export the current selection directly.
+
+In **Selected command records**, **Filter full command text** searches
+the entire command, including text beyond the short label. Type a literal
+phrase in any letter case. The label shows the first match in context.
+Press Enter or ↓ to focus the first available match, then Space to select it.
+Press Esc in the field to clear the filter. Checked records stay visible
+and count toward the batch even when they fall outside the results.
+This field filters only the picker. The timeline's **Select all** still
+uses the timeline filter.
 
 The same selection supports **Collapse selected output** and **Expand selected
 output**. These change only the retained cards in the current pane; captured
