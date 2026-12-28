@@ -5603,6 +5603,15 @@ async function workspaceNavigation(options={}){
  return {h,press,palette,switches,refuseOnce(){refuse=true;}};
 }
 
+test('the desktop shortcut registry contains every bindable palette action exactly once',async()=>{
+ const {palette}=await workspaceNavigation();
+ const ids=Array.from(palette.shortcuts(),row=>row.id).sort();
+ const registry=fs.readFileSync(new URL('../src-tauri/src/shortcut_actions.txt',import.meta.url),'utf8')
+   .trim().split(/\r?\n/).map(row=>row.trim().split(/\s+/)[0]).filter(Boolean).sort();
+ assert.equal(new Set(ids).size,ids.length);
+ assert.deepEqual(ids,registry);
+});
+
 function tabPickerControls(h){
  const get=name=>h.el('#terminal-tab-picker'+(name?'-'+name:''));
  const results=get('results'),query=get('query');

@@ -147,6 +147,7 @@ ui:toggle_agent_workspace
 ui:toggle_sidebar
 ui:toggle_tabs
 vim9:open
+wallpaper:motion
 wallpaper:next next_wallpaper
 wallpaper:previous previous_wallpaper
 wallpaper:toggle toggle_workspace_wallpaper
