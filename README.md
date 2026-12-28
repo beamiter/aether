@@ -870,6 +870,16 @@ They skip non-paths, remove exact duplicates in snapshot order and preserve
 the original case, spaces and separators. If any marks are hidden or there
 is nothing to copy, the clipboard stays unchanged.
 
+Use **Args** (`Alt+A`) to copy that same distinct path set as space-separated
+POSIX shell arguments. Each path is single-quoted, including spaces, dollar
+signs and backticks. Embedded single quotes become `'"'"'`. The result has no
+trailing newline and is only copied. It never inserts or executes a command.
+This format targets POSIX shells such as Bash and Zsh. Add the target command's
+`--` option separator yourself when appropriate, especially for paths beginning
+with `-`. A configured `Alt+A` binding takes precedence, and the button remains
+available. Queries over 2,048 UTF-16 units block batch exports in full, including
+pasted queries with a valid prefix and an exclusion beyond the limit.
+
 Use space-separated keywords in any order. For example, `type:path src .rs`
 matches paths containing both `src` and `.rs`. Exact types are `path`, `url`,
 `address`, `hash` and `uuid`. Line anchors such as `lib.rs#L7-L9` and visible
@@ -905,6 +915,12 @@ A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
 Quoted phrases search only the value you would copy, ignoring case. Use
 double quotes, `“”`, `「」` or `『』` and separate terms with spaces. Empty or
 unfinished phrases display `Invalid phrase` and disable copying.
+
+Use `has:space` or `有：空格` for paths with spaces. `has:absolute` or
+`有：绝对路径` matches Unix absolute paths, rooted Windows drive paths and
+UNC shares. Combine them as `has:absolute has:space ext:rs`, or use
+`type:path -has:space` to omit paths with spaces. The checks use only the
+displayed spelling. They never expand `~` or access the filesystem.
 
 Use `has:line`, `has:column` or `has:parent` to keep items with a valid source
 line, explicit source column, or explicit local parent directory. The aliases

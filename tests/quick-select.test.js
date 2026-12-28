@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {installQuickSelect,quickSelectGrid,quickSelectItems} from '../web/quick-select.js';
 import {CELL_CONCEALED} from '../web/frames-v4.js';
 
@@ -36,9 +37,9 @@ test('copy candidates reject duplicate, foreign, malformed and oversized data as
   }
 });
 
-function harness(onCopy){
+function harness(onCopy,options={}){
   const nodes=new Map(),reads=[],writes=[],messages=[];
-  let owner={epoch:1},focused,resize;
+  let owner={epoch:1},focused,resize,windowFocused=true;
   function node(){
     return {events:{},attributes:{},children:[],value:'',open:false,
       get textContent(){return this.children.length?this.children.map(n=>n.textContent).join(''):this.text??'';},
@@ -49,13 +50,14 @@ function harness(onCopy){
       select(){this.selection=[0,this.value.length];},scrollIntoView(){this.shown=(this.shown??0)+1;},
       showModal(){this.open=true;},close(){this.open=false;this.events.close();},click(){this.events.click();}};
   }
-  const document={...node(),defaultView:node(),createElement:node,get activeElement(){return focused;},
+  const document={...node(),defaultView:node(),createElement:node,hasFocus:()=>windowFocused,get activeElement(){return focused;},
     querySelector(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
   document.defaultView.ResizeObserver=class{constructor(fn){resize=fn;}observe(){}};
   const get=(name='')=>document.querySelector('#quick-select'+name);
   const picker=installQuickSelect(document,{
     getOwner:()=>owner,capture:()=>({owner}),scan:()=>new Promise(resolve=>reads.push(resolve)),
     copy:value=>{writes.push(value);return onCopy?.(value);},report:text=>messages.push(text),restore(){},
+    ...options,
   });
   function key(key,extra={}){
     const event={key,target:get('-query'),preventDefault(){this.defaultPrevented=true;},...extra};
@@ -65,7 +67,8 @@ function harness(onCopy){
   }
   function filter(value){get('-query').value=value;get('-query').events.input();}
   return {get,key,picker,filter,reads,writes,messages,focus:()=>focused,resize:()=>resize(),retire:()=>{owner={epoch:2};picker.updateOwner();},
-    release:(key,code)=>document.events.keyup({key,code}),blur:()=>document.defaultView.events.blur()};
+    release:(key,code)=>document.events.keyup({key,code}),blur:()=>document.defaultView.events.blur(),
+    windowFocus:active=>{windowFocused=active;}};
 }
 
 test('type and query filtering are local and stale nodes cannot copy newly selected items',async()=>{
@@ -1512,4 +1515,99 @@ test('presence clauses use validated source locations, explicit local parents an
     stale.click();h.key('Enter',{ctrlKey:true});assert.deepEqual(h.writes,[]);
   }
   h.filter('has:line -has:column');h.get('-all').click();await tick();assert.deepEqual(h.writes,[items[1].value+'\n'+items[5].value]);
+});
+
+function argumentResults(){
+  const files=[
+    ["./My App/it's.rs",':4:2'],
+    ['./$(printf BAD)/`echo nope`.txt',':8'],
+    ['./trailing space /file .txt',''],
+    ['--project/file',''],
+    ['C:\\Temp Folder\\a.rs',':9'],
+    ["./My App/it's.rs",':5'],
+  ];
+  return {limited:false,scanned:1,items:[...files.map(([path,suffix])=>({
+    kind:'Path',value:path+suffix,sequence:null,path:{end:path.length,name:null},
+  })),{kind:'URL',value:'https://example.test/ignored',sequence:null}]};
+}
+
+test('Args exports distinct original paths as literal POSIX shell words with no command or newline',async()=>{
+  const expected=["./My App/it's.rs",'./$(printf BAD)/`echo nope`.txt','./trailing space /file .txt','--project/file','C:\\Temp Folder\\a.rs'];
+  const quoted="'./My App/it'\"'\"'s.rs' './$(printf BAD)/`echo nope`.txt' './trailing space /file .txt' '--project/file' 'C:\\Temp Folder\\a.rs'";
+  for(const button of [true,false]){
+    const h=harness();h.picker.open();h.reads[0](argumentResults());await tick();
+    assert.equal(h.get('-args').disabled,false);
+    if(button)h.get('-args').click();else assert.equal(h.key('a',{altKey:true}).defaultPrevented,true);
+    await tick();assert.deepEqual(h.writes,[quoted]);
+    assert.equal(h.get().open,false);
+    assert.match(h.messages[0],/5 POSIX shell arguments/);
+    const roundtrip=spawnSync('/bin/sh',['-c',"printf '%s\\0' "+h.writes[0]],{encoding:'utf8'});
+    assert.equal(roundtrip.status,0,roundtrip.stderr);
+    assert.deepEqual(roundtrip.stdout.split('\0').slice(0,-1),expected);
+  }
+});
+
+test('Args follows visible marks and refuses hidden marks, nonpaths, IME, blur and stale owners',async()=>{
+  const h=harness();h.picker.open();h.reads[0](argumentResults());await tick();
+  h.key('Insert');h.filter('type:url');
+  assert.equal(h.get('-args').disabled,true);h.get('-args').click();h.key('a',{altKey:true});
+  assert.deepEqual(h.writes,[]);
+  h.key('m',{ctrlKey:true});
+  const query=h.get('-query');query.events.compositionstart();
+  h.get('-args').click();h.key('a',{altKey:true});assert.deepEqual(h.writes,[]);
+  query.events.compositionend({data:'x'});
+  h.windowFocus(false);h.get('-args').click();h.key('a',{altKey:true});assert.deepEqual(h.writes,[]);
+  h.windowFocus(true);h.get('-args').click();await tick();
+  assert.deepEqual(h.writes,["'./My App/it'\"'\"'s.rs'"]);
+  h.picker.open();h.reads[1](argumentResults());await tick();
+  const old=h.get('-args');h.retire();old.click();h.key('a',{altKey:true});
+  assert.equal(h.writes.length,1);
+});
+
+test('Args leaves a configured Alt+A binding unclaimed and preserves retry focus',async()=>{
+  const h=harness(()=>Promise.reject(Error('busy')),{allowArgsShortcut:()=>false});
+  h.picker.open();h.reads[0](argumentResults());await tick();
+  assert.equal(h.key('a',{altKey:true}).defaultPrevented,undefined);
+  assert.deepEqual(h.writes,[]);
+  const button=h.get('-args');button.focus();button.click();button.click();await tick();
+  assert.equal(h.writes.length,1);assert.equal(h.focus(),button);
+  assert.equal(button.disabled,false);assert.match(h.get('-status').textContent,/clipboard/);
+});
+
+test('overflow queries with surrogate pairs cannot expose a valid prefix to any batch copy',async()=>{
+  for(const text of ['type:path'+' '.repeat(2048)+' -type:path','type:path'+' '.repeat(2038)+'🌙 -type:path']){
+    const h=harness();h.picker.open();h.reads[0](argumentResults());await tick();
+    h.filter(text);
+    assert.equal(h.get('-items').children.length,0);
+    for(const name of ['-args','-paths','-names','-directories','-all','-json']){
+      assert.equal(h.get(name).disabled,true);h.get(name).click();
+    }
+    h.key('a',{altKey:true});h.key('Enter',{ctrlKey:true});await tick();
+    assert.deepEqual(h.writes,[]);
+    assert.match(h.get('-status').textContent,/2,048/);
+  }
+});
+
+test('path properties use the original projection without expanding tildes or counting URL paths',async()=>{
+  const h=harness();
+  const path=(text,suffix='')=>({kind:'Path',value:text+suffix,sequence:null,
+    path:{end:text.length,name:[Math.max(text.lastIndexOf('/'),text.lastIndexOf('\\'))+1,text.length]}});
+  const items=[path('/work/Project A/İ.rs',':7:2'),path('./docs/用户 甲.md',':17'),path('~/draft.md'),
+    path('./local.rs',':9'),path('/opt/app.rs'),path('C:\\My Project\\b.rs','(42,2)'),
+    path('\\\\server\\share\\main.rs'),{kind:'URL',value:'https://site.org/a.rs#L7',sequence:null},
+    {kind:'Address',value:'127.0.0.1',sequence:null},path('C:relative.rs',':2'),path('sandbox:/mnt/data/a.rs')];
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  for(const [query,ids] of [
+    ['has:space -has:absolute',[1]],['有：绝对路径 有：空格 has:line',[0,5]],
+    ['HAS:ABSOLUTE -有：空格',[4,6]],['has:space parent:"/work/project a"',[0]],
+    ['-has:absolute type:url',[7]],['type:path -has:absolute -has:space',[2,3,9,10]],
+    ['has:space -has:space',[]],['type:url has:absolute',[]],['has:absolute -has:absolute',[]],
+  ]){
+    h.filter(query);
+    assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),ids.map(i=>items[i].value),query);
+  }
+  h.filter('-has:absolut');assert.match(h.get('-status').textContent,/Invalid presence filter/);
+  h.key('a',{altKey:true});await tick();assert.deepEqual(h.writes,[]);
+  h.filter('has:space has:absolute');h.key('a',{altKey:true});await tick();
+  assert.deepEqual(h.writes,["'/work/Project A/İ.rs' 'C:\\My Project\\b.rs'"]);
 });

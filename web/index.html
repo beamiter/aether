@@ -2579,7 +2579,9 @@
     <button id="quick-select-close" type="button" aria-label="Close Quick Select" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
   <div class="workspace-search-fields">
-    <input id="quick-select-query" type="search" role="combobox" aria-controls="quick-select-items" aria-describedby="quick-select-help" aria-keyshortcuts="Insert Control+F" aria-expanded="true" aria-autocomplete="list" aria-label="Filter values" placeholder="Filter, e.g. ext:rs is:unmarked…" title="Ctrl+F to edit filters. Try parent:src, tree:src -tree:src/build, line:12 col:3, is:marked or 状态：未标记" maxlength="2048" spellcheck="false" autocomplete="off" autofocus>
+    <!-- Two extra UTF-16 units retain an overflow marker even if WebKit
+         backs up one unit to avoid clipping a supplementary character. -->
+    <input id="quick-select-query" type="search" role="combobox" aria-controls="quick-select-items" aria-describedby="quick-select-help" aria-keyshortcuts="Insert Control+F" aria-expanded="true" aria-autocomplete="list" aria-label="Filter values" placeholder="Filter, e.g. ext:rs is:unmarked…" title="Ctrl+F to edit filters. Try parent:src, tree:src -tree:src/build, line:12 col:3, is:marked or 状态：未标记" maxlength="2050" spellcheck="false" autocomplete="off" autofocus>
     <select id="quick-select-type" aria-label="Value type">
       <option value="">All types</option>
       <option value="Path">Paths</option>
@@ -2597,6 +2599,7 @@
     <span id="quick-select-help">↑ ↓ Move · Insert Mark · Enter Copy</span>
     <button id="quick-select-mark" type="button" aria-keyshortcuts="Control+Shift+A" title="Add all filtered values to marks (Ctrl+Shift+A)" disabled>Mark shown</button>
     <button id="quick-select-paths" type="button" aria-label="Copy paths without locations" aria-keyshortcuts="Control+Shift+Enter" title="Copy distinct paths without line and column numbers (Ctrl+Shift+Enter)" disabled>Paths</button>
+    <button id="quick-select-args" type="button" aria-label="Copy paths as POSIX shell arguments" aria-keyshortcuts="Alt+A" title="Copy distinct paths as quoted POSIX shell arguments (Alt+A). No command or -- is added. Use the target command's option separator when needed." disabled>Args</button>
     <button id="quick-select-names" type="button" aria-label="Copy file names" aria-keyshortcuts="Alt+N" title="Copy distinct file names (Alt+N)" disabled>Names</button>
     <button id="quick-select-directories" type="button" aria-label="Copy parent directories" aria-keyshortcuts="Alt+D" title="Copy distinct explicit parent directories, preserving their spelling (Alt+D)" disabled>Directories</button>
     <button id="quick-select-json" type="button" aria-keyshortcuts="Shift+Enter" title="Copy filtered values as a JSON array" disabled><span id="quick-select-json-label">Copy JSON</span> <kbd>Shift+Enter</kbd></button>

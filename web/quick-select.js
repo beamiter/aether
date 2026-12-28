@@ -17,7 +17,10 @@ const typeNames=new Map([
   ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
 ]);
 const markNames=new Map([['marked',true],['已标记',true],['unmarked',false],['未标记',false]]);
-const presenceNames=new Map([['line','line'],['行号','line'],['行','line'],['column','column'],['col','column'],['列号','column'],['列','column'],['parent','parent'],['父目录','parent']]);
+const presenceNames=new Map([
+  ['line','line'],['行号','line'],['行','line'],['column','column'],['col','column'],['列号','column'],['列','column'],
+  ['parent','parent'],['父目录','parent'],['space','space'],['空格','space'],['absolute','absolute'],['绝对路径','absolute'],
+]);
 const phraseEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
 function extensionGroup(list,exclude){
@@ -183,6 +186,18 @@ function explicitParent(item) {
   return originalParent(item).replaceAll('\\','/').toLowerCase();
 }
 
+// Use the same original UTF-16 slice as Paths and Args. Never resolve a
+// relative path, expand a tilde, or use the path part of a URL.
+function pathFlags({path,value}) {
+  if(!path)return {space:false,absolute:false};
+  const text=value.slice(0,path.end);
+  const slash=text.startsWith('/')&&(!text.startsWith('//')||
+    (!/[@:#]/.test(text.slice(2).split('/',1)[0])&&!text.includes('?')));
+  const drive=/^[a-z]:(?:\\|\/(?!\/))/i.test(text);
+  const unc=/^\\\\(?![?.]\\)[^\\/: \t]+\\[^\\]/.test(text);
+  return {space:text.includes(' '),absolute:slash||drive||unc};
+}
+
 function directoryFilter(raw,tree,exclude) {
   if(!raw||/[*?"“”「」『』\p{Cc}\p{Cf}\ufffd]/u.test(raw))return null;
   let key=raw.replaceAll('\\','/');
@@ -260,7 +275,7 @@ function matchingItems(items,query,selectedType,marked){
     }
     if(term[2]==='has'||term[2]==='有'){
       const field=presenceNames.get(term[3]);
-      if(!field)return {matches:[],error:'Invalid presence filter · Try has:line, has:column or has:parent'};
+      if(!field)return {matches:[],error:'Invalid presence filter · Try has:line, has:column, has:parent, has:space or has:absolute'};
       presence.push({field,exclude:Boolean(term[1])});
       continue;
     }
@@ -310,7 +325,8 @@ function matchingItems(items,query,selectedType,marked){
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
     if(directories.some(accept=>!accept(item))||endpoints.some(accept=>!accept(item)))return false;
     if(presence.some(({field,exclude})=>{
-      const hit=field==='parent'?!!(item.parent??=explicitParent(item)):
+      const hit=field==='space'||field==='absolute'?(item.pathFlags??=pathFlags(item))[field]:
+        field==='parent'?!!(item.parent??=explicitParent(item)):
         field==='line'?!!(item.file??=fileParts(item)).lines:
           (item.file??=fileParts(item)).lines?.start!=null;
       return hit===exclude;
@@ -400,11 +416,11 @@ export function quickSelectItems(snapshot,history){
   });
 }
 
-export function installQuickSelect(document,{getOwner,capture,scan,copy,report,restore}){
+export function installQuickSelect(document,{getOwner,capture,scan,copy,report,restore,allowArgsShortcut=()=>true}){
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
-  const mark=get('-mark'),back=get('-back'),paths=get('-paths'),names=get('-names'),directories=get('-directories');
+  const mark=get('-mark'),back=get('-back'),paths=get('-paths'),args=get('-args'),names=get('-names'),directories=get('-directories');
   const review=get('-review'),clear=get('-clear'),allLabel=get('-all-label'),jsonLabel=get('-json-label');
   const marked=new Set();
   let bulk=[],pathValues=[],nameValues=[],directoryValues=[],markFilter=null,beforeReview=null,summary='';
@@ -412,7 +428,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
   const committed=()=>!composing&&appliedQuery===query.value&&appliedType===type.value;
-  const canSelect=()=>!copying&&!!snapshot&&committed()&&current(generation);
+  const canSelect=()=>document.hasFocus?.()!==false&&!copying&&!!snapshot&&committed()&&current(generation);
   const element=(tag,text)=>{
     const node=document.createElement(tag);
     node.textContent=text;
@@ -428,7 +444,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     clear.disabled=refresh.disabled||clear.hidden;
     mark.disabled=refresh.disabled||!rows.some(item=>!marked.has(item));
     all.disabled=json.disabled=refresh.disabled||!bulk.length;
-    paths.disabled=refresh.disabled||!pathValues.length;
+    paths.disabled=args.disabled=refresh.disabled||!pathValues.length;
     names.disabled=refresh.disabled||!nameValues.length;
     directories.disabled=refresh.disabled||!directoryValues.length;
     list.setAttribute('aria-busy',String(loading||!committed()));
@@ -614,19 +630,24 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   async function copyMatches(format='selected'){
     if(index<0||!canSelect())return;
     const selected=format==='selected'?[rows[index]]:bulk,id=generation;
-    const values=format==='paths'?pathValues:format==='names'?nameValues:format==='directories'?directoryValues:selected.map(row=>row.value);
+    const values=format==='paths'||format==='args'?pathValues:format==='names'?nameValues:format==='directories'?directoryValues:selected.map(row=>row.value);
     if(!values.length)return;
     const action=document.activeElement;
-    const restoreAction=[paths,names,directories,json,all].includes(action);
+    const restoreAction=[paths,args,names,directories,json,all].includes(action);
     // Keep host shortcuts out of an in-flight copy and make Enter retry
     // the same action on failure unless focus has moved elsewhere.
     if(restoreAction)dialog.focus();
     copying=true;syncButtons();
     try{
-      await copy(format==='json'?JSON.stringify(values):values.join('\n'));
+      // Match jterm_core::process::shell_single_quote exactly. POSIX shells
+      // concatenate these single- and double-quoted segments into one word.
+      const text=format==='args'?values.map(value=>"'"+value.replaceAll("'","'\"'\"'")+"'").join(' '):
+        format==='json'?JSON.stringify(values):values.join('\n');
+      await copy(text);
       if(!current(id))return;
       dialog.close();
       if(format==='json')report('Copied JSON array ('+values.length+').');
+      else if(format==='args')report('Copied '+values.length+' POSIX shell argument'+(values.length===1?'':'s')+'.');
       else if(format==='paths'||format==='names'||format==='directories'){
         const label=format==='paths'?'path':format==='names'?'file name':'directory';
         report('Copied '+values.length+' '+(values.length===1?label:format==='directories'?'directories':label+'s')+'.');
@@ -720,10 +741,11 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   all.addEventListener('click',()=>void copyMatches('lines'));
   json.addEventListener('click',()=>void copyMatches('json'));
   paths.addEventListener('click',()=>void copyMatches('paths'));
+  args.addEventListener('click',()=>void copyMatches('args'));
   names.addEventListener('click',()=>void copyMatches('names'));
   directories.addEventListener('click',()=>void copyMatches('directories'));
   const close=get('-close');
-  const buttons=[close,back,review,clear,refresh,mark,paths,names,directories,json,all];
+  const buttons=[close,back,review,clear,refresh,mark,paths,args,names,directories,json,all];
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -779,7 +801,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }
     if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
       // WebKit can tab out to the document body while the modal stays open.
-      const last=[all,json,directories,names,paths,mark,refresh,type].find(control=>!control.disabled);
+      const last=[all,json,directories,names,args,paths,mark,refresh,type].find(control=>!control.disabled);
       const first=[back,review,clear,close].find(control=>!control.disabled);
       if(event.shiftKey&&(event.target===first||event.target===dialog)){
         event.preventDefault();last.focus();
@@ -805,12 +827,14 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     const pathKey=event.ctrlKey&&event.shiftKey&&!event.altKey&&event.key==='Enter';
     const nameKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='n';
     const directoryKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='d';
-    if(pathKey||nameKey||directoryKey){
-      const target=pathKey?paths:nameKey?names:directories;
+    const argsKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='a';
+    if(argsKey&&!allowArgsShortcut())return;
+    if(pathKey||nameKey||directoryKey||argsKey){
+      const target=pathKey?paths:nameKey?names:directoryKey?directories:args;
       event.preventDefault();
       if(!event.repeat&&canSelect()&&!target.disabled){
         holdShortcut(event);
-        void copyMatches(pathKey?'paths':nameKey?'names':'directories');
+        void copyMatches(pathKey?'paths':nameKey?'names':directoryKey?'directories':'args');
       }
       return;
     }

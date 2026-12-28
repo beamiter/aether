@@ -5226,6 +5226,7 @@ function quickSelectOwner(){
 }
 quickSelect=installQuickSelect(document,{
   getOwner:quickSelectOwner,
+  allowArgsShortcut:()=>!commandPalette.shortcuts({details:true}).some(row=>row.chords.includes('alt+a')),
   capture:()=>{
     const frame=visibleLiveFrame(),box=fitViewport.getBoundingClientRect();
     const {grid,limited,exhausted}=quickSelectGrid(frame,canvas.getBoundingClientRect(),{
