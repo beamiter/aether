@@ -847,6 +847,12 @@ and `Shift+Enter` copies them as JSON, both in snapshot order. Both actions
 pause while any marks are hidden. Plain Enter still copies only the highlighted
 value. **Clear marks**, refresh and closing the picker discard all marks.
 
+Use **Directories** (`Alt+D`) to copy the distinct explicit parent folders of
+the marked files when present, otherwise the filtered files, in snapshot order. Roots such as `/` and `C:\` keep their trailing
+separator. A bare sibling filename has no explicit parent. Original spelling,
+including case and separators, is preserved. Hidden marks keep the batch
+unavailable until you review them, just like Paths and Names.
+
 Use **Paths** (`Ctrl+Shift+Enter`) to copy paths without validated line and
 column numbers or **Names** (`Alt+N`) to copy just the file names. Both
 actions use the marked values when present and otherwise the filtered list.
@@ -889,6 +895,14 @@ A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
 Quoted phrases search only the value you would copy, ignoring case. Use
 double quotes, `“”`, `「」` or `『』` and separate terms with spaces. Empty or
 unfinished phrases display `Invalid phrase` and disable copying.
+
+Use `has:line`, `has:column` or `has:parent` to keep items with a valid source
+line, explicit source column, or explicit local parent directory. The aliases
+`有：行号`, `有：行`, `有：列号`, `有：列` and `有：父目录` work too. `has:col`
+is an alias for `has:column`. Prefix a clause with `-` to
+exclude it. Repeated clauses are combined with AND. URLs may supply source
+lines and columns, while parent directories apply to local paths. Quote a
+whole term such as `"has:line"` to search for that literal text.
 
 Use `parent:src` for files directly in `src` or `tree:src -tree:src/build ext:rs`
 for Rust files anywhere below it except the build tree. The aliases `父目录：`

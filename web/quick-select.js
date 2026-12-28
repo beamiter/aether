@@ -17,6 +17,7 @@ const typeNames=new Map([
   ['路径','Path'],['网址','URL'],['链接','URL'],['地址','Address'],['哈希','Hash'],['标识符','UUID'],
 ]);
 const markNames=new Map([['marked',true],['已标记',true],['unmarked',false],['未标记',false]]);
+const presenceNames=new Map([['line','line'],['行号','line'],['行','line'],['column','column'],['col','column'],['列号','column'],['列','column'],['parent','parent'],['父目录','parent']]);
 const phraseEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
 function extensionGroup(list,exclude){
@@ -171,11 +172,15 @@ function filenameMatches(leaf,parts){
 
 // Native path offsets are UTF-16 boundaries in the original text. Fold
 // only after slicing so a dotted İ or an astral character cannot shift them.
-function explicitParent({kind,path,value}) {
+function originalParent({kind,path,value}) {
   if(kind!=='Path'||!path?.name||!path.name[0])return '';
-  const prefix=value.slice(0,path.name[0]).replaceAll('\\','/').toLowerCase();
-  if(prefix==='/'||/^[a-z]:\/$/.test(prefix))return prefix;
-  return prefix.endsWith('/')?prefix.slice(0,-1):'';
+  const prefix=value.slice(0,path.name[0]);
+  if(prefix==='/'||/^[a-z]:[\\/]$/i.test(prefix))return prefix;
+  return /[\\/]$/.test(prefix)?prefix.slice(0,-1):'';
+}
+
+function explicitParent(item) {
+  return originalParent(item).replaceAll('\\','/').toLowerCase();
 }
 
 function directoryFilter(raw,tree,exclude) {
@@ -205,7 +210,7 @@ function matchingItems(items,query,selectedType,marked){
   if(query.length>2048)return {matches:[],error:'Filter is limited to 2,048 characters'};
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
   let markFilter=null;
-  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[],endpoints=[],directories=[];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[],endpoints=[],directories=[],presence=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -213,7 +218,7 @@ function matchingItems(items,query,selectedType,marked){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|parent|父目录|tree|目录树|line|行号|col|column|列号|列|is|状态|scheme|协议|host|主机|port|端口)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|parent|父目录|tree|目录树|has|有|line|行号|col|column|列号|列|is|状态|scheme|协议|host|主机|port|端口)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
     const directory=term&&['parent','父目录','tree','目录树'].includes(term[2]);
     let value=name||directory?term[3]:token;
@@ -251,6 +256,12 @@ function matchingItems(items,query,selectedType,marked){
         return {matches:[],error:'Invalid '+term[2]+' · Try '+hint};
       }
       endpoints.push(group);
+      continue;
+    }
+    if(term[2]==='has'||term[2]==='有'){
+      const field=presenceNames.get(term[3]);
+      if(!field)return {matches:[],error:'Invalid presence filter · Try has:line, has:column or has:parent'};
+      presence.push({field,exclude:Boolean(term[1])});
       continue;
     }
     if(term[2]==='is'||term[2]==='状态'){
@@ -298,6 +309,12 @@ function matchingItems(items,query,selectedType,marked){
     if(markFilter!==null&&marked.has(item)!==markFilter)return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
     if(directories.some(accept=>!accept(item))||endpoints.some(accept=>!accept(item)))return false;
+    if(presence.some(({field,exclude})=>{
+      const hit=field==='parent'?!!(item.parent??=explicitParent(item)):
+        field==='line'?!!(item.file??=fileParts(item)).lines:
+          (item.file??=fileParts(item)).lines?.start!=null;
+      return hit===exclude;
+    }))return false;
     if(extensions.length||names.length||lines.length||columns.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
       const file=item.file??=fileParts(item);
@@ -387,10 +404,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const get=id=>document.querySelector('#quick-select'+id);
   const dialog=get(''),query=get('-query'),type=get('-type'),status=get('-status');
   const list=get('-items'),all=get('-all'),json=get('-json'),refresh=get('-refresh'),detail=get('-detail');
-  const mark=get('-mark'),back=get('-back'),paths=get('-paths'),names=get('-names');
+  const mark=get('-mark'),back=get('-back'),paths=get('-paths'),names=get('-names'),directories=get('-directories');
   const review=get('-review'),clear=get('-clear'),allLabel=get('-all-label'),jsonLabel=get('-json-label');
   const marked=new Set();
-  let bulk=[],pathValues=[],nameValues=[],markFilter=null,beforeReview=null,summary='';
+  let bulk=[],pathValues=[],nameValues=[],directoryValues=[],markFilter=null,beforeReview=null,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
   let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
@@ -413,6 +430,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     all.disabled=json.disabled=refresh.disabled||!bulk.length;
     paths.disabled=refresh.disabled||!pathValues.length;
     names.disabled=refresh.disabled||!nameValues.length;
+    directories.disabled=refresh.disabled||!directoryValues.length;
     list.setAttribute('aria-busy',String(loading||!committed()));
   }
   function clearCompositionTimer(){
@@ -479,13 +497,16 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     const visible=marked.size?rows.filter(item=>marked.has(item)):rows;
     const hidden=marked.size?marked.size-visible.length:0;
     bulk=hidden?[]:visible;
-    const files=new Set(),leaves=new Set();
-    for(const {path,value} of bulk){
+    const files=new Set(),leaves=new Set(),parents=new Set();
+    for(const item of bulk){
+      const {path,value}=item;
       if(!path)continue;
       files.add(value.slice(0,path.end));
       if(path.name)leaves.add(value.slice(...path.name));
+      const parent=originalParent(item);
+      if(parent)parents.add(parent);
     }
-    pathValues=[...files];nameValues=[...leaves];
+    pathValues=[...files];nameValues=[...leaves];directoryValues=[...parents];
     status.textContent=summary+(marked.size?' · '+marked.size+' marked':'')+
       (hidden?' ('+hidden+' hidden) · Show marked to copy':'');
     allLabel.textContent=marked.size?'Copy marked':'Copy all';
@@ -593,10 +614,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   async function copyMatches(format='selected'){
     if(index<0||!canSelect())return;
     const selected=format==='selected'?[rows[index]]:bulk,id=generation;
-    const values=format==='paths'?pathValues:format==='names'?nameValues:selected.map(row=>row.value);
+    const values=format==='paths'?pathValues:format==='names'?nameValues:format==='directories'?directoryValues:selected.map(row=>row.value);
     if(!values.length)return;
     const action=document.activeElement;
-    const restoreAction=[paths,names,json,all].includes(action);
+    const restoreAction=[paths,names,directories,json,all].includes(action);
     // Keep host shortcuts out of an in-flight copy and make Enter retry
     // the same action on failure unless focus has moved elsewhere.
     if(restoreAction)dialog.focus();
@@ -606,9 +627,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       if(!current(id))return;
       dialog.close();
       if(format==='json')report('Copied JSON array ('+values.length+').');
-      else if(format==='paths'||format==='names'){
-        const label=format==='paths'?'path':'file name';
-        report('Copied '+values.length+' '+label+(values.length===1?'':'s')+'.');
+      else if(format==='paths'||format==='names'||format==='directories'){
+        const label=format==='paths'?'path':format==='names'?'file name':'directory';
+        report('Copied '+values.length+' '+(values.length===1?label:format==='directories'?'directories':label+'s')+'.');
       }
       else report(selected.length===1?'Copied '+selected[0].kind.toLowerCase()+'.':selected.length+' values copied.');
     }catch{
@@ -700,8 +721,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   json.addEventListener('click',()=>void copyMatches('json'));
   paths.addEventListener('click',()=>void copyMatches('paths'));
   names.addEventListener('click',()=>void copyMatches('names'));
+  directories.addEventListener('click',()=>void copyMatches('directories'));
   const close=get('-close');
-  const buttons=[close,back,review,clear,refresh,mark,paths,names,json,all];
+  const buttons=[close,back,review,clear,refresh,mark,paths,names,directories,json,all];
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -757,7 +779,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }
     if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
       // WebKit can tab out to the document body while the modal stays open.
-      const last=[all,json,names,paths,mark,refresh,type].find(control=>!control.disabled);
+      const last=[all,json,directories,names,paths,mark,refresh,type].find(control=>!control.disabled);
       const first=[back,review,clear,close].find(control=>!control.disabled);
       if(event.shiftKey&&(event.target===first||event.target===dialog)){
         event.preventDefault();last.focus();
@@ -782,11 +804,13 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     }
     const pathKey=event.ctrlKey&&event.shiftKey&&!event.altKey&&event.key==='Enter';
     const nameKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='n';
-    if(pathKey||nameKey){
+    const directoryKey=event.altKey&&!event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='d';
+    if(pathKey||nameKey||directoryKey){
+      const target=pathKey?paths:nameKey?names:directories;
       event.preventDefault();
-      if(!event.repeat&&canSelect()&&!(pathKey?paths:names).disabled){
+      if(!event.repeat&&canSelect()&&!target.disabled){
         holdShortcut(event);
-        void copyMatches(pathKey?'paths':'names');
+        void copyMatches(pathKey?'paths':nameKey?'names':'directories');
       }
       return;
     }

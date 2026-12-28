@@ -2361,3 +2361,8 @@ select:not([multiple]) {
 /* Keep the file list tall enough to reach a complete row on short screens.
    The surrounding panel can scroll the composer and permission controls. */
 #codex-ide-panel .codex-ide-content:has(#codex-ide-files-pane:not([hidden])){min-height:min(238px,70vh)}
+
+@media (max-width: 380px) {
+  #quick-select footer {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));}
+  #quick-select footer button {min-width: 0; white-space: normal; padding-block: 5px;}
+}

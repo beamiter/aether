@@ -1448,3 +1448,68 @@ test('complete parent and subtree scopes use native filename boundaries without 
   h.get('-all').click();await tick();
   assert.deepEqual(h.writes,[items[1].value+'\n'+items[10].value]);
 });
+
+test('directory exports preserve explicit roots, UNC, Unicode and first-seen original parents',async()=>{
+  const file=(dir,name='a.rs',suffix='')=>({kind:'Path',value:dir+name+suffix,sequence:null,
+    path:{end:dir.length+name.length,name:[dir.length,dir.length+name.length]}});
+  const items=[file('/','root.rs'),file('C:\\','drive.cs',':7'),file('\\\\host\\share\\','f.rs'),
+    file('./İ/🦀/','a.rs',':5:6'),file('./İ/🦀/','b.rs','#L8'),file('src/','lib.rs'),
+    file('src/','main.rs'),file('','sibling.rs',':4'),
+    {kind:'URL',value:'https://host/src/a.rs#L3',sequence:null},
+    {kind:'Path',value:'./folder/',sequence:null,path:{end:9,name:null}},
+    file('sandbox:/mnt/data/','图.png','#ref/other')];
+  for(const button of [true,false]){
+    const h=harness();h.picker.open();h.reads[0]({...results,items});await tick();
+    assert.equal(h.get('-directories').disabled,false);
+    if(button)h.get('-directories').click();else h.key('d',{altKey:true});await tick();
+    assert.deepEqual(h.writes,['/\nC:\\\n\\\\host\\share\n./İ/🦀\nsrc\nsandbox:/mnt/data']);
+    assert.equal(h.get().open,false);assert.equal(h.messages[0],'Copied 6 directories.');
+  }
+});
+
+test('directory copy shares marks, owner, composition, retry and held shortcut boundaries',async()=>{
+  let fail=true;
+  const h=harness(()=>fail?Promise.reject(Error('busy')):undefined);
+  h.picker.open();h.reads[0](pathResults());await tick();
+  const directories=h.get('-directories');
+  h.get('-query').events.compositionstart();h.key('d',{altKey:true});directories.click();
+  assert.equal(directories.disabled,true);assert.deepEqual(h.writes,[]);
+  h.get('-query').events.compositionend({data:'x'});
+  h.filter('./İ');h.key('Insert');h.filter('C:');
+  assert.equal(directories.disabled,true);h.key('d',{altKey:true});assert.deepEqual(h.writes,[]);
+  h.filter('./İ');directories.focus();directories.click();await tick();
+  assert.equal(h.focus(),directories);assert.equal(h.get().open,true);assert.equal(directories.disabled,false);
+  assert.deepEqual(h.writes,['./İ']);
+  fail=false;h.key('d',{code:'KeyD',altKey:true});await tick();
+  assert.deepEqual(h.writes,['./İ','./İ']);assert.equal(h.get().open,false);
+  h.release('Alt','AltLeft');assert.equal(h.key('d',{code:'KeyD',repeat:false}).defaultPrevented,true);
+  h.release('D','KeyD');assert.equal(h.key('d',{code:'KeyD',repeat:true}).defaultPrevented,undefined);
+  const stale=harness();stale.picker.open();stale.reads[0](pathResults());await tick();stale.retire();
+  stale.get('-directories').click();stale.key('d',{altKey:true});assert.deepEqual(stale.writes,[]);
+});
+
+test('presence clauses use validated source locations, explicit local parents and AND exclusions',async()=>{
+  const h=harness();
+  const path=(dir,name,suffix='')=>({kind:'Path',value:dir+name+suffix,sequence:null,
+    path:{end:dir.length+name.length,name:[dir.length,dir.length+name.length]}});
+  const items=[path('src/','a.rs',':7:3'),path('','b.rs',':8'),path('src/','c.rs'),
+    path('./','d.rs',':0'),{kind:'URL',value:'https://host/src/e.rs#L3C2-L5C4',sequence:null},
+    {kind:'URL',value:'https://host/src/f.rs#L9',sequence:null},
+    {kind:'URL',value:'https://host:443/src/g.rs?line=8',sequence:null},
+    path('./','has:line'),{kind:'Address',value:'127.0.0.1:80',sequence:null}];
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  for(const [query,ids] of [
+    ['has:line',[0,1,4,5]],['HAS:COLUMN',[0,4]],['有：行',[0,1,4,5]],['有：列',[0,4]],['has:col',[0,4]],['有：父目录',[0,2,3,7]],
+    ['has:line -has:column',[1,5]],['has:parent has:column',[0]],['-有：父目录 有：行号',[1,4,5]],
+    ['has:column line:4',[4]],['has:line -has:line',[]],['"has:line"',[7]],
+  ]){
+    h.filter(query);assert.deepEqual(h.get('-items').children.map(r=>r.children[1].textContent),ids.map(i=>items[i].value),query);
+  }
+  const stale=h.get('-all');
+  for(const query of ['has:','-has:','有：','has:row','has:line,column','has:"line"','-has:missing','有：路径']){
+    h.filter(query);assert.match(h.get('-status').textContent,/Invalid presence filter/,query);
+    assert.equal(h.get('-items').children.length,0);assert.ok(h.get('-directories').disabled);
+    stale.click();h.key('Enter',{ctrlKey:true});assert.deepEqual(h.writes,[]);
+  }
+  h.filter('has:line -has:column');h.get('-all').click();await tick();assert.deepEqual(h.writes,[items[1].value+'\n'+items[5].value]);
+});
