@@ -53,7 +53,14 @@ scatter the flakes. **Christmas** adds lights and a walking reindeer.
 through wet glass, **Aurora** for northern lights, **Sakura** for falling
 blossoms, **Ocean** for a school of fish or **Meteors** for shooting stars.
 **Daylight** follows the computer's local clock through dawn, daytime,
-sunset and night, updating the sky every minute.
+sunset and night, updating the sky every minute. **Dunes** layers terracotta
+sand beneath a warm sunset, **Fireflies** lights a moonlit forest and
+**Orbit** places a ringed planet above a quiet starfield. The twelve scenes
+share the same welcome and workspace controls.
+
+Hover or focus a scene to preview the background. Arrow keys browse the
+grid, Home and End jump to its edges, and Enter or a click applies the
+choice. Escape or closing the menu restores the saved background.
 
 By default, the same scene stays behind **Block**, **Chat**, **Unified** and
 **Shell** with softer lighting. Clear **Keep background** to limit the scene

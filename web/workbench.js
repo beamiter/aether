@@ -31,18 +31,6 @@ export function installWelcomeThemes(document, {read, write}) {
   for (const hero of heroes) hero.prepend(picker.cloneNode(true));
   const refresh = installWallpapers(document, surfaces, scene);
   const pickers = document.querySelectorAll('details.welcome-themes');
-  for (const picker of pickers) {
-    const summary = picker.querySelector('summary');
-    summary.addEventListener('mousedown', event => event.preventDefault());
-    document.addEventListener('pointerdown', event => {
-      if (picker.open && !picker.contains(event.target)) picker.open = false;
-    }, {passive:true, capture:true});
-    document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !picker.open) return;
-      picker.open = false;
-      if (picker.contains(document.activeElement)) summary.focus({preventScroll:true});
-    });
-  }
   const buttons = heroes.flatMap(hero => [...hero.querySelectorAll('.welcome-themes button')]);
   const settings = document.getElementById('workspace-theme');
   const toggles = document.querySelectorAll('.keep-wallpaper');
@@ -50,12 +38,36 @@ export function installWelcomeThemes(document, {read, write}) {
   // glyphs, previews of saved sessions and image canvases retain their own paper.
   const grids = document.querySelectorAll('#terminal-panes > section > .viewport > canvas, #active-pane .terminal-surface > canvas[tabindex]');
   const key = 'aether.welcome-theme', keepKey = 'aether.workspace-wallpaper';
-  let paper;
-  function select(theme, save = false) {
-    if (!buttons.some(button => button.dataset.theme === theme)) theme = 'winter';
+  let paper, selected, candidate, previewing = false, composing = false;
+  document.addEventListener('compositionstart', () => { composing = true; }, true);
+  document.addEventListener('compositionend', () => { composing = false; }, true);
+  function valid(theme) {
+    return buttons.some(button => button.dataset.theme === theme) ? theme : 'winter';
+  }
+  function paint(theme) {
     for (const surface of surfaces) surface.dataset.theme = theme;
-    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.theme === theme));
-    settings.value = theme;
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', String(button.dataset.theme === selected));
+      button.setAttribute('data-preview', String(previewing && button.dataset.theme === theme));
+    }
+    refresh();
+  }
+  function restore() {
+    if (!previewing) return;
+    previewing = false;
+    candidate = selected;
+    paint(selected);
+  }
+  function preview(theme) {
+    if (previewing && candidate === theme) return;
+    previewing = true;
+    candidate = valid(theme);
+    paint(candidate);
+  }
+  function select(theme, save = false) {
+    selected = candidate = valid(theme);
+    previewing = false;
+    settings.value = selected;
     for (const picker of pickers) {
       const label = settings.selectedOptions[0].textContent;
       picker.querySelector('.theme-label').textContent = label;
@@ -63,8 +75,68 @@ export function installWelcomeThemes(document, {read, write}) {
       if (picker.contains(document.activeElement)) picker.querySelector('summary').focus({preventScroll:true});
       picker.open = false;
     }
-    refresh();
-    if (save) write(key, theme);
+    paint(selected);
+    if (save) write(key, selected);
+  }
+  // Keep a held confirmation out of a live prompt after the popup closes.
+  let confirmed = false;
+  document.addEventListener('keyup', event => {
+    if (event.key === 'Enter') confirmed = false;
+  }, true);
+  for (const picker of pickers) {
+    const summary = picker.querySelector('summary');
+    const choices = [...picker.querySelectorAll('button')];
+    summary.addEventListener('mousedown', event => event.preventDefault());
+    picker.addEventListener('toggle', () => { if (!picker.open) restore(); });
+    picker.addEventListener('pointerleave', restore);
+    document.addEventListener('pointerdown', event => {
+      if (picker.open && !picker.contains(event.target)) { picker.open = false; restore(); }
+    }, {passive:true, capture:true});
+    document.addEventListener('keydown', event => {
+      const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+      if (event.key === 'Enter' && confirmed && event.repeat) {
+        consume();
+        return;
+      }
+      if (!picker.open || composing || event.isComposing || event.keyCode === 229 ||
+          event.ctrlKey || event.altKey || event.metaKey || document.querySelector?.('dialog:modal')) return;
+      // The welcome surface can disappear while a PTY starts or a tab changes.
+      // A hidden details element keeps its open attribute but no longer owns input.
+      if (picker.getClientRects?.().length === 0 || picker.closest?.('[inert]')) {
+        picker.open = false;
+        restore();
+        return;
+      }
+      if (event.key === 'Escape') {
+        consume();
+        picker.open = false;
+        restore();
+        if (picker.contains(document.activeElement)) summary.focus({preventScroll:true});
+        return;
+      }
+      if (event.key === 'Enter') {
+        consume();
+        if (!event.repeat) {
+          confirmed = true;
+          select(candidate, true);
+        }
+        return;
+      }
+      const index = Math.max(0, choices.findIndex(button => button.dataset.theme === candidate));
+      // The computed grid also accounts for the compact three-column layout.
+      const columns = document.defaultView?.getComputedStyle
+        ? document.defaultView.getComputedStyle(picker.querySelector('.theme-menu')).gridTemplateColumns.split(' ').length : 4;
+      const delta = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+      let next;
+      if (delta !== undefined) next = (index + delta + choices.length) % choices.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = choices.length - 1;
+      else return;
+      consume();
+      preview(choices[next].dataset.theme);
+      if (picker.contains(document.activeElement)) choices[next].focus({preventScroll:true});
+      choices[next].scrollIntoView?.({block:'nearest'});
+    }, true);
   }
   function keep(enabled) {
     wallpaper.hidden = !enabled;
@@ -85,6 +157,8 @@ export function installWelcomeThemes(document, {read, write}) {
     // Keep the live PTY/IME focused on pointer activation. Keyboard users
     // can still tab through the group and activate buttons normally.
     button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('pointerenter', () => preview(button.dataset.theme));
+    button.addEventListener('focus', () => preview(button.dataset.theme));
     button.addEventListener('click', () => select(button.dataset.theme, true));
   }
   function setWallpaperPalette([r,g,b] = [17,24,32]) {

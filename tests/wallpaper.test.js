@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {daylightPalette, drawScene, scatter} from '../web/wallpaper-art.js';
 import {frameRate, renderScale, installWallpapers, noteWallpaperActivity} from '../web/wallpaper.js';
 
-const themes = ['aura','winter','christmas','rain','aurora','sakura','ocean','meteors','daylight'];
+const themes = ['aura','winter','christmas','rain','aurora','sakura','ocean','meteors','daylight','dunes','fireflies','orbit'];
 test('the picker and settings offer identical choices and names', () => {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const picker = html.split('<template id="welcome-theme-picker">')[1].split('</template>')[0];
@@ -186,4 +186,28 @@ test('hidden startup scenes allocate layers only on first paint, then reuse them
   assert.equal(canvases.length,2);
   assert.equal(front.width,320);
   assert.equal(tasks.size,1);
+});
+
+
+test('new scenes keep static artwork cacheable and animate within a bounded draw budget', () => {
+  function capture() {
+    const commands=[];
+    const gradient=()=>({addColorStop(...args){commands.push(['stop',...args]);}});
+    const context=new Proxy({createLinearGradient:gradient,createRadialGradient:gradient}, {
+      get:(object,key)=>object[key]??((...args)=>commands.push([key,...args])),
+      set:(object,key,value)=>{commands.push([key,typeof value==='object'?'gradient':value]);return true;},
+    });
+    return {context,commands};
+  }
+  for(const theme of ['dunes','fireflies','orbit']) {
+    const sample=(time,work=false)=>{
+      const {context,commands}=capture();
+      drawScene(context,theme,960,600,time,work,null,12);
+      return commands;
+    };
+    assert.deepEqual(sample(null),sample(null,true),'workspace shares the cached landscape');
+    assert.notDeepEqual(sample(0),sample(1),'foreground changes with scene time');
+    assert.ok(sample(1,true).length<sample(1).length,'working scene reduces animated detail');
+    assert.ok(sample(null).length<6000,'background geometry remains bounded');
+  }
 });

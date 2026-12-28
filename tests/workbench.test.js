@@ -84,7 +84,8 @@ function events() {
       listeners.get(type).push(fn);
     },
     emit(type,args={}) {
-      const event = {type,target:this,preventDefault(){ this.defaultPrevented = true; },...args};
+      const event = {type,target:this,preventDefault(){ this.defaultPrevented = true; },
+        stopImmediatePropagation(){this.stopped=true;},...args};
       for (const fn of listeners.get(type) ?? []) fn(event);
       return event;
     },
@@ -743,7 +744,8 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
     }));
     const wallpaper = {dataset:{}, prepend(nodes) { assert.deepEqual(nodes, []); }};
     const toggles = [events(), events(), events()], settings = events();
-    const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas', 'rain', 'aurora', 'sakura', 'ocean', 'meteors', 'daylight'].map(theme => ({
+    Object.defineProperty(settings,'selectedOptions',{get:()=>[{textContent:settings.value}]});
+    const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas', 'rain', 'aurora', 'sakura', 'ocean', 'meteors', 'daylight', 'dunes', 'fireflies', 'orbit'].map(theme => ({
       dataset: {theme},
       setAttribute(name, value) { this[name] = value; },
       addEventListener(event, cb) { this[event] = cb; },
@@ -751,8 +753,17 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
     const writes = [];
     const fields = {'workspace-wallpaper': wallpaper, 'workspace-theme': settings,
       'welcome-decoration': {content:{cloneNode:()=>[]}}, 'welcome-theme-picker': template};
-    installWelcomeThemes({querySelectorAll: selector => selector === '.welcome-hero' ? heroes :
-      selector === '.keep-wallpaper' ? toggles : [], getElementById: id => fields[id]}, {
+    let document;
+    const pickers = heroes.map(hero => {
+      const summary = {...events(),setAttribute(){},focus(){document.activeElement=this;}};
+      return {...events(),open:false,contains:node=>node===summary||hero.buttons?.includes(node),
+        querySelector:selector=>selector==='summary'?summary:{textContent:''},
+        querySelectorAll:()=>hero.buttons};
+    });
+    document={...events(),querySelector:()=>document.modal??null,querySelectorAll: selector => selector === '.welcome-hero' ? heroes :
+      selector === '.keep-wallpaper' ? toggles : selector==='details.welcome-themes'?pickers:[],
+      getElementById: id => fields[id]};
+    installWelcomeThemes(document, {
       read(key) {
         if (key === 'aether.workspace-wallpaper') return keep;
         assert.equal(key, 'aether.welcome-theme');
@@ -770,15 +781,69 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
         assert.deepEqual(hero.buttons.filter(b => b['aria-pressed'] === 'true').map(b => b.dataset.theme), [theme]);
       }
     };
-    return {check, heroes, writes, toggles, settings};
+    return {check, heroes, writes, toggles, settings, pickers, document};
   }
+  const handoff = open('winter');
+  handoff.document.activeElement={id:'terminal-ime'};
+  const ime=handoff.document.activeElement;
+  handoff.pickers[0].open=true;
+  handoff.heroes[0].buttons[10].pointerenter();
+  assert.equal(handoff.heroes[0].dataset.theme,'fireflies');
+  const composingKey=handoff.document.emit('keydown',{key:'ArrowRight',isComposing:true});
+  assert.equal(composingKey.defaultPrevented,undefined);
+  assert.equal(handoff.heroes[0].dataset.theme,'fireflies');
+  handoff.document.emit('compositionstart');
+  assert.equal(handoff.document.emit('keydown',{key:'Enter'}).defaultPrevented,undefined);
+  assert.deepEqual(handoff.writes,[]);
+  handoff.document.emit('compositionend');
+  handoff.document.modal={};
+  assert.equal(handoff.document.emit('keydown',{key:'ArrowRight'}).defaultPrevented,undefined);
+  delete handoff.document.modal;
+  const right=handoff.document.emit('keydown',{key:'ArrowRight'});
+  assert.ok(right.defaultPrevented&&right.stopped,'gallery consumes movement before terminal input');
+  assert.equal(handoff.heroes[0].dataset.theme,'orbit');
+  assert.equal(handoff.document.activeElement,ime,'mixed input keeps terminal focus');
+  const enter=handoff.document.emit('keydown',{key:'Enter'});
+  assert.ok(enter.defaultPrevented&&enter.stopped);
+  assert.ok(handoff.document.emit('keydown',{key:'Enter',repeat:true}).stopped);
+  handoff.document.emit('keyup',{key:'Enter'});
+  assert.equal(handoff.document.emit('keydown',{key:'Enter'}).stopped,undefined);
+  handoff.check('orbit');
+  assert.deepEqual(handoff.writes,[['aether.welcome-theme','orbit']]);
+  assert.equal(handoff.document.activeElement,ime);
+  handoff.pickers[0].open=true;
+  handoff.document.emit('keydown',{key:'ArrowLeft'});
+  assert.equal(handoff.heroes[0].dataset.theme,'fireflies','summary-open arrows start from saved scene');
+  const escape=handoff.document.emit('keydown',{key:'Escape'});
+  assert.ok(escape.defaultPrevented&&escape.stopped);
+  handoff.check('orbit');
   for (const saved of [null, 'old-theme']) open(saved).check('winter');
-  const {check, heroes, writes, toggles, settings} = open('aura');
+  const hidden = open('winter');
+  hidden.pickers[0].open=true;
+  hidden.heroes[0].buttons[10].pointerenter();
+  hidden.pickers[0].getClientRects=()=>[];
+  assert.equal(hidden.document.emit('keydown',{key:'Enter'}).stopped,undefined);
+  assert.equal(hidden.pickers[0].open,false);
+  hidden.check('winter');
+  assert.deepEqual(hidden.writes,[]);
+  const {check, heroes, writes, toggles, settings, pickers, document} = open('aura');
   check('aura');
   assert.deepEqual(writes, []);
   let keptFocus = false;
   heroes[1].buttons[2].mousedown({preventDefault: () => { keptFocus = true; }});
   assert.ok(keptFocus);
+  heroes[1].buttons[2].pointerenter();
+  assert.equal(heroes[0].dataset.theme,'christmas');
+  assert.equal(settings.value,'aura','preview keeps the confirmed setting');
+  assert.deepEqual(writes,[],'hover does not persist a choice');
+  pickers[1].open=true;
+  document.emit('keydown',{key:'Escape'});
+  check('aura');
+  assert.deepEqual(writes,[],'cancel restores without writing');
+  heroes[1].buttons[2].focus();
+  assert.equal(heroes[0].dataset.theme,'christmas');
+  pickers[1].emit('pointerleave');
+  check('aura');
   heroes[1].buttons[2].click();
   check('christmas');
   assert.deepEqual(writes, [['aether.welcome-theme', 'christmas']]);
@@ -798,7 +863,7 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
   toggles[2].emit('change');
   check('winter');
   assert.deepEqual(writes.at(-1),['aether.workspace-wallpaper','1']);
-  for (const theme of ['rain','aurora','sakura','ocean','meteors','daylight']) {
+  for (const theme of ['rain','aurora','sakura','ocean','meteors','daylight','dunes','fireflies','orbit']) {
     settings.value = theme;
     settings.emit('change');
     check(theme);

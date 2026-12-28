@@ -114,6 +114,10 @@
 [data-theme="meteors"] {--swatch: linear-gradient(145deg, #180f40, #674597 62%, #e79597);}
 [data-theme="daylight"] {--swatch: linear-gradient(160deg, #55a8ff, #f59872 66%, #7a4875);}
 
+[data-theme="dunes"] {--swatch: linear-gradient(155deg, #eab286, #a75265 53%, #39243b);}
+[data-theme="fireflies"] {--swatch: radial-gradient(ellipse at 60% 45%, #b9d98b66, transparent 50%), linear-gradient(145deg, #2f7460, #092a2e 65%);}
+[data-theme="orbit"] {--swatch: radial-gradient(ellipse at 72% 30%, #d4ade5, #825db1 20%, transparent 22%), linear-gradient(145deg, #0b183b, #5b3b75);}
+
 .welcome-themes {
   position: absolute;
   top: 16px;
@@ -150,11 +154,11 @@
 .welcome-themes[open] summary svg {transform: rotate(180deg);}
 .theme-menu {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
   padding: 10px;
   box-sizing: border-box;
-  width: min(305px, 100cqw - 20px);
+  width: min(364px, 100cqw - 20px);
   max-height: calc(100cqh - 58px);
   overflow: auto;
   position: absolute;
@@ -175,7 +179,10 @@
   color: #fff;
   background: linear-gradient(#0813271f, #081327a3), var(--swatch);
 }
-.welcome-themes button:hover:enabled {filter: brightness(1.25);}
+.welcome-themes button:hover:enabled {
+  background: linear-gradient(#0813271f, #081327a3), var(--swatch);
+  filter: brightness(1.18);
+}
 .welcome-themes button[aria-pressed="true"] {box-shadow: inset 0 0 0 2px #e6f6ff;}
 .welcome-themes svg {width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round; stroke-linejoin: round;}
 .welcome-themes button svg {width: 19px; height: 19px;}
@@ -278,6 +285,33 @@
   --accent: #97f4e6;
   --surface-control: #194457;
 }
+.welcome-hero[data-theme="dunes"]:not([data-session-closed="true"]) .welcome-card {
+  background: linear-gradient(145deg, #432a39f5, #281f31f5);
+  border-color: #ffd2a65c;
+  --accent: #ffd4a6;
+  --muted: #ddc3b7;
+  --surface-control: #603b48;
+  --surface-control-hover: #744954;
+  --panel: #3b2939;
+}
+.welcome-hero[data-theme="fireflies"]:not([data-session-closed="true"]) .welcome-card {
+  background: linear-gradient(145deg, #143b35f5, #10282af5);
+  border-color: #d5eeab55;
+  --accent: #def3ab;
+  --muted: #bcd8c6;
+  --surface-control: #285147;
+  --surface-control-hover: #356658;
+  --panel: #183a34;
+}
+.welcome-hero[data-theme="orbit"]:not([data-session-closed="true"]) .welcome-card {
+  background: linear-gradient(145deg, #322b52f5, #1c2039f5);
+  border-color: #d3b8f15c;
+  --accent: #dfc3ff;
+  --muted: #c8bedf;
+  --surface-control: #4c406c;
+  --surface-control-hover: #5c4d80;
+  --panel: #302940;
+}
 .welcome-hero[data-theme="christmas"]:not([data-session-closed="true"]) .welcome-card {
   background: linear-gradient(145deg, #113439f7, #0e202bf5);
   --accent: #ffdc96;
@@ -339,3 +373,7 @@ body:has(dialog:modal) .welcome-landscape * {animation-play-state: paused;}
   .welcome-themes button {padding: 6px 8px; gap: 4px;}
   .welcome-startup-toggle {font-size: 11px;}
 }
+
+.welcome-themes button:focus-visible {outline: 2px solid #e6f6ff; outline-offset: 2px;}
+.welcome-themes button[data-preview="true"] {box-shadow: inset 0 0 0 1px #cceaffaa;}
+@container (max-width: 360px) { .theme-menu {grid-template-columns: repeat(3, minmax(0, 1fr));} }

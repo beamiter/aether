@@ -498,8 +498,149 @@ function aura({c,w,h,s,pointer}) {
   c.globalCompositeOperation='source-over';
 }
 
-const backgrounds = {rain:skyline, aurora:polarSky, sakura, ocean:reef, meteors:starField, daylight:day};
-const effects = {aura, winter:snow, christmas:snow, rain, aurora, sakura:petals, ocean, meteors, daylight:clouds};
+function dunes({c,w,h,s}) {
+  sky(c,w,h,['#241a38','#9f4a59','#f3a16d','#78334d']);
+  glow(c,w*.79,h*.27,h*.42,'#ffc49270');
+  disc(c,w*.79,h*.27,43*s,'#ffedbb');
+  // Long, thin haze catches the last sunlight without covering the sky.
+  for(let i=0;i<19;i++) {
+    const x=w*noise(i+32),y=h*(.19+.34*noise(i+107));
+    const length=w*(.045+.18*noise(i+258));
+    const haze=stops(c.createLinearGradient(x-length,y,x+length,y),['#ffdcad00','#ffdcad2b','#ffdcad00']);
+    stroke(c,x-length,y,x+length,y,(.45+noise(i+318)*.65)*s,haze);
+  }
+  ridges(c,w,h,.53,.038,'#bf6c66',25);
+  const palettes=[['#ffb17b','#c36e6b','#eba074','#a85960'],
+    ['#e68c69','#bd6062','#ffac73','#a4535d'],
+    ['#b65760','#f4986b','#9b4c5b','#743649'],
+    ['#733447','#bd5f56','#e99162','#57283f'],
+    ['#44243c','#a65450','#713449','#352039']];
+  for (let layer=0;layer<5;layer++) {
+    const height=x=>h*(.59+layer*.105+sin(x*5.3+layer*1.8)*(.065+layer*.008));
+    c.fillStyle=stops(c.createLinearGradient(0,0,w,0),palettes[layer]);
+    c.beginPath();c.moveTo(-1,h+1);
+    for (let i=0;i<=96;i++) c.lineTo(i*w/96,height(i/96));
+    c.lineTo(w+1,h+1);c.closePath();c.fill();
+    c.strokeStyle=stops(c.createLinearGradient(0,0,w,0),['#ffd19a14','#ffca8e8c','#ffd19a14','#ffd7a952']);
+    c.lineWidth=(layer<2?.65:.9)*s;
+    c.beginPath();
+    for(let i=0;i<=96;i++) {
+      const x=i/96;
+      if(i===0)c.moveTo(x*w,height(x));else c.lineTo(x*w,height(x));
+    }
+    c.stroke();
+  }
+}
+
+function sand({c,w,h,s,t,work,pointer}) {
+  for (let i=0;i<(work?30:72);i++) {
+    const depth=noise(i+17), speed=12+depth*21;
+    const [x,y]=scatter(wrap(noise(i)*w+t*speed*s,w+30)-15,
+      h*(.53+.45*noise(i+83))+sin(t*.37+i)*3*s,pointer,110*s);
+    stroke(c,x,y,x+(2+depth*8)*s,y-.5*s,(.45+depth*.5)*s,'#ffd4ab'+Math.round(35+depth*58).toString(16).padStart(2,'0'));
+  }
+}
+
+function forest({c,w,h,s}) {
+  sky(c,w,h,['#061b26','#16433e','#426d54','#092a2a']);
+  glow(c,w*.56,h*.52,h*.48,'#96c69a42');
+  glow(c,w*.76,h*.19,78*s,'#d4eabb45');
+  disc(c,w*.76,h*.19,21*s,'#d9edca');
+  for (let layer=0;layer<3;layer++) {
+    const color=['#174c46','#103d38','#082c2d'][layer];
+    for (let i=0;i<16;i++) {
+      const side=i<8?i/30:1-(15-i)/30;
+      const x=w*side+(noise(i+layer*80)-.5)*18*s;
+      const base=h*(.83+layer*.07), top=h*(.06+noise(i+68)*.27+layer*.015);
+      const radius=(15+layer*11)*s;
+      stroke(c,x,base,x,top,(4+layer*2)*s,color);
+      for (let j=0;j<8;j++) {
+        const y=top+j*(base-top)*.085;
+        const bottom=y+(base-top)*.27;
+        c.fillStyle=color;c.beginPath();c.moveTo(x,y);
+        c.lineTo(x-radius*(.6+j*.17),bottom);
+        c.lineTo(x+radius*(.6+j*.17),bottom);c.closePath();c.fill();
+      }
+    }
+  }
+  for(let i=0;i<3;i++) {
+    const mist=c.createLinearGradient(0,h*(.57+i*.1),0,h*(.8+i*.1));
+    stops(mist,['#99d4a900','#a4dbb51b','#99d4a900']);
+    c.fillStyle=mist;c.fillRect(0,h*(.57+i*.1),w,h*.23);
+  }
+  ridges(c,w,h,.98,.055,'#062526',38);
+}
+
+function fireflies({c,w,h,s,t,work,pointer}) {
+  for(let i=0;i<(work?24:58);i++) {
+    const z=noise(i+27);
+    const [x,y]=scatter(w*(.07+.86*noise(i))+sin(t*(.2+z*.15)+i)*16*s,
+      h*(.27+.65*noise(i+48))+cos(t*.29+i)*12*s,pointer,100*s);
+    const pulse=.25+.75*(.5+.5*sin(t*(.8+z*.6)+i*2.7))**2;
+    c.globalAlpha=pulse;
+    glow(c,x,y,(9+z*10)*s,'#dfff784d');
+    disc(c,x,y,(.75+z*.75)*s,'#efffb7');
+  }
+  c.globalAlpha=1;
+}
+
+function ring(c,x,y,rx,ry,start,end,color,width) {
+  c.strokeStyle=color;c.lineWidth=width;
+  c.beginPath();c.ellipse(x,y,rx,ry,-.35,start,end);c.stroke();
+}
+
+function orbitSky({c,w,h,s}) {
+  sky(c,w,h,['#080f2c','#26214b','#49334e','#111b34']);
+  glow(c,w*.76,h*.3,h*.55,'#7956c03b');
+  glow(c,w*.18,h*.62,h*.6,'#3d68ac25');
+  stars(c,w,h*.88,190);
+  const x=w*.78,y=h*.29,r=min(w*.19,h*.18);
+  const rings=[
+    [1.55,.43,'#a683ca7a',1.1], [1.67,.465,'#c9a1efb0',3.2],
+    [1.76,.49,'#f0caffb5',1.4], [1.84,.515,'#b88ce1a0',2.4],
+    [1.94,.545,'#c9a5e54d',.65], [2.05,.58,'#c9a5e535',.55],
+  ];
+  // Draw the whole ring system behind the opaque planet, then its near arc.
+  for(const [rx,ry,color,width] of rings)ring(c,x,y,r*rx,r*ry,0,turn,color,width*s);
+  const gradient=stops(c.createLinearGradient(x-r,y-r,x+r,y+r),['#edc3f0','#b58bd9','#71579e','#28335b']);
+  disc(c,x,y,r,gradient);
+  c.save();c.beginPath();c.arc(x,y,r,0,turn);c.clip();
+  c.translate(x,y);c.rotate(-.35);
+  for(let i=0;i<24;i++) {
+    const top=-r+i*r/12;
+    const band=stops(c.createLinearGradient(-r,top,r,top+r*.06),['#f5d6ff00',i%3?'#f5d6ff13':'#48285325','#e9c3ff05']);
+    c.fillStyle=band;c.fillRect(-r,top,r*2,r*(.025+noise(i+86)*.05));
+  }
+  c.restore();
+  glow(c,x-r*.38,y-r*.47,r*.53,'#ffe1ff26');
+  for(const [rx,ry,color,width] of rings)ring(c,x,y,r*rx,r*ry,0,PI,color,width*s);
+  const mx=w*.16,my=h*.66,mr=min(w*.027,h*.049);
+  glow(c,mx,my,mr*3.2,'#83b6ff42');
+  disc(c,mx,my,mr,'#ceddff');
+  disc(c,mx-mr*.09,my+mr*.055,mr*.98,'#202649');
+  ridges(c,w,h,.92,.06,'#24243f',43);
+  ridges(c,w,h,1.02,.07,'#101d30',12);
+}
+
+function orbit({c,w,h,s,t,work,pointer}) {
+  const center=[w*.78,h*.29],radius=min(w*.19,h*.18);
+  for(let i=0;i<(work?18:36);i++) {
+    const a=t*(.045+noise(i)*.04)+i*2.4;
+    const [x,y]=scatter(w*noise(i+51)+sin(a)*5*s,h*(.08+.76*noise(i+208)),pointer,115*s);
+    c.globalAlpha=.2+.6*(.5+.5*sin(t*.7+i));
+    disc(c,x,y,(.5+noise(i+14)*.7)*s,'#d4dcff');
+  }
+  c.globalAlpha=1;
+  for(let i=0;i<3;i++) {
+    const angle=t*(.07+i*.025)+i*2.1,rx=radius*(2.3+i*.38),ry=radius*(.65+i*.12);
+    const x=rx*cos(angle),y=ry*sin(angle);
+    const [px,py]=scatter(center[0]+x*cos(-.35)-y*sin(-.35),center[1]+x*sin(-.35)+y*cos(-.35),pointer,115*s);
+    glow(c,px,py,8*s,'#cec7ff52');disc(c,px,py,1.25*s,'#eee9ff');
+  }
+}
+
+const backgrounds = {rain:skyline, aurora:polarSky, sakura, ocean:reef, meteors:starField, daylight:day, dunes, fireflies:forest, orbit:orbitSky};
+const effects = {aura, winter:snow, christmas:snow, rain, aurora, sakura:petals, ocean, meteors, daylight:clouds, dunes:sand, fireflies, orbit};
 
 export function drawScene(c, theme, w, h, t, work, pointer, hour) {
   const frame={c,w,h,t,work,pointer,hour,s:min(1.65,max(.53,min(w*.77,h)/600))};
