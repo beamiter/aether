@@ -164,6 +164,55 @@ test('one clock serves SVG and canvas and drops its wakeups and hidden buffers',
   assert.ok(canvases.every(c => c.width===0 && c.height===0));
 });
 
+test('manual motion preference freezes all scenes without a periodic wakeup and resumes the phase', t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  for (const id of ['workspace-wallpaper', 'startup-welcome']) {
+    const {tasks,document,win,reduced,resize,refresh,next,pulse,surface}=sceneClock(id);
+    resize(720);
+    now += 100; next();
+    const phase = pulse.currentTime;
+    assert.ok(phase > 0);
+    refresh.setMotion(false);
+    assert.equal(tasks.size,0);
+    assert.equal(pulse.currentTime,phase);
+    surface.dataset.theme='rain';refresh();
+    assert.equal(tasks.size,0);
+    assert.equal(pulse.currentTime,phase,'theme changes retain the frozen phase');
+    noteWallpaperActivity();document.dispatchEvent(new Event('keydown'));
+    win.dispatchEvent(new Event('blur'));win.dispatchEvent(new Event('focus'));
+    assert.equal(tasks.size,0,'input and focus cannot undo the user preference');
+    now += 5000;
+    refresh.setMotion(true);
+    assert.equal(pulse.currentTime,phase,'resume excludes paused wall time');
+    assert.equal(tasks.size,1);
+    now += 40;next();
+    assert.ok(pulse.currentTime>phase && pulse.currentTime<phase+100);
+    reduced.matches=true;reduced.dispatchEvent(new Event('change'));
+    refresh.setMotion(false);refresh.setMotion(true);
+    assert.equal(tasks.size,0,'resume respects system reduced motion');
+    document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+    reduced.matches=false;reduced.dispatchEvent(new Event('change'));
+    refresh.setMotion(false);refresh.setMotion(true);
+    assert.equal(tasks.size,0,'resume respects document visibility');
+  }
+});
+
+test('paused Daylight retains one minute wakeup and drops it while unfocused', () => {
+  const {tasks,win,surface,resize,refresh,pulse}=sceneClock('workspace-wallpaper');
+  surface.dataset.theme='daylight';resize(720);refresh.setMotion(false);
+  assert.equal(tasks.size,1);
+  const phase=pulse.currentTime;
+  const [id,update]=tasks.entries().next().value;
+  tasks.delete(id);update();
+  assert.equal(tasks.size,1);
+  assert.equal(pulse.currentTime,phase);
+  win.dispatchEvent(new Event('blur'));
+  assert.equal(tasks.size,0);
+  win.dispatchEvent(new Event('focus'));
+  assert.equal(tasks.size,1);
+});
+
 test('hidden startup scenes allocate layers only on first paint, then reuse them', () => {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const template = html.split('<template id="welcome-decoration">')[1].split('</template>')[0];

@@ -109,7 +109,9 @@ export function installWallpapers(document, surfaces, decoration) {
   const win = document.defaultView;
   if (!win?.ResizeObserver) {
     if (decoration) for (const surface of surfaces) surface.prepend(decoration.cloneNode(true));
-    return () => {};
+    const refresh = () => {};
+    refresh.setMotion = enabled => document.documentElement?.toggleAttribute('data-wallpaper-paused', !enabled);
+    return refresh;
   }
   const scenes = surfaces.map(surface => makeScene(document, surface, decoration));
   const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -117,6 +119,7 @@ export function installWallpapers(document, surfaces, decoration) {
   let timer, raf, last, due, slowUntil = 0, misses = 0, time = 0;
   let typingUntil = 0;
   let focused = document.hasFocus();
+  let motion = true;
   function updatePointer(dt) {
     const amount = 1 - Math.exp(-dt/115);
     if (target) {
@@ -168,8 +171,8 @@ export function installWallpapers(document, surfaces, decoration) {
     win.clearTimeout(timer);
     active = scenes.filter(scene => scene.visible());
     const paused = document.hidden || !focused || !!document.querySelector('dialog:modal');
-    document.documentElement.toggleAttribute('data-wallpaper-paused', paused);
-    if (paused || reduced.matches || !active.length) target = pointer = null;
+    document.documentElement.toggleAttribute('data-wallpaper-paused', paused || !motion || reduced.matches);
+    if (paused || !motion || reduced.matches || !active.length) target = pointer = null;
     animations = [];
     if (!active.length || document.hidden) return;
     // Sample CSS keyframes (breathing aura, walking deer) on the same
@@ -183,7 +186,7 @@ export function installWallpapers(document, surfaces, decoration) {
       }
     }
     paint();
-    if (!paused && !reduced.matches) {
+    if (!paused && motion && !reduced.matches) {
       last = due = performance.now();
       raf = win.requestAnimationFrame(tick);
     } else if (!paused && active.some(scene => scene.surface.dataset.theme === 'daylight')) {
@@ -214,10 +217,16 @@ export function installWallpapers(document, surfaces, decoration) {
   for (const name of ['keydown','beforeinput']) document.addEventListener(name, typing, passive);
   document.addEventListener('wheel', noteWallpaperActivity, passive);
   document.addEventListener('pointermove', event => {
-    if (focused && !reduced.matches && active.length && event.pointerType !== 'touch') {
+    if (focused && motion && !reduced.matches && active.length && event.pointerType !== 'touch') {
       target = {x:event.clientX, y:event.clientY};
     }
   }, passive);
   document.addEventListener('pointerleave', () => { target = null; });
+  refresh.setMotion = enabled => {
+    enabled = enabled === true;
+    if (motion === enabled) return;
+    motion = enabled;
+    refresh();
+  };
   return refresh;
 }

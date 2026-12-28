@@ -39,9 +39,11 @@ test('unavailable or changed sources never replace the clipboard',async()=>{
 test('productivity actions are discoverable by Chinese names without added keybindings',()=>{
   const actions=[{id:'edit:copy_directory',label:'Copy current directory'},
     {id:'wallpaper:toggle',label:'Toggle workspace wallpaper'},{id:'wallpaper:next',label:'Next wallpaper'},
-    {id:'wallpaper:previous',label:'Previous wallpaper'}];
+    {id:'wallpaper:previous',label:'Previous wallpaper'},
+    {id:'wallpaper:motion',label:'Toggle wallpaper animation'}];
   for(const [term,id] of [['复制当前目录','edit:copy_directory'],['复制工作目录','edit:copy_directory'],
-    ['切换壁纸','wallpaper:toggle'],['下一张壁纸','wallpaper:next'],['上一张壁纸','wallpaper:previous']]){
+    ['切换壁纸','wallpaper:toggle'],['下一张壁纸','wallpaper:next'],['上一张壁纸','wallpaper:previous'],
+    ['切换壁纸动画','wallpaper:motion'],['壁纸动画','wallpaper:motion']]){
     assert.equal(paletteMatches(term,actions,()=>[])[0].id,id);
   }
 });

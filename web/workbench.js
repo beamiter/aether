@@ -34,10 +34,18 @@ export function installWelcomeThemes(document, {read, write}) {
   const buttons = heroes.flatMap(hero => [...hero.querySelectorAll('.welcome-themes button')]);
   const settings = document.getElementById('workspace-theme');
   const toggles = document.querySelectorAll('.keep-wallpaper');
+  const motionToggles = document.querySelectorAll('.animate-wallpaper');
   // Restrict transparency to the actual live grids. In-place history, cursor
   // glyphs, previews of saved sessions and image canvases retain their own paper.
   const grids = document.querySelectorAll('#terminal-panes > section > .viewport > canvas, #active-pane .terminal-surface > canvas[tabindex]');
-  const key = 'aether.welcome-theme', keepKey = 'aether.workspace-wallpaper';
+  const key = 'aether.welcome-theme', keepKey = 'aether.workspace-wallpaper', motionKey = 'aether.wallpaper-animation';
+  let motion = read(motionKey) !== '0';
+  function setMotion(enabled) {
+    motion = enabled;
+    for (const toggle of motionToggles) toggle.checked = enabled;
+    refresh.setMotion(enabled);
+  }
+  setMotion(motion);
   let paper, selected, candidate, previewing = false, composing = false;
   document.addEventListener('compositionstart', () => { composing = true; }, true);
   document.addEventListener('compositionend', () => { composing = false; }, true);
@@ -153,6 +161,12 @@ export function installWelcomeThemes(document, {read, write}) {
       write(keepKey, toggle.checked ? '1' : '0');
     });
   }
+  for (const toggle of motionToggles) {
+    toggle.addEventListener('change', () => {
+      setMotion(toggle.checked);
+      write(motionKey, motion ? '1' : '0');
+    });
+  }
   for (const button of buttons) {
     // Keep the live PTY/IME focused on pointer activation. Keyboard users
     // can still tab through the group and activate buttons normally.
@@ -172,6 +186,11 @@ export function installWelcomeThemes(document, {read, write}) {
     keep(wallpaper.hidden);
     write(keepKey, wallpaper.hidden ? '0' : '1');
     return !wallpaper.hidden;
+  };
+  setWallpaperPalette.toggleWallpaperMotion = () => {
+    setMotion(!motion);
+    write(motionKey, motion ? '1' : '0');
+    return motion;
   };
   setWallpaperPalette.cycleWallpaper = step => {
     const themes = [...new Set(buttons.map(button => button.dataset.theme))];
@@ -505,6 +524,7 @@ export function installWorkbench(document, options) {
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
     }, showTool, closeCenter, toggleChat, setWallpaperPalette,
     toggleWallpaper:()=>setWallpaperPalette?.toggleWallpaper(),
+    toggleWallpaperMotion:()=>setWallpaperPalette?.toggleWallpaperMotion(),
     cycleWallpaper:step=>setWallpaperPalette?.cycleWallpaper(step), layout:layout.layout,
     setAlternateScreen:layout.setAlternateScreen,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},

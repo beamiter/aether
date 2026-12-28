@@ -36,6 +36,7 @@ const terminalAliases = new Map([
   ['font:zoom_reset', '重置字体', '重置字号', '恢复字号'],
   ['edit:copy_directory', '复制当前目录', '复制工作目录', '复制目录'],
   ['wallpaper:toggle', '切换壁纸', '切换工作区壁纸', '显示壁纸', '隐藏壁纸'],
+  ['wallpaper:motion', '切换壁纸动画', '壁纸动画'],
   ['wallpaper:next', '下一张壁纸', '下一个壁纸'],
   ['wallpaper:previous', '上一张壁纸', '上一个壁纸'],
   ['ui:settings', '设置', '打开设置', '终端设置'],

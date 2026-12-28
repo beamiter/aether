@@ -421,45 +421,64 @@ export function daylightPalette(hour) {
   }).join(''));
 }
 
-function daylightPosition(hour) {
-  const night = unit((abs(hour-12)-6.1)/1.45);
-  const arc = unit((hour-5.7)/13.2);
-  const sunX = .09+.82*arc;
-  const moonX = .5+sin(hour*PI/12)*.34;
-  return {night, arc, sunX, moonX};
+// Opposite arcs with complementary brightness across each horizon.
+// Both lights remain above their own reflections during twilight.
+function daylightPosition(hour,w,h) {
+  const phase = (hour-12)*PI/12;
+  const east = sin(phase), up = cos(phase);
+  const f = unit(.5 + 3*up);
+  const sun = f*f*(3-2*f);
+  const span = min(h,w*.85);
+  return {
+    night: unit((abs(hour-12)-6.1)/1.45),
+    lights: [
+      {x:w*(.5+.36*east), y:h*(.55-.4*up), r:span*.057, strength:sun,
+        halo:'#ffe9afb0', disc:'#fff2c1', glint:'#ffeab182'},
+      {x:w*(.5-.36*east), y:h*(.55+.4*up), r:span*.042, strength:1-sun,
+        halo:'#bbdeff9a', disc:'#d4e7ff', glint:'#b7cfff52'},
+    ],
+  };
 }
 
 function day(frame) {
   const {c,w,h,s,hour} = frame;
   const [top,mid,bottom,rock,paper] = daylightPalette(hour);
   sky(c,w,h,[top,mid,bottom,bottom]);
-  const {night,arc,sunX,moonX} = daylightPosition(hour);
-  c.globalAlpha = night;
-  stars(c,w,h*.6,198);
-  c.globalAlpha = 1;
-  // Short winter arc from the left shore at dawn to the right at dusk.
-  const sunY = h*(.56-.43*sin(arc*PI));
-  c.globalAlpha=1-night;
-  glow(c,sunX*w,sunY,220*s,'#ffe9afb0');
-  disc(c,sunX*w,sunY,43*s,'#fff2c1');
-  c.globalAlpha=1;
-  if (night>.4) {
-    c.globalAlpha=(night-.4)/.6;
-    const moonY=h*(.13+.24*abs(moonX-.5));
-    glow(c,moonX*w,moonY,110*s,'#bbdeff9a');
-    disc(c,moonX*w,moonY,31*s,'#d4e7ff');
-    c.globalAlpha=1;
+  const {night, lights} = daylightPosition(hour,w,h);
+  if (night>0) {
+    c.globalAlpha = night;
+    stars(c,w,h*.6,198);
   }
+  for (const light of lights) {
+    if (!light.strength) continue;
+    c.globalAlpha = light.strength;
+    glow(c,light.x,light.y,light.r*5.5,light.halo);
+    disc(c,light.x,light.y,light.r,light.disc);
+  }
+  c.globalAlpha=1;
   ridges(c,w,h,.67,.095,rock+'90',11);
   ridges(c,w,h,.72,.14,rock,33);
   ridges(c,w,h,.78,.13,paper,12);
   const water = stops(c.createLinearGradient(0,h*.74,0,h),[mid,rock,paper]);
   lake(frame,.74,water,paper+'30');
+  // Leave the dense, tapered reflection in the minute-cached backdrop.
+  for (const light of lights) {
+    if (!light.strength) continue;
+    for (let i=0; i<44; i++) {
+      const depth=noise(i+338);
+      const x=light.x+(noise(i+432)-.5)*min(w,h*1.7)*(.045+.15*depth);
+      const y=h*(.745+depth*.15);
+      const half=light.r*(.075+.32*noise(i+482));
+      c.globalAlpha=light.strength*(.95-.63*depth);
+      stroke(c,x-half,y,x+half,y,(1+depth)*s,light.glint);
+    }
+  }
+  c.globalAlpha=1;
   ridges(c,w,h,1.06,.12,paper,7);
 }
 
 function clouds({c,w,h,t,s,pointer,hour,work}) {
-  const {night,sunX,moonX} = daylightPosition(hour);
+  const {night,lights} = daylightPosition(hour,w,h);
   const pull = pointer ? (pointer.x/w-.5)*pointer.strength*44*s : 0;
   for (let i=0,n=particles(work,w,h,8); i<n; i++) {
     const x=wrap(w*noise(i)+t*(6+i*.3)+180,w+360)-180;
@@ -477,15 +496,19 @@ function clouds({c,w,h,t,s,pointer,hour,work}) {
   c.globalAlpha = night;
   if(night>0)stars(c,w,h*.6,particles(work,w,h,64),t);
   c.globalAlpha=1;
-  // The sun and moon cast a rippled path across the lake.
-  for (let i=0,n=particles(work,w,h,70); i<n; i++) {
-    const r = noise(i+319);
-    const cx = night>.5 ? moonX : sunX;
-    const x = w*cx+s*((noise(i+732)-.5)*(54+91*r)+sin(i+t*1.2)*9);
-    const y = h*(.742+.15*r);
-    const length = (3+22*noise(i)) * s;
-    stroke(c,x-length,y,x+length,y,1.5*s,night>.5 ? '#b7cfff52' : '#ffeab182');
+  // Only a sparse layer of glints moves with the water.
+  for (const light of lights) {
+    if (!light.strength) continue;
+    c.globalAlpha=light.strength;
+    for (let i=0,n=particles(work,w,h,22); i<n; i++) {
+      const r = noise(i+319);
+      const x = light.x+light.r*((noise(i+732)-.5)*(1.4+2*r)+sin(i+t*1.2)*.18);
+      const y = h*(.742+.15*r);
+      const length = (.09+.55*noise(i))*light.r;
+      stroke(c,x-length,y,x+length,y,1.5*s,light.glint);
+    }
   }
+  c.globalAlpha=1;
   for (let i=0,n=particles(work,w,h,30); i<n; i++) {
     const x=wrap(w*noise(i)+sin(i+t*.47)*13,w);
     const y=h*(.75+.14*noise(i+72));

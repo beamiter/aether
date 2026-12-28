@@ -737,13 +737,13 @@ test('chat has an independent width and gives the inspector priority without squ
 });
 
 test('welcome backgrounds switch both heroes and restore independently of shell preferences', () => {
-  function open(saved, keep) {
+  function open(saved, keep, motion) {
     const heroes = ['terminal-empty', 'startup-welcome'].map(id => ({
       id, dataset: {}, prepend(nodes) { if (nodes.length) this.buttons = nodes; },
       querySelectorAll() { return this.buttons; },
     }));
     const wallpaper = {dataset:{}, prepend(nodes) { assert.deepEqual(nodes, []); }};
-    const toggles = [events(), events(), events()], settings = events();
+    const toggles = [events(), events(), events()], motionToggles = [events()], settings = events();
     Object.defineProperty(settings,'selectedOptions',{get:()=>[{textContent:settings.value}]});
     const template = {content: {cloneNode: () => ['aura', 'winter', 'christmas', 'rain', 'aurora', 'sakura', 'ocean', 'meteors', 'daylight', 'dunes', 'fireflies', 'orbit'].map(theme => ({
       dataset: {theme},
@@ -761,11 +761,12 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
         querySelectorAll:()=>hero.buttons};
     });
     document={...events(),querySelector:()=>document.modal??null,querySelectorAll: selector => selector === '.welcome-hero' ? heroes :
-      selector === '.keep-wallpaper' ? toggles : selector==='details.welcome-themes'?pickers:[],
+      selector === '.keep-wallpaper' ? toggles : selector === '.animate-wallpaper' ? motionToggles : selector==='details.welcome-themes'?pickers:[],
       getElementById: id => fields[id]};
     const controller = installWelcomeThemes(document, {
       read(key) {
         if (key === 'aether.workspace-wallpaper') return keep;
+        if (key === 'aether.wallpaper-animation') return motion;
         assert.equal(key, 'aether.welcome-theme');
         return saved;
       },
@@ -781,8 +782,21 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
         assert.deepEqual(hero.buttons.filter(b => b['aria-pressed'] === 'true').map(b => b.dataset.theme), [theme]);
       }
     };
-    return {check, heroes, writes, toggles, settings, pickers, document, controller};
+    return {check, heroes, writes, toggles, motionToggles, settings, pickers, document, controller};
   }
+  const paused = open('winter', '0', '0');
+  assert.equal(paused.motionToggles[0].checked, false);
+  paused.settings.value = 'rain';
+  paused.settings.emit('change');
+  paused.check('rain', false);
+  assert.equal(paused.motionToggles[0].checked, false);
+  assert.equal(paused.controller.toggleWallpaperMotion(), true);
+  paused.check('rain', false);
+  assert.deepEqual(paused.writes, [['aether.welcome-theme','rain'],['aether.wallpaper-animation','1']]);
+  paused.motionToggles[0].checked = false;
+  paused.motionToggles[0].emit('change');
+  assert.deepEqual(paused.writes.at(-1), ['aether.wallpaper-animation','0']);
+  assert.equal(open('winter').motionToggles[0].checked, true);
   const cycling = open('orbit','0');
   cycling.controller.cycleWallpaper(1);
   cycling.check('aura');

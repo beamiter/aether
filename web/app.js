@@ -5563,6 +5563,8 @@ const actions=[
   directoryCopy,
   {id:'wallpaper:toggle',label:'Toggle workspace wallpaper',
     run:()=>{status.textContent=workbench.toggleWallpaper()?'Workspace wallpaper enabled.':'Workspace wallpaper hidden.';}},
+  {id:'wallpaper:motion',label:'Toggle wallpaper animation',
+    run:()=>{status.textContent=workbench.toggleWallpaperMotion()?'Wallpaper animation enabled.':'Wallpaper animation paused.';}},
   {id:'wallpaper:next',label:'Next wallpaper',
     run:()=>{workbench.cycleWallpaper(1);status.textContent='Next wallpaper applied.';}},
   {id:'wallpaper:previous',label:'Previous wallpaper',

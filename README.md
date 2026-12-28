@@ -68,6 +68,14 @@ to the welcome screen. You can also switch scenes under **Settings →
 Wallpaper** and toggle **Keep wallpaper in terminal sessions** there, even
 if the welcome screen is disabled. Animation slows during typing and terminal
 output, and pauses when the window loses focus or a modal dialog opens.
+Clear **Animate wallpaper** in Settings to keep the welcome and workspace
+scenes still. **Toggle wallpaper animation** in the command palette does the
+same, also searchable as `切换壁纸动画` or `壁纸动画`. The preference is saved
+independently of the scene and visibility, with animation enabled by default.
+Resuming preserves the animation phase and respects reduced-motion settings.
+Daylight's local clock still updates once per minute while the window is active.
+At dawn and dusk, the reflections of the sun and moon fade in and out
+on opposite sides of the lake.
 
 The command palette also offers **Copy current directory**, **Toggle workspace
 wallpaper**, **Next wallpaper** and **Previous wallpaper**, even when the welcome
