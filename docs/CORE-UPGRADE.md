@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 147ff80 · 2026-12-28
+
+The session, bridge and desktop use `147ff80852e0f980259fd6b7aeeaee34ef7e8389` for paged terminal handoffs, shared search and history improvements. A pair of simultaneous pickers now verifies that both original provider processes survive each handoff.
+
 ## a7abb0a · 2026-12-27
 
 The session, bridge and desktop use `a7abb0a518740cd6cc74fc9d46b409c9a41b1fb8` for shared source previews, GTK dialog lifetime and exact search positions. Native desktop checks also cover foreground interrupts and resumed input.
