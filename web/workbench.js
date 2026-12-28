@@ -167,6 +167,22 @@ export function installWelcomeThemes(document, {read, write}) {
     paper = (r << 16) | (g << 8) | b;
     keep(!wallpaper.hidden);
   }
+  setWallpaperPalette.toggleWallpaper = () => {
+    restore();
+    keep(wallpaper.hidden);
+    write(keepKey, wallpaper.hidden ? '0' : '1');
+    return !wallpaper.hidden;
+  };
+  setWallpaperPalette.cycleWallpaper = step => {
+    const themes = [...new Set(buttons.map(button => button.dataset.theme))];
+    if (!themes.length) return;
+    const index = Math.max(0, themes.indexOf(selected));
+    const theme = themes[(index + step % themes.length + themes.length) % themes.length];
+    select(theme, true);
+    keep(true);
+    write(keepKey, '1');
+    return theme;
+  };
   return setWallpaperPalette;
 }
 
@@ -487,7 +503,9 @@ export function installWorkbench(document, options) {
   return {start(allowed, navigationOptions) {
       navigation.start(allowed, navigationOptions);
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
-    }, showTool, closeCenter, toggleChat, setWallpaperPalette, layout:layout.layout,
+    }, showTool, closeCenter, toggleChat, setWallpaperPalette,
+    toggleWallpaper:()=>setWallpaperPalette?.toggleWallpaper(),
+    cycleWallpaper:step=>setWallpaperPalette?.cycleWallpaper(step), layout:layout.layout,
     setAlternateScreen:layout.setAlternateScreen,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,

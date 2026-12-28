@@ -79,8 +79,14 @@ export function scatter(x, y, pointer, reach) {
   return [x + cos(a)*range, y + sin(a)*range];
 }
 
+// Keep the same deterministic samples as a pane grows or shrinks. Only
+// the animated overlay changes density, never the cached landscape.
+function particles(work,w,h,cap,welcome=cap) {
+  return work ? Math.ceil(cap*max(.25,min(1,w*h/(960*540)))) : welcome;
+}
+
 function snow({c,w,h,s,t,work,pointer}) {
-  const count = min(work ? 110 : 268, max(36, w*h/(work ? 7300 : 3400)));
+  const count = min(work ? 110 : 268, max(work ? 12 : 36, w*h/(work ? 7300 : 3400)));
   c.lineCap = 'round';
   for (let i = 0; i < count; i++) {
     const z = noise(i+148), a = (.38 + .22*z)*t + i;
@@ -160,14 +166,14 @@ function skyline({c,w,h,s}) {
 }
 
 function rain({c,w,h,s,t,work,pointer}) {
-  for (let i=0; i<(work ? 85 : 214); i++) {
+  for (let i=0, n=particles(work,w,h,85,214); i<n; i++) {
     const z = noise(i+374), rate = 128 + z*225;
     const y = wrap(noise(i+87)*h + t*rate, h+64) - 32;
     const x = wrap(noise(i)*w - y*.17 + w, w);
     const length = (12 + 26*z)*s;
     stroke(c,x,y,x-length*.17,y+length,.6+z,'#bce7ff50');
   }
-  for (let i=0; i<(work ? 42 : 104); i++) {
+  for (let i=0, n=particles(work,w,h,42,104); i<n; i++) {
     const z = noise(i+567);
     const v = t*(.4 + z*.83) + i;
     const [x,y] = scatter(w*noise(i+112), wrap(h*noise(i+34) + 7*(v - sin(v)), h+80)-40, pointer, 85*s);
@@ -215,7 +221,7 @@ function polarSky(frame) {
 function aurora({c,w,h,t,pointer,work}) {
   // A curtain of overlapping luminous folds with a moving low edge. Sample
   // fewer folds on a terminal, and draw the reflection with the same phase.
-  const steps = work ? 124 : 246;
+  const steps = work ? max(44,min(124,Math.ceil(w/8))) : 246;
   const width = w/steps;
   const px = pointer ? pointer.x/w : .5;
   c.globalCompositeOperation = 'lighter';
@@ -300,7 +306,7 @@ function sakura(frame) {
 }
 
 function petals({c,w,h,s,t,pointer,work}) {
-  for(let i=0;i<(work ? 29 : 69);i++){
+  for (let i=0, n=particles(work,w,h,29,69); i<n; i++){
     const z = noise(i+82);
     const a = t*(.6 + z*.48)+i;
     const [x,y] = scatter(wrap(w*noise(i)+t*17+sin(a)*28*s,w+48)-24,
@@ -333,13 +339,13 @@ function ocean({c,w,h,s,t,pointer,work}) {
     c.beginPath(); c.moveTo(x,0); c.lineTo(x+20*s,0);
     c.lineTo(x-drift+90*s,h*.86); c.lineTo(x-drift-25*s,h*.86); c.fill();
   }
-  for(let i=0; i<(work ? 32 : 72); i++) {
+  for (let i=0, n=particles(work,w,h,32,72); i<n; i++) {
     const z=noise(i+681), r=(.7+z**4*5)*s;
     const [x,y]=scatter(w*noise(i+933)+sin(i+t*.82)*9*s,wrap(h*noise(i)-t*(11+18*z),h+26)-13,pointer,104*s);
     c.beginPath(); c.arc(x,y,r,0,turn); c.strokeStyle='#befeff64'; c.lineWidth=s; c.stroke();
     disc(c,x-.32*r,y-.36*r,r*.18,'#cbfffadb');
   }
-  for(let i=0; i<21; i++) {
+  for(let i=0,n=particles(work,w,h,21); i<n; i++) {
     const z=noise(i+19);
     const [x,y]=scatter(wrap(w*noise(i)+t*(26+12*z)*s,w+92)-46,
       h*(.48+.18*sin(.23*i)+.084*noise(i+2)) + 4*sin(t*1.8+i),pointer,140*s);
@@ -366,9 +372,9 @@ function starField({c,w,h,s}) {
   ridges(c,w,h,1.07,.17,'#080d23',11);
 }
 
-function meteors({c,w,h,s,t,pointer}) {
-  stars(c,w,h*.64,60,t);
-  for(let i=0;i<7;i++) {
+function meteors({c,w,h,s,t,pointer,work}) {
+  stars(c,w,h*.64,particles(work,w,h,60),t);
+  for(let i=0,n=particles(work,w,h,7);i<n;i++) {
     const speed = (t + .8*i)/(3.4+noise(i)*3);
     const step = Math.floor(speed), progress = speed-step;
     if(progress>.53) continue;
@@ -452,10 +458,10 @@ function day(frame) {
   ridges(c,w,h,1.06,.12,paper,7);
 }
 
-function clouds({c,w,h,t,s,pointer,hour}) {
+function clouds({c,w,h,t,s,pointer,hour,work}) {
   const {night,sunX,moonX} = daylightPosition(hour);
   const pull = pointer ? (pointer.x/w-.5)*pointer.strength*44*s : 0;
-  for (let i=0; i<8; i++) {
+  for (let i=0,n=particles(work,w,h,8); i<n; i++) {
     const x=wrap(w*noise(i)+t*(6+i*.3)+180,w+360)-180;
     const y=h*(.12+.33*noise(i+28));
     c.fillStyle='#fff5df14';
@@ -469,10 +475,10 @@ function clouds({c,w,h,t,s,pointer,hour}) {
     }
   }
   c.globalAlpha = night;
-  stars(c,w,h*.6,64,t);
+  if(night>0)stars(c,w,h*.6,particles(work,w,h,64),t);
   c.globalAlpha=1;
   // The sun and moon cast a rippled path across the lake.
-  for (let i=0; i<70; i++) {
+  for (let i=0,n=particles(work,w,h,70); i<n; i++) {
     const r = noise(i+319);
     const cx = night>.5 ? moonX : sunX;
     const x = w*cx+s*((noise(i+732)-.5)*(54+91*r)+sin(i+t*1.2)*9);
@@ -480,7 +486,7 @@ function clouds({c,w,h,t,s,pointer,hour}) {
     const length = (3+22*noise(i)) * s;
     stroke(c,x-length,y,x+length,y,1.5*s,night>.5 ? '#b7cfff52' : '#ffeab182');
   }
-  for (let i=0; i<30; i++) {
+  for (let i=0,n=particles(work,w,h,30); i<n; i++) {
     const x=wrap(w*noise(i)+sin(i+t*.47)*13,w);
     const y=h*(.75+.14*noise(i+72));
     stroke(c,x,y,x+26*s,y,s,'#f0eff454');
@@ -533,7 +539,7 @@ function dunes({c,w,h,s}) {
 }
 
 function sand({c,w,h,s,t,work,pointer}) {
-  for (let i=0;i<(work?30:72);i++) {
+  for (let i=0, n=particles(work,w,h,30,72); i<n; i++) {
     const depth=noise(i+17), speed=12+depth*21;
     const [x,y]=scatter(wrap(noise(i)*w+t*speed*s,w+30)-15,
       h*(.53+.45*noise(i+83))+sin(t*.37+i)*3*s,pointer,110*s);
@@ -572,7 +578,7 @@ function forest({c,w,h,s}) {
 }
 
 function fireflies({c,w,h,s,t,work,pointer}) {
-  for(let i=0;i<(work?24:58);i++) {
+  for (let i=0, n=particles(work,w,h,24,58); i<n; i++) {
     const z=noise(i+27);
     const [x,y]=scatter(w*(.07+.86*noise(i))+sin(t*(.2+z*.15)+i)*16*s,
       h*(.27+.65*noise(i+48))+cos(t*.29+i)*12*s,pointer,100*s);
@@ -624,7 +630,7 @@ function orbitSky({c,w,h,s}) {
 
 function orbit({c,w,h,s,t,work,pointer}) {
   const center=[w*.78,h*.29],radius=min(w*.19,h*.18);
-  for(let i=0;i<(work?18:36);i++) {
+  for (let i=0, n=particles(work,w,h,18,36); i<n; i++) {
     const a=t*(.045+noise(i)*.04)+i*2.4;
     const [x,y]=scatter(w*noise(i+51)+sin(a)*5*s,h*(.08+.76*noise(i+208)),pointer,115*s);
     c.globalAlpha=.2+.6*(.5+.5*sin(t*.7+i));

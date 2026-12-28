@@ -51,6 +51,7 @@ connect_remote_7
 connect_remote_8
 connect_remote_9
 edit:copy
+edit:copy_directory copy_current_directory
 edit:quick_select quick_select
 edit:replace_selection search_replace find_replace
 eva:ask
@@ -146,6 +147,9 @@ ui:toggle_agent_workspace
 ui:toggle_sidebar
 ui:toggle_tabs
 vim9:open
+wallpaper:next next_wallpaper
+wallpaper:previous previous_wallpaper
+wallpaper:toggle toggle_workspace_wallpaper
 workflow:open workflows_palette open_workflows
 workspace:api toggle_ai_panel open_ai_panel
 workspace:api_new

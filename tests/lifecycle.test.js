@@ -1,4 +1,5 @@
 import {noteWallpaperActivity} from '../web/wallpaper.js';
+import {directoryCopyAction} from '../web/directory-copy.js';
 import {installCodexScroll} from '../web/codex-scroll.js';
 import {createArtifactHitTest} from '../web/codex-artifact-links.js';
 import {installCodexIde} from '../web/codex-ide.js';
@@ -104,7 +105,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
- const context={installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
+ const context={directoryCopyAction,installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
@@ -7725,4 +7726,25 @@ test('an unconfirmed SSH close never claims the remote shell is still open, incl
  assert.match(h.el('#status').textContent,/Closed 0 of 2 panes\. 2 closures unconfirmed\./);
  await h.click('#workspace-group-close-marked');
  assert.match(h.el('#status').textContent,/Closed 1 of 2 panes\. 1 closure unconfirmed\. 1 workspace tab closed\./);
+});
+
+test('copy current directory follows active ownership and refuses a private tab',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const copies=[];let actions;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return raw.epoch;
+  if(name==='poll_shell')return raw;
+  if(name==='local_shell_working_directories')return args.tabs.map(tab=>({...tab,cwd:'/work/active directory'}));
+  if(name==='copy_terminal_text')copies.push(args.text);
+  return null;
+ },undefined,undefined,undefined,{},undefined,{
+  installTerminalShell(document,options){actions=options.actions;return installTerminalShell(document,options);},
+ });
+ await h.click('#open');
+ const action=actions.find(row=>row.id==='edit:copy_directory');
+ assert.equal(action.enabled(),true);
+ await action.run();assert.deepEqual(copies,['/work/active directory']);
+ h.click('#workspace-group-private-title');
+ assert.equal(action.enabled(),false);await action.run();
+ assert.deepEqual(copies,['/work/active directory']);
 });

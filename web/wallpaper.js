@@ -41,6 +41,7 @@ function makeScene(document, surface, decoration) {
     decoration = null;
   }
   function resize(w,h) {
+    if (w===width && h===height) return;
     width = w;
     height = h;
     lastTheme = null;
@@ -64,8 +65,12 @@ function makeScene(document, surface, decoration) {
       lastTheme = theme;
       for (const c of layers) {
         const native = c === back && ['winter','christmas','aura'].includes(theme);
-        c.canvas.width = native ? 0 : Math.ceil(width * scale);
-        c.canvas.height = native ? 0 : Math.ceil(height * scale);
+        // Even assigning the existing dimensions clears the canvas and may
+        // allocate a new backing store. Reuse it during live gallery browsing.
+        const w = native ? 0 : Math.ceil(width * scale);
+        const h = native ? 0 : Math.ceil(height * scale);
+        if (c.canvas.width !== w) c.canvas.width = w;
+        if (c.canvas.height !== h) c.canvas.height = h;
         c.setTransform(scale,0,0,scale,0,0);
       }
     }
@@ -75,10 +80,15 @@ function makeScene(document, surface, decoration) {
       if (back.canvas.width) {
         const date = new Date();
         lastHour = date.getHours() + date.getMinutes()/60;
+        back.save();
         drawScene(back, theme, width, height, null, work, null, lastHour);
+        back.restore();
       }
     }
-    if (theme === 'aura' && !pointer && !lit) return;
+    if (theme === 'aura' && !pointer && !lit) {
+      if (refresh) front.clearRect(0,0,width,height);
+      return;
+    }
     lit = !!pointer;
     let local = null;
     if (pointer) {
@@ -86,7 +96,9 @@ function makeScene(document, surface, decoration) {
       local = {x:pointer.x-left, y:pointer.y-top, strength:pointer.strength};
     }
     front.clearRect(0,0,width,height);
+    front.save();
     drawScene(front, theme, width, height, time, work, local, lastHour);
+    front.restore();
   }
   return {surface, host, work, prepare, resize, draw, visible: () => width > 0 && height > 0};
 }

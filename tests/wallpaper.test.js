@@ -83,7 +83,12 @@ function sceneClock(surfaceId) {
     defaultView:win, hasFocus:() => true, querySelector:() => null,
     documentElement:{toggleAttribute() {}},
     createElement() {
-      const canvas = {style:{}, getContext:() => ({canvas, setTransform() {}})};
+      const canvas = {style:{}, assignments:0, clears:0,
+        get width(){return this.w;},set width(v){this.assignments++; this.w=v;},
+        get height(){return this.h;},set height(v){this.assignments++; this.h=v;},
+        getContext:()=>new Proxy({canvas,setTransform(){},clearRect(){canvas.clears++;},
+          createRadialGradient:()=>({addColorStop(){}}),createLinearGradient:()=>({addColorStop(){}})},
+          {get:(o,key)=>o[key]??(()=>{})})};
       canvases.push(canvas);
       return canvas;
     },
@@ -110,7 +115,7 @@ function sceneClock(surfaceId) {
     cb();
     assert.equal(tasks.size,1);
   }
-  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse,mounted,host};
+  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse,mounted,host,surface};
 }
 
 test('workspace keyboard activity retains a static sample, output cannot delay resumption',t=>{
@@ -209,5 +214,36 @@ test('new scenes keep static artwork cacheable and animate within a bounded draw
     assert.notDeepEqual(sample(0),sample(1),'foreground changes with scene time');
     assert.ok(sample(1,true).length<sample(1).length,'working scene reduces animated detail');
     assert.ok(sample(null).length<6000,'background geometry remains bounded');
+  }
+});
+
+test('switching at a fixed resolution reuses layer storage and clears previous particles on Aura',()=>{
+  const {resize,refresh,canvases,surface}=sceneClock('workspace-wallpaper');
+  surface.dataset.theme='dunes';resize(720);
+  const counts=canvases.map(c=>c.assignments);
+  for(const theme of ['aurora','orbit','fireflies']){
+    surface.dataset.theme=theme;refresh();resize(720);
+    assert.deepEqual(canvases.map(c=>c.assignments),counts);
+  }
+  const old=canvases[1].clears;
+  surface.dataset.theme='aura';refresh();
+  assert.equal(canvases[0].width,0);
+  assert.equal(canvases[1].clears,old+1);
+  assert.equal(canvases[1].assignments,counts[1]);
+});
+
+test('compact workspace foregrounds trim animated detail without reducing welcome scenes',()=>{
+  function operations(theme,width,height,working){
+    let n=0;
+    const gradient=()=>({addColorStop(){}});
+    const ctx=new Proxy({createRadialGradient:gradient,createLinearGradient:gradient},
+      {get:(o,key)=>o[key]??(()=>{n++;})});
+    drawScene(ctx,theme,width,height,1.76,working,null,12);
+    return n;
+  }
+  for(const theme of themes.filter(t=>t!=='aura')){
+    const small=operations(theme,360,240,true);
+    assert.ok(small>0 && small<operations(theme,1280,720,true),theme);
+    assert.ok(small<operations(theme,360,240,false),theme);
   }
 });

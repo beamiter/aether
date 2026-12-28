@@ -34,6 +34,10 @@ const terminalAliases = new Map([
   ['font:zoom_in', '放大字体', '增大字号', '字体放大'],
   ['font:zoom_out', '缩小字体', '减小字号', '字体缩小'],
   ['font:zoom_reset', '重置字体', '重置字号', '恢复字号'],
+  ['edit:copy_directory', '复制当前目录', '复制工作目录', '复制目录'],
+  ['wallpaper:toggle', '切换壁纸', '切换工作区壁纸', '显示壁纸', '隐藏壁纸'],
+  ['wallpaper:next', '下一张壁纸', '下一个壁纸'],
+  ['wallpaper:previous', '上一张壁纸', '上一个壁纸'],
   ['ui:settings', '设置', '打开设置', '终端设置'],
 ].flatMap(([id, ...names]) => names.map(name => [name, id])));
 
@@ -68,9 +72,8 @@ function preferredAgentAction(value) {
   }
 }
 
-function paletteScore(action, lowerTerm, words, keysFor) {
-  const label = action.label.toLowerCase();
-  if (label === lowerTerm || keysFor(action).some(key => key.toLowerCase() === lowerTerm)) return 0;
+function paletteScore(label, lowerTerm, words, keys) {
+  if (label === lowerTerm || keys.some(key => key.toLowerCase() === lowerTerm)) return 0;
   if (label.startsWith(lowerTerm)) return 1;
   const labelWords = label.split(/[\s:/-]+/);
   if (words.every(word => labelWords.some(token => token.startsWith(word)))) return 2;
@@ -92,17 +95,24 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   const words = lowerTerm.split(/\s+/);
   const preferred = preferredAction(value);
   const first = preferred && actions.find(action => action.id === preferred);
-  const strict = rows.filter(action => {
-    if (first && action === first) return true;
-    const text = [action.label, action.paletteDetail ?? '', ...keysFor(action)].join(' ').toLowerCase();
-    return words.every(word => text.includes(word));
-  });
-  if (strict.length) {
-    // Stable sort promotes exact, prefix, and word-boundary hits above loose matches.
-    const score = action => action === first ? -1 : paletteScore(action, lowerTerm, words, keysFor);
-    return strict.sort((a, b) => score(a) - score(b));
+  // Five match grades plus exact aliases. Appending in source order keeps
+  // ties stable and reads the current shortcut map only once per candidate.
+  const groups = [[], [], [], [], [], []];
+  let matches = 0;
+  for (const action of rows) {
+    if (action === first || (prefix !== '#' && action.id === lowerTerm)) {
+      groups[0].push(action);
+    } else {
+      const keys = keysFor(action);
+      const label = action.label.toLowerCase();
+      const text = [label, action.paletteDetail ?? '', ...keys].join(' ').toLowerCase();
+      if (!words.every(word => text.includes(word))) continue;
+      groups[1 + paletteScore(label, lowerTerm, words, keys)].push(action);
+    }
+    matches++;
   }
-  if (term.length < 3) return strict;
+  if (matches) return groups.flat();
+  if (term.length < 3) return [];
   return rows.filter(action => words.every(word => fuzzyHistoryMatch(action.label, word)));
 }
 

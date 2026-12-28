@@ -69,6 +69,14 @@ Wallpaper** and toggle **Keep wallpaper in terminal sessions** there, even
 if the welcome screen is disabled. Animation slows during typing and terminal
 output, and pauses when the window loses focus or a modal dialog opens.
 
+The command palette also offers **Copy current directory**, **Toggle workspace
+wallpaper**, **Next wallpaper** and **Previous wallpaper**, even when the welcome
+screen is skipped. The wallpaper commands save the choice, and cycling enables
+the workspace background. Search for `复制当前目录`, `切换壁纸`, `下一张壁纸` or
+`上一张壁纸`. These actions have no default keybindings. Copy current directory
+reads the active non-private local shell's current directory at activation.
+Remote shell directories remain unavailable through this action.
+
 Aether remembers both choices independently of the terminal palette and
 startup view. The desktop's reduced-motion preference keeps the scene still.
 The terminal grid shows the wallpaper only where the background matches the
@@ -881,6 +889,12 @@ A displayed path such as `“./monthly report.pdf”` stays in one piece. Use
 Quoted phrases search only the value you would copy, ignoring case. Use
 double quotes, `“”`, `「」` or `『』` and separate terms with spaces. Empty or
 unfinished phrases display `Invalid phrase` and disable copying.
+
+Use `parent:src` for files directly in `src` or `tree:src -tree:src/build ext:rs`
+for Rust files anywhere below it except the build tree. The aliases `父目录：`
+and `目录树：` also accept quoted paths. The complete parent is matched
+case-insensitively. `src`, `./src` and `/src` are distinct. Filtering never
+resolves a path on disk or changes the spelling copied to the clipboard.
 
 Use `ext:rs,md` or `后缀：rs、md` to filter paths and URLs by filename.
 For example, `type:path ext:rs -ext:test.rs` excludes files ending in

@@ -169,13 +169,43 @@ function filenameMatches(leaf,parts){
   return true;
 }
 
+// Native path offsets are UTF-16 boundaries in the original text. Fold
+// only after slicing so a dotted İ or an astral character cannot shift them.
+function explicitParent({kind,path,value}) {
+  if(kind!=='Path'||!path?.name||!path.name[0])return '';
+  const prefix=value.slice(0,path.name[0]).replaceAll('\\','/').toLowerCase();
+  if(prefix==='/'||/^[a-z]:\/$/.test(prefix))return prefix;
+  return prefix.endsWith('/')?prefix.slice(0,-1):'';
+}
+
+function directoryFilter(raw,tree,exclude) {
+  if(!raw||/[*?"“”「」『』\p{Cc}\p{Cf}\ufffd]/u.test(raw))return null;
+  let key=raw.replaceAll('\\','/');
+  const root=key==='/'||/^[a-z]:\/$/.test(key);
+  if(!root) {
+    if(key.endsWith('/'))key=key.slice(0,-1);
+    const unc=key.startsWith('//');
+    const parts=key.slice(unc?2:key.startsWith('/')?1:0).split('/');
+    if(parts.includes('')||/^[a-z]:(?!\/)/.test(key))return null;
+    if(unc&&(parts.length<2||/[: ]/.test(parts[0])||
+        parts.slice(0,2).some(p=>p==='.'||p==='..')))return null;
+  }
+  const prefix=root?key:key+'/';
+  return item=>{
+    const parent=item.parent??=explicitParent(item);
+    const hit=parent===key||(tree&&parent.startsWith(prefix)&&
+      !(key==='/'&&parent.startsWith('//')));
+    return hit!==exclude;
+  };
+}
+
 // Apply exclusions to the dropdown's current scope. Validate every label
 // before removing anything so a partial exclusion cannot widen a bulk copy.
 function matchingItems(items,query,selectedType,marked){
   if(query.length>2048)return {matches:[],error:'Filter is limited to 2,048 characters'};
   let allowed=selectedType?[selectedType]:kinds,origins=['grid','history'];
   let markFilter=null;
-  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[],endpoints=[];
+  const words=new Set(),phrases=new Set(),extensions=[],names=[],lines=[],columns=[],endpoints=[],directories=[];
   const text=query.toLowerCase();
   // Use the same Unicode whitespace boundaries as the native pickers.
   // Skip an entire quoted term, including any type-like text inside it.
@@ -183,20 +213,27 @@ function matchingItems(items,query,selectedType,marked){
   let match;
   while((match=terms.exec(text))){
     const token=match[0];
-    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|line|行号|col|column|列号|列|is|状态|scheme|协议|host|主机|port|端口)[:：](.*)$/u.exec(token);
+    const term=/^(-?)(type|类型|source|来源|ext|后缀|扩展名|name|文件名|parent|父目录|tree|目录树|line|行号|col|column|列号|列|is|状态|scheme|协议|host|主机|port|端口)[:：](.*)$/u.exec(token);
     const name=term&&(term[2]==='name'||term[2]==='文件名');
-    let value=name?term[3]:token;
+    const directory=term&&['parent','父目录','tree','目录树'].includes(term[2]);
+    let value=name||directory?term[3]:token;
     const close=phraseEnds.get(value[0]);
     if(close){
       const start=terms.lastIndex-value.length+1,end=text.indexOf(close,start);
       value=end<0?'':text.slice(start,end);
       if(!/\P{White_Space}/u.test(value)||
           (end+1<text.length&&!/\p{White_Space}/u.test(text[end+1]))){
-        if(!name)return {matches:[],error:'Invalid phrase · Use paired quotes, e.g. “年度 报告”'};
+        if(!name&&!directory)return {matches:[],error:'Invalid phrase · Use paired quotes, e.g. “年度 报告”'};
         value='';
       }
       terms.lastIndex=end+1;
-      if(!name){phrases.add(value);continue;}
+      if(!name&&!directory){phrases.add(value);continue;}
+    }
+    if(directory){
+      const accept=directoryFilter(value,term[2]==='tree'||term[2]==='目录树',Boolean(term[1]));
+      if(!accept)return {matches:[],error:'Invalid directory path · Try parent:src or tree:src -tree:src/build'};
+      directories.push(accept);
+      continue;
     }
     if(name){
       if(!value||/[\/\\?"“”「」『』]/u.test(value)){
@@ -260,7 +297,7 @@ function matchingItems(items,query,selectedType,marked){
   const matches=items.filter(item=>{
     if(markFilter!==null&&marked.has(item)!==markFilter)return false;
     if(!allowed.includes(item.kind)||!origins.includes(item.sequence===null?'grid':'history'))return false;
-    if(endpoints.some(accept=>!accept(item)))return false;
+    if(directories.some(accept=>!accept(item))||endpoints.some(accept=>!accept(item)))return false;
     if(extensions.length||names.length||lines.length||columns.length){
       // Search keys stay fixed until a fresh snapshot replaces the items.
       const file=item.file??=fileParts(item);

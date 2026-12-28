@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {installTerminalShell} from '../web/terminal-shell.js';
+import {installTerminalShell, paletteMatches} from '../web/terminal-shell.js';
 import {installShortcutSettings} from '../web/shortcut-settings.js';
 
 function palette(actions, scopes = {}) {
@@ -1039,4 +1039,22 @@ test('removing the last binding during Unbind requires a new choice before copyi
   assert.equal(copies, 1);
   assert.match(ui.get('feedback').textContent, /manually/);
   assert.equal(ui.get('copy').disabled, false);
+});
+
+test('palette ranks each eligible row once, preserving ties and live binding changes',()=>{
+  const rows = Array.from({length:120},(_,i)=>({id:'view:'+i,label:'View '+i+' logs'}));
+  const calls = new Map();
+  let bound = 37;
+  const keys = action=>{
+    calls.set(action,(calls.get(action)??0)+1);
+    return action===rows[bound]?['Logs']:[];
+  };
+  const result=paletteMatches('logs',rows,keys);
+  assert.deepEqual(result,[rows[37],...rows.filter(row=>row!==rows[37])]);
+  assert.equal(calls.size,rows.length);
+  assert.ok([...calls.values()].every(count=>count===1));
+  bound=2;
+  assert.equal(paletteMatches('logs',rows,keys)[0],rows[2]);
+  assert.equal(paletteMatches('>view:1',rows,keys)[0],rows[1]);
+  assert.deepEqual(paletteMatches('#view:1',rows,keys,{'#':()=>[]}),[]);
 });

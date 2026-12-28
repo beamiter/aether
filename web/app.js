@@ -1,4 +1,5 @@
 import {noteWallpaperActivity} from './wallpaper.js';
+import {directoryCopyAction} from './directory-copy.js';
 import {installCodexScroll} from './codex-scroll.js';
 import {createArtifactHitTest} from './codex-artifact-links.js';
 import {installCodexIde} from './codex-ide.js';
@@ -4946,7 +4947,7 @@ function tabLaunchIssue(type){
   if(owner?newTab.disabled:open.disabled)return 'Finish switching sessions or close an unused tab first.';
   return null;
 }
-let paletteSourceEpoch;
+let paletteSourceEpoch, paletteDirectoryOwner;
 function agentTabIssue(){
   if(!invoke||!startupSettings)return 'Waiting for native terminal settings.';
   if(startupSettings.safeMode)return 'CLI tabs are unavailable in safe mode.';
@@ -5538,6 +5539,16 @@ const completedCommandShortcuts=[
   unavailableReason:()=> 'Requires a local jsh command-block view with a matching record.',
   run:()=>blocks.navigateCommandBlocks(mode),
 }));
+const directoryCopy = directoryCopyAction({invoke,
+  getOwner:()=>{
+    const target=localView();
+    return !terminalPanel.hidden&&!changingTab&&!switchingSshView&&!recovery&&!restoringLocalLayout&&
+      !panes.inert&&target&&target!==exitedOwner&&!remoteShellTabs.has(target.epoch)&&
+      !privatePane(activePaneKey())&&localTabOwners.get(target.epoch)===target&&
+      (!commandPalette.isOpen()||paletteDirectoryOwner===target) ? target : null;
+  },
+  announce:message=>{status.textContent=message;},
+});
 const actions=[
   {id:'session:new',label:'New local tab',shortcuts:[['ctrl+shift+t','Ctrl+Shift+T']],shortcutTargets:[open,newTab],
     enabled:()=>owner?!newTab.disabled:!open.disabled,run:()=>openTabFromAction(()=>(owner?newTab:open).click())},
@@ -5549,6 +5560,13 @@ const actions=[
   }),
   {id:'session:new_jsh',label:'New jsh shell',shortcutTargets:[openIntegrated,newJshTab],enabled:()=>owner?!newJshTab.disabled:!openIntegrated.disabled,
     run:()=>openTabFromAction(()=>(owner?newJshTab:openIntegrated).click())},
+  directoryCopy,
+  {id:'wallpaper:toggle',label:'Toggle workspace wallpaper',
+    run:()=>{status.textContent=workbench.toggleWallpaper()?'Workspace wallpaper enabled.':'Workspace wallpaper hidden.';}},
+  {id:'wallpaper:next',label:'Next wallpaper',
+    run:()=>{workbench.cycleWallpaper(1);status.textContent='Next wallpaper applied.';}},
+  {id:'wallpaper:previous',label:'Previous wallpaper',
+    run:()=>{workbench.cycleWallpaper(-1);status.textContent='Previous wallpaper applied.';}},
   {id:'terminal:git_changes',label:'Git changes · diff, staged and untracked files',
     enabled:()=>!!gitReview?.available(),run:()=>gitReview?.open()},
   {id:'session:ssh',label:'Quick SSH by address',enabled:()=>!newSshTab.disabled,run:showSsh},
@@ -5841,7 +5859,7 @@ function scopedSearch(label,enabled,run,unavailable){
 const commandPalette=installTerminalShell(document,{
   actions:availableActions,
   // A closing pane can select a different project while the picker is open.
-  onOpen:()=>{paletteSourceEpoch=localView()?.epoch;},
+  onOpen:()=>{paletteSourceEpoch=localView()?.epoch;paletteDirectoryOwner=localView();},
   sources:{
     '#':paletteTabs,
     '=':query=>{

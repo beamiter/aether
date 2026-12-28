@@ -763,7 +763,7 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
     document={...events(),querySelector:()=>document.modal??null,querySelectorAll: selector => selector === '.welcome-hero' ? heroes :
       selector === '.keep-wallpaper' ? toggles : selector==='details.welcome-themes'?pickers:[],
       getElementById: id => fields[id]};
-    installWelcomeThemes(document, {
+    const controller = installWelcomeThemes(document, {
       read(key) {
         if (key === 'aether.workspace-wallpaper') return keep;
         assert.equal(key, 'aether.welcome-theme');
@@ -781,8 +781,18 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
         assert.deepEqual(hero.buttons.filter(b => b['aria-pressed'] === 'true').map(b => b.dataset.theme), [theme]);
       }
     };
-    return {check, heroes, writes, toggles, settings, pickers, document};
+    return {check, heroes, writes, toggles, settings, pickers, document, controller};
   }
+  const cycling = open('orbit','0');
+  cycling.controller.cycleWallpaper(1);
+  cycling.check('aura');
+  assert.deepEqual(cycling.writes,[['aether.welcome-theme','aura'],['aether.workspace-wallpaper','1']]);
+  cycling.controller.cycleWallpaper(-1);
+  cycling.check('orbit');
+  assert.equal(cycling.controller.toggleWallpaper(),false);
+  cycling.check('orbit',false);
+  assert.equal(cycling.controller.toggleWallpaper(),true);
+  cycling.check('orbit');
   const handoff = open('winter');
   handoff.document.activeElement={id:'terminal-ime'};
   const ime=handoff.document.activeElement;

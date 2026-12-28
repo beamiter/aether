@@ -1418,3 +1418,33 @@ test('ambiguous authorities cannot supply a host or a port, and IPv6 matching ne
   h.filter('host:::123');
   assert.equal(h.get('-detail').textContent,'https://[::123]/x');
 });
+
+test('complete parent and subtree scopes use native filename boundaries without rewriting values',async()=>{
+  const h=harness(), path=(dir,leaf='a.rs',suffix='')=>({
+    kind:'Path',value:dir+leaf+suffix,sequence:null,
+    path:{end:dir.length+leaf.length,name:[dir.length,dir.length+leaf.length]},
+  });
+  const items=[path('src/','a.rs',':7:2'),path('src/ui/','b.rs','#L8'),path('src-old/'),
+    path('./src/'),path('/'),path('\\\\host\\share\\'),path('C:\\My Project\\'),
+    path('./İ/🦀/'),{kind:'URL',value:'https://example.org/src/lib.rs',sequence:null},
+    path('sandbox:/mnt/data/','file.rs','#ref/other'),path('src/历史/')];
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  for(const [filter,ids] of [
+    ['PARENT:SrC/ line:7 col:2',[0]],['目录树：src -父目录：src -tree:src/ui',[10]],
+    ['tree:src',[0,1,10]],['parent:./src',[3]],['tree:/',[4]],['父目录：//host/share',[5]],
+    ['tree:"C:/my project"',[6]],['parent:./İ/🦀',[7]],['-tree:src type:url',[8]],
+    ['tree:sandbox:/mnt/data',[9]],['tree:src -tree:src',[]],
+  ]){
+    h.filter(filter);
+    assert.deepEqual(h.get('-items').children.map(row=>row.children[1].textContent),ids.map(i=>items[i].value),filter);
+  }
+  for(const bad of ['-tree:', '-父目录：『src', 'tree:src//ui','parent:c:', '-tree:src/*','tree://host/..','-tree:https://host/src']){
+    h.filter(bad);
+    assert.match(h.get('-status').textContent,/Invalid directory path/,bad);
+    assert.ok(h.get('-all').disabled&&h.get('-paths').disabled&&h.get('-json').disabled);
+    assert.equal(h.get('-items').children.length,0);
+  }
+  h.filter('tree:src -parent:src');
+  h.get('-all').click();await tick();
+  assert.deepEqual(h.writes,[items[1].value+'\n'+items[10].value]);
+});
