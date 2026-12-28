@@ -4080,7 +4080,9 @@ function chooseExcerpts(entries,term='Hit'){
  h.open();get('excerpts-choose').click();
  const list=get('excerpts-list'),boxes=()=>list.querySelectorAll('input');
  const toggle=i=>{const input=boxes()[i];input.checked=!input.checked;input.handlers.change();};
- return {...h,list,boxes,toggle,earlier:get('excerpts-earlier'),later:get('excerpts-later'),
+ const batch=get('excerpts-select'),only=get('excerpts-only');
+ const togglePage=()=>{batch.checked=!batch.checked;batch.indeterminate=false;batch.handlers.change();};
+ return {...h,list,boxes,toggle,batch,only,togglePage,earlier:get('excerpts-earlier'),later:get('excerpts-later'),
   clear:get('excerpts-clear'),refresh:get('excerpts-refresh')};
 }
 test('Choosing nonadjacent results follows transcript order and never exposes pending activity',async t=>{
@@ -4142,4 +4144,75 @@ test('Choose stays within 100 messages and requires a smaller selection above 64
  wide.toggle(2);assert(wide.copy.disabled&&!wide.preview.value);assert.match(wide.summary(),/64 KiB/);
  await wide.copy.click();assert.equal(writes.length,1);
  wide.toggle(2);assert.equal(wide.preview.value,before);assert(!wide.copy.disabled);
+});
+
+test('Select page reflects partial selections, skips unconfirmed messages and keeps other pages',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:21},(_,i)=>message(i+1,'Hit '+(i+1)));
+ entries[1]={...message(2,'Hit private','status'),item_type:'unconfirmedInput'};
+ entries.push(message(0,'Hit draft','user'));
+ const {toggle,batch,togglePage,only,earlier,later,boxes,preview,copy}=chooseExcerpts(entries);
+ assert(!batch.checked&&!batch.indeterminate&&only.disabled);
+ toggle(0);assert(batch.indeterminate&&!batch.checked&&!only.disabled);
+ togglePage();assert(batch.checked&&!batch.indeterminate&&boxes()[1].disabled&&!boxes()[1].checked);
+ const first=preview.value;
+ assert.equal(first.split('\n\n').length,19);assert(!first.includes('private'));
+ later.click();assert(!batch.checked&&!batch.indeterminate);
+ togglePage();assert(batch.checked&&!batch.indeterminate&&boxes()[1].disabled&&!boxes()[1].checked);
+ assert.equal(preview.value,first+'\n\nReply\n> Hit 21');
+ earlier.click();assert(batch.checked);togglePage();
+ assert.equal(preview.value,'Reply\n> Hit 21');assert.deepEqual(writes,[]);
+ await copy.click();assert.deepEqual(writes,['Reply\n> Hit 21']);
+ later.click();assert(batch.checked);togglePage();assert(copy.disabled&&only.disabled);
+ const pending=chooseExcerpts([message(0,'Hit pending','user')]);
+ assert(pending.batch.disabled&&pending.only.disabled&&pending.copy.disabled&&!pending.list.textContent.includes('pending'));
+});
+
+test('Selected only removes messages across page boundaries and returns to the original page',()=>{
+ const h=chooseExcerpts(Array.from({length:63},(_,i)=>message(i+1,'Hit '+(i+1))));
+ const {get,only,togglePage,batch,later,boxes,toggle,preview,clear}=h;
+ togglePage();later.click();later.click();toggle(2);later.click();toggle(1);
+ const range=()=>get('excerpts-range').textContent;
+ const retired=boxes()[2];
+ only.click();assert.equal(only.getAttribute('aria-pressed'),'true');
+ assert(batch.disabled&&get('excerpts-batch').hidden);assert.equal(range(),'1–20 of 22 selected');
+ retired.checked=true;retired.handlers.change();assert(!preview.value.includes('Hit 63'));
+ later.click();assert.equal(range(),'21–22 of 22 selected');assert.equal(boxes().length,2);
+ toggle(1);assert(preview.value.endsWith('Hit 43'));assert(boxes()[0].focused);
+ toggle(0);assert.equal(range(),'1–20 of 20 selected');assert(boxes()[19].focused&&later.disabled);
+ only.click();assert.equal(range(),'61–63 of 63');assert(!batch.disabled&&!batch.checked);
+ only.click();clear.click();assert.equal(range(),'61–63 of 63');assert(only.disabled&&!preview.value);
+ toggle(1);only.click();toggle(0);
+ assert.equal(range(),'61–63 of 63');assert.equal(only.getAttribute('aria-pressed'),'false');
+ assert(only.disabled&&h.copy.disabled&&!preview.value);
+});
+
+test('A page that would cross 100 is rejected intact and oversized previews can be trimmed in Selected only',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const h=chooseExcerpts(Array.from({length:101},(_,i)=>message(i+1,'Hit '+(i+1))));
+ for(let page=0;page<5;page++){h.togglePage();h.later.click();}
+ h.earlier.click();h.toggle(10);h.later.click();h.toggle(0);h.earlier.click();
+ const before=h.preview.value;
+ h.togglePage();assert(h.batch.indeterminate&&!h.batch.checked&&!h.boxes()[10].checked);
+ assert.equal(h.preview.value,before);assert.match(h.feedback(),/Page unchanged/);
+ const term='雪'.repeat(512),wide=chooseExcerpts(Array.from({length:43},(_,i)=>message(i+1,term)),term);
+ wide.togglePage();wide.later.click();wide.togglePage();wide.later.click();wide.togglePage();
+ assert(!wide.preview.value&&wide.copy.disabled);assert.match(wide.summary(),/64 KiB/);
+ wide.only.click();wide.toggle(0);assert(!wide.copy.disabled&&wide.preview.value);
+ assert.deepEqual(writes,[]);await wide.copy.click();assert.deepEqual(writes,[wide.preview.value]);
+});
+
+test('A changed off-page choice invalidates a filtered selection and retires its batch actions',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:24},(_,i)=>message(i+1,'Hit '+(i+1)));
+ const h=chooseExcerpts(entries);
+ h.togglePage();h.later.click();h.togglePage();h.only.click();
+ const old=h.boxes()[1];
+ h.render(2,entries);assert.equal(h.boxes()[1],old);
+ h.copy.handlers.pointerdown();
+ h.render(3,[...entries.slice(0,23),message(24,'Hit changed')]);
+ assert(!h.refresh.hidden&&h.batch.disabled&&h.only.disabled&&!h.preview.value&&!h.list.children.length);
+ old.handlers.change();h.only.click();assert(!h.list.children.length);
+ h.refresh.click();assert(!h.batch.checked&&!h.batch.indeterminate&&h.only.disabled);
+ h.togglePage();await h.copy.handlers.click({detail:1});assert.deepEqual(writes,[]);
 });

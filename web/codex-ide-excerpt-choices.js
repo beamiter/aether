@@ -30,12 +30,35 @@ export function samePart(data, part) {
 export function installExcerptChoices(document, get, source, {limit, change, warn}) {
   const picker = get('excerpts-choices'), list = get('excerpts-list'), range = get('excerpts-range');
   const earlier = get('excerpts-earlier'), later = get('excerpts-later'), clear = get('excerpts-clear');
+  const only = get('excerpts-only'), batch = get('excerpts-batch'), select = get('excerpts-select');
+  const removeHint = get('excerpts-remove');
   const chosen = new Map();
-  let page = [], count = 0, start = 0;
+  let page = [], count = 0, start = 0, resume = 0, review = null;
 
-  function publish() {
-    clear.disabled = !chosen.size;
-    change([...chosen.values()].sort((a, b) => a.at - b.at));
+  function ordered() {
+    return [...chosen.values()].sort((a, b) => a.at - b.at);
+  }
+  function controls() {
+    clear.disabled = only.disabled = !chosen.size;
+    only.setAttribute('aria-pressed', String(!!review));
+    batch.hidden = !!review;
+    removeHint.hidden = !review;
+    list.setAttribute('aria-label', review ? 'Selected messages' : 'Matching messages');
+    const eligible = page.filter(row => !row.input.disabled);
+    const checked = eligible.filter(row => chosen.has(row.part.at)).length;
+    select.disabled = !!review || !eligible.length;
+    select.checked = !!checked && checked === eligible.length;
+    select.indeterminate = !!checked && checked < eligible.length;
+  }
+  function publish(position) {
+    const parts = ordered();
+    if (review) {
+      // A removal shifts the following message into the same slot. At the
+      // last message step back, or return to the original page if empty.
+      review = parts.length ? parts : null;
+      showPage(review ? Math.min(position, parts.length - 1) : resume);
+    } else controls();
+    change(parts);
   }
   function activate(input) {
     for (const row of page) row.input.tabIndex = row.input === input ? 0 : -1;
@@ -64,31 +87,55 @@ export function installExcerptChoices(document, get, source, {limit, change, war
         warn('Limit reached. Uncheck a message to select another.');
         return;
       } else chosen.set(part.at, part);
-      publish();
+      publish(start + page.indexOf(row));
     });
     return row;
   }
-  function showPage(data, at) {
-    count = data.hits.length;
+  function showPage(at) {
+    const data = source(), total = review ? review.length : count;
     start = Math.floor(at / PAGE) * PAGE;
-    const end = Math.min(start + PAGE, count);
+    const end = Math.min(start + PAGE, total);
     earlier.disabled = !start;
-    later.disabled = end === count;
-    setLabel(range, (start + 1) + '–' + end + ' of ' + count);
-    page = Array.from({length:end - start}, (_, i) => rowFor(partAt(data, start + i)));
+    later.disabled = end === total;
+    setLabel(range, (start + 1) + '–' + end + ' of ' + total + (review ? ' selected' : ''));
+    page = Array.from({length:end - start}, (_, i) =>
+      rowFor(review ? review[start + i] : partAt(data, start + i)));
+    controls();
     list.replaceChildren(...page.map(row => row.label));
     list.scrollTop = 0;
-    const target = page.find(row => row.part.at === at && !row.input.disabled) ||
-      page.find(row => !row.input.disabled);
+    const current = page[at - start];
+    const target = current?.input.disabled ? page.find(row => !row.input.disabled) : current;
     activate(target?.input);
     (target?.input ?? get('excerpts-choose')).focus();
   }
   function move(step) {
     if (picker.hidden || (step < 0 ? earlier : later).disabled) return;
-    showPage(source(), start + step * PAGE);
+    showPage(start + step * PAGE);
   }
   earlier.addEventListener('click', () => move(-1));
   later.addEventListener('click', () => move(1));
+  select.addEventListener('change', () => {
+    if (picker.hidden || select.disabled) return;
+    const eligible = page.filter(row => !row.input.disabled);
+    const additions = eligible.filter(row => !chosen.has(row.part.at));
+    if (select.checked && chosen.size + additions.length > limit) {
+      controls();
+      warn('Over ' + limit + ' messages. Page unchanged. Select fewer messages.');
+      return;
+    }
+    for (const {part, input} of eligible) {
+      input.checked = select.checked;
+      if (input.checked) chosen.set(part.at, part);
+      else chosen.delete(part.at);
+    }
+    publish();
+  });
+  only.addEventListener('click', () => {
+    if (picker.hidden || only.disabled) return;
+    if (!review) resume = page.find(row => row.input.tabIndex === 0)?.part.at ?? start;
+    review = review ? null : ordered();
+    showPage(review ? 0 : resume);
+  });
   clear.addEventListener('click', () => {
     if (picker.hidden || clear.disabled) return;
     chosen.clear();
@@ -115,13 +162,15 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   return {
     open(data) {
       picker.hidden = false;
-      showPage(data, data.message);
+      count = data.hits.length;
+      showPage(data.message);
     },
     close() {
       picker.hidden = true;
-      clear.disabled = true;
       chosen.clear();
+      review = null;
       page = [];
+      controls();
       list.replaceChildren();
       setLabel(range, '');
     },

@@ -188,8 +188,19 @@ search has more than 100 results. The selection starts empty on the page
 containing the current match. Check messages in any order. The preview
 keeps them in conversation order and shows the selected count and size.
 In the list, move with ↑ and ↓, press Space to toggle a message, and
-use Page Up or Page Down to change pages. **Clear all** unchecks every
-page. Switching the copy scope or closing the dialog clears the selection.
+use Page Up or Page Down to change pages.
+
+- **Select page** checks all confirmed messages on the visible page.
+  A dash means only some are checked. Clear the checked box to uncheck
+  that page alone. If adding the page would exceed 100 messages, nothing
+  changes. Choose individual messages instead.
+- **Selected only** brings checked messages together across pages.
+  Uncheck a message to remove it from the preview. Toggle **Selected only**
+  again to return to the page you left. Removing the last message also
+  returns you to that page.
+- **Clear all** unchecks every page. Switching the copy scope or closing
+  the dialog also clears the selection.
+
 For a set you want to revisit, use Alt+B to bookmark messages in Find
 and enable **Saved** before opening the preview.
 

@@ -257,6 +257,26 @@ EXERCISE = r"""
         'clipped chooser or preview');
   copyExcerpts.click();
   check(writes.length === 2 && writes[1] === clipboardText.value, 'selection copied unreviewed text');
+  const batch = get('excerpts-select'), selectedOnly = get('excerpts-only');
+  check(batch.indeterminate && !selectedOnly.disabled, 'partial page did not reflect its selection');
+  batch.click();
+  check(batch.checked && !batch.indeterminate && clipboardText.value.split('\n\n').length === 21 &&
+        clipboardText.value.startsWith('#42 · Reply'), 'page selection replaced other selections');
+  selectedOnly.click();
+  check(get('excerpts-batch').hidden && document.activeElement === boxes()[0] &&
+        choices.querySelector('small').textContent.startsWith('#42') && boxes().length === 20 &&
+        excerptKey('PageDown') && boxes().length === 1 &&
+        choices.querySelector('small').textContent.startsWith('#80'), 'filtered selection paging lost a message');
+  boxes()[0].click();
+  check(boxes().length === 20 && document.activeElement === boxes()[19] && get('excerpts-later').disabled &&
+        !clipboardText.value.includes('#80 · Reply') && excerpts.scrollWidth <= excerpts.clientWidth + 1 &&
+        excerpts.scrollHeight <= excerpts.clientHeight + 1, 'removal did not restore the last filtered page');
+  selectedOnly.click();
+  check(batch.indeterminate && !boxes()[19].checked && document.activeElement === boxes()[19],
+        'filter lost the original page or focus');
+  batch.click(); batch.click();
+  check(!batch.indeterminate && !batch.checked && clipboardText.value === writes[1].split('\n\n')[0] &&
+        writes.length === 2, 'clearing the page lost other pages or copied unexpectedly');
   get('excerpts-clear').click();
   check(!clipboardText.value && copyExcerpts.disabled && !boxes()[19].checked &&
         document.activeElement === get('excerpts-choose'), 'clear did not reset all chosen results');

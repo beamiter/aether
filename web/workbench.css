@@ -2231,7 +2231,10 @@ select:not([multiple]) {
 #codex-ide-excerpts-choices:not([hidden]) {min-height:0;display:flex;flex-direction:column;gap:6px}
 #codex-ide-excerpts-choices:not([hidden]) + #codex-ide-excerpts-preview {min-width:0;height:100%;max-height:none;margin:0}
 #codex-ide-excerpts-range {font-variant-numeric:tabular-nums}
-#codex-ide-excerpts-clear {margin-left:auto}
+#codex-ide-excerpts-clear, #codex-ide-excerpts-only {margin-left:auto}
+#codex-ide-excerpts-batch:not([hidden]) {display:inline-flex;align-items:center;gap:7px;padding:4px 8px;cursor:pointer}
+#codex-ide-excerpts-select {margin:0}
+#codex-ide-excerpts-batch:has(:disabled) {color:var(--muted);cursor:default}
 #codex-ide-excerpts-list {overflow:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:6px;flex:1}
 #codex-ide-excerpts-list label {
   display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:2px 7px;padding:6px 8px;

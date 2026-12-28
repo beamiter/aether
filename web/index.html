@@ -878,6 +878,11 @@
           <button id="codex-ide-excerpts-earlier" type="button" aria-label="Previous page" title="Previous page (Page Up)">←</button>
           <span id="codex-ide-excerpts-range" role="status"></span>
           <button id="codex-ide-excerpts-later" type="button" aria-label="Next page" title="Next page (Page Down)">→</button>
+          <button id="codex-ide-excerpts-only" type="button" aria-controls="codex-ide-excerpts-list" aria-pressed="false" disabled>Selected only</button>
+        </div>
+        <div>
+          <label id="codex-ide-excerpts-batch"><input id="codex-ide-excerpts-select" type="checkbox" aria-controls="codex-ide-excerpts-list">Select page</label>
+          <span id="codex-ide-excerpts-remove" hidden>Uncheck to remove</span>
           <button id="codex-ide-excerpts-clear" type="button" disabled>Clear all</button>
         </div>
         <section id="codex-ide-excerpts-list" role="group" aria-label="Matching messages" aria-describedby="codex-ide-excerpts-keys"></section>
