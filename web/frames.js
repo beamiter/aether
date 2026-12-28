@@ -562,7 +562,10 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
     for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
       const key = glyphKey(row,x,limit);
       if (key === undefined) continue;
-      const pos = layout.byKey.get(key);
+      // A styled hit can rasterize differently at the atlas origin. Keep it
+      // in the native ink budget, leaving neighboring plain text eligible.
+      const decorated = row[x].style !== 0 || !!row[x].underline;
+      const pos = edit1x && decorated ? undefined : layout.byKey.get(key);
       if (pos === undefined) {
         if (++totalMisses > 16) return null;
         if (totalMisses === 1 && !edit1x) {
@@ -577,13 +580,13 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
         continue;
       }
       hits++;
-      styled ||= row[x].style !== 0 || !!row[x].underline;
+      styled ||= decorated;
       slots ??= rentSlots(frame.cols * frame.rows.length);
       slots[y*frame.cols+x] = pos+1;
     }
     // Require enough hits in every span. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
-    if (hits < 3*misses || (styled && (edit1x || totalMisses))) return null;
+    if (hits < 3*misses || (styled && totalMisses)) return null;
   }
   if (!slots || cache.layout !== layout) return null;
   const texture = source.getContext('2d');

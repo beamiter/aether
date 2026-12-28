@@ -1295,19 +1295,27 @@ test('a single active edit reuses plain warm tiles inside the dirty span only',(
  const owner={session:'edit',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
- function edit({opts=options,scale=1,software=false,cold=0,tiny=false,style=0,scatter=false,lost=false,length=40}={}){
+ function edit({opts=options,scale=1,software=false,cold=0,tiny=false,style=0,
+                scatter=false,lost=false,length=40,decorated=false,lines=1}={}){
   const cell=(text,width=1)=>({text,width,style,foreground:'#ffffff',background:'#112233'});
   const content=tiny?Array(40).fill(cell('X')):[...Array.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',t=>cell(t)),
    cell('界',2),cell(' ',0),cell('e\u0301'),cell('!')];
   const line={wrapped:false,cells:[...Array(20).fill(cell('A')),...content,...Array(20).fill(cell('B'))]};
+  if(decorated){
+   line.cells[30].style=1;
+   line.cells[42].underline='double';
+   line.cells[56].style=16; // wide glyph and its continuation
+   line.cells[58].style=8;  // combining cluster
+  }
   const old={...line,cells:line.cells.slice()};
   old.cells.fill(cell(' '),20,20+length);
-  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,rows:[...Array(7).fill(line),old]}),owner);
+  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:80,
+   rows:[...Array(8-lines).fill(line),...Array(lines).fill(old)]}),owner);
   const changed={...line,cells:line.cells.slice()};
   changed.cells.fill(cell('?'),20,20+cold);
   if(scatter)changed.cells[75]=cell('A');
   const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
-   base_revision:'1',rows:[{index:7,row:changed}]}),owner);
+   base_revision:'1',rows:Array.from({length:lines},(_,i)=>({index:8-lines+i,row:changed}))}),owner);
   const h=atlasModel();
   paint(h.canvas,base,scale,undefined,opts);
   let queries=0;
@@ -1347,6 +1355,19 @@ test('a single active edit reuses plain warm tiles inside the dirty span only',(
  assert.equal(mixed.ink(),9);
  assert.equal(mixed.queries,1,'only the first miss checks the canvas');
  assert.deepEqual(mixed.words(),edit({scale:2,cold:9,software:true}).words());
+ for(const cold of [0,5]){
+  const marked=edit({decorated:true,cold});
+  assert.equal(marked.ink(),cold+4,'cached styles stay native alongside new glyphs');
+  assert.deepEqual(marked.words(),edit({decorated:true,cold,software:true}).words());
+  for(const [,,,,x,,width] of marked.draws){
+   for(const col of [30,42,56,57,58])assert.ok(x+width<=col*12||x>col*12,'a strip cannot cross styled ink');
+  }
+ }
+ assert.equal(edit({decorated:true,cold:6}).ink(),39,'styled glyphs count against the per-span hit ratio');
+ assert.equal(edit({decorated:true,cold:4,lines:2}).ink(),16,'two rows share the native ink budget');
+ assert.equal(edit({decorated:true,cold:5,lines:2}).ink(),78,'too many native glyphs across the update');
+ assert.equal(edit({decorated:true,scale:2}).ink(),0,'complete 2x hits still use the atlas');
+ assert.equal(edit({decorated:true,scale:2,cold:1}).ink(),39,'2x still falls back when mixing styles and misses');
 });
 
 for(const scale of [1,2])test(`active ${scale}x edits share a miss budget across different column ranges`,()=>{
