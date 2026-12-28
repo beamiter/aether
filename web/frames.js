@@ -953,7 +953,9 @@ function paintBackgrounds(g, frame, damage, merge, paper, covered) {
 
 export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
-  const paper = frame.screen === 'alternate' ? undefined : terminalPaper.get(canvas);
+  // Fullscreen CLIs use the alternate screen. They share the live grid's
+  // wallpaper preference while retaining every non-default SGR background.
+  const paper = terminalPaper.get(canvas);
   const cursorLayer=options?.cursorLayer===true,cursorLayerRevision=options?.cursorLayerRevision??0;
   const cursorInk=options?.cursorInk;
   if(cursorLayer)frame={...frame,cursor_visible:false};

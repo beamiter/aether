@@ -81,7 +81,9 @@ Aether remembers both choices independently of the terminal palette and
 startup view. The desktop's reduced-motion preference keeps the scene still.
 The terminal grid shows the wallpaper only where the background matches the
 palette's default RGB, including explicit colors with that exact value.
-Alternate-screen applications retain an opaque grid.
+This also applies to fullscreen alternate-screen applications such as Codex
+CLI. Their colored backgrounds, selection and cursor remain visible. Turning
+off **Keep background** restores opaque default backgrounds on both screens.
 
 For a single tab, open the command palette (`Ctrl+Shift+P`) or the sidebar
 **New session** menu and choose **New Shell tab**, **New Block tab**,

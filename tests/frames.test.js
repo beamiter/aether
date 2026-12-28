@@ -1,7 +1,7 @@
 import {createTruecolorPainter} from '../web/truecolor-raster.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import {acceptFull,acceptUpdate,clearPaint,configureTerminalFont,paint,setTerminalPaper} from '../web/frames.js';
-import {acceptChannelFrame} from '../web/frames-v4.js';
+import {acceptChannelFrame,CHANNEL_DENSE_VERSION} from '../web/frames-v4.js';
 import {cursorTarget} from '../web/viewport.js';
 const demo=()=>JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
 test('accept actual Rust engine fixture and isolate external mutation',()=>{const raw=demo(),f=acceptFull(null,raw);raw.rows[0][0].text='X';assert.notEqual(f.rows[0][0].text,'X');assert.equal(f.cols,64);});
@@ -181,7 +181,14 @@ test('wallpaper only removes default RGB paper and repaints a stationary grid on
  assert.deepEqual(fills(),['#804020']);
  assert.equal(draws.filter(op=>op[0]==='text').length,4);
  paint(canvas,{...both,screen:'alternate'},1);
- assert.deepEqual(fills(),['#112233','#804020','#112233']);
+ assert.deepEqual(fills(),['#804020']);
+ const selected={...both,screen:'alternate',selection:[{row:0,first:0,last:1}]};
+ paint(canvas,selected,1);
+ assert.deepEqual(fills(),['#804020','#78a8f46b']);
+ setTerminalPaper(canvas,undefined);
+ assert.deepEqual(fills(),['#112233','#804020','#112233','#78a8f46b']);
+ setTerminalPaper(canvas,0x112233);
+ assert.deepEqual(fills(),['#804020','#78a8f46b']);
  paint(canvas,both,1);
  assert.deepEqual(fills(),['#804020']);
  setTerminalPaper(canvas,0x804020);
@@ -195,6 +202,29 @@ test('wallpaper only removes default RGB paper and repaints a stationary grid on
  const moved={...both,rows:[row,row]};
  paint(canvas,moved,1,{base:both,from:1,to:0,count:1});
  assert.deepEqual(operations,['copy']);
+});
+
+test('dense fullscreen CLI wallpaper keeps explicit colors and clears on screen or preference changes',()=>{
+ const bytes=Buffer.from([255,255,255,17,34,51,0,1,1, 255,255,255,128,64,32,0,1,1]);
+ const owner={session:'wallpaper',epoch:1,frameVersion:CHANNEL_DENSE_VERSION};
+ const frame=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',cols:2,
+  stamp:{version:CHANNEL_DENSE_VERSION,session:'wallpaper',epoch:'1',revision:'1',layout:'1',screen:'alternate',
+   resource_generation:'1',cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false},
+  rows:[{wrapped:false,columns:2,cell_bytes:bytes.toString('base64'),text:'AB'}],hyperlinks:[]}),owner);
+ const {canvas,draws}=observedCanvas();
+ const fills=()=>draws.filter(op=>op[0]==='fill').map(op=>op[2]);
+ setTerminalPaper(canvas,0x112233);
+ paint(canvas,frame,1);
+ assert.deepEqual(fills(),['#804020']);
+ assert.equal(draws.filter(op=>op[0]==='text').length,2);
+ setTerminalPaper(canvas,undefined);
+ assert.deepEqual(fills(),['#112233','#804020']);
+ setTerminalPaper(canvas,0x112233);
+ assert.deepEqual(fills(),['#804020']);
+ paint(canvas,{...frame,screen:'primary'},1);
+ assert.deepEqual(fills(),['#804020']);
+ paint(canvas,{...frame,selection:[{row:0,first:0,last:2}]},1);
+ assert.deepEqual(fills(),['#804020','#78a8f46b']);
 });
 
 test('same backing size avoids dimension writes but repaints colors and clears stale cursor and overlays',()=>{
