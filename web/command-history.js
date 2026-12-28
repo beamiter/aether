@@ -29,12 +29,13 @@ const outcomes = new Map([
 const fields = new Map([
   ['cmd','cmd'], ['命令','cmd'], ['dir','dir'], ['目录','dir'],
   ['exit','exit'], ['退出码','exit'], ['is','is'], ['状态','is'],
+  ['within','within'], ['近','within'], ['older','older'], ['早于','older'],
 ]);
 const quoteEnds = new Map([['"','"'], ["'","'"], ['“','”'], ['「','」'], ['『','』']]);
 
 // Parse once per edit. Only recognized field prefixes have special meaning,
 // so plain commands keep their whitespace, flags and fuzzy ranking.
-function historyQuery(text) {
+function historyQuery(text, openedAt) {
   if (text.length > 4096) return {error: 'Search is limited to 4,096 characters.'};
   const tests = [], words = [], tokens = /\S+/gu;
   if (text.startsWith('-- ')) return {needle: text.slice(3).toLocaleLowerCase(), tests};
@@ -58,7 +59,21 @@ function historyQuery(text) {
       tokens.lastIndex = end + 1;
     }
     if (!value.trim()) return {error: 'Enter a value for the ' + field + ' filter.'};
-    if (field === 'cmd') {
+    if (field === 'within' || field === 'older') {
+      if (exclude) return {error: 'Time filters do not accept a leading minus. Use within:24h or older:7d.'};
+      const duration = /^([0-9]+)(m|h|d|分钟|小时|天)$/iu.exec(value);
+      const factors = {m:60000, h:3600000, d:86400000, 分钟:60000, 小时:3600000, 天:86400000};
+      const amount = duration && Number(duration[1]);
+      const limit = amount * factors[duration?.[2].toLowerCase()];
+      if (!Number.isSafeInteger(amount) || amount <= 0 || !Number.isSafeInteger(limit))
+        return {error: 'Use a positive age such as within:24h or older:7d (m, h, d / 分钟、小时、天).'};
+      tests.push(row => {
+        const ended = row.endTimeMs;
+        if (!Number.isSafeInteger(ended) || ended < 0 || ended > openedAt) return false;
+        const age = openedAt - ended;
+        return field === 'within' ? age <= limit : age > limit;
+      });
+    } else if (field === 'cmd') {
       const needle = value.toLocaleLowerCase();
       tests.push(row => row.commandSearch.includes(needle) !== exclude);
     } else if (field === 'dir') {
@@ -139,12 +154,15 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   const location = document.querySelector('#command-history-location');
   const back = document.querySelector('#command-history-back');
   const copyButton = document.querySelector('#command-history-copy');
+  const copyDirectoryButton = document.querySelector('#command-history-copy-directory');
   const retry = document.querySelector('#command-history-retry');
   const previousPage = document.querySelector('#command-history-prev');
   const nextPage = document.querySelector('#command-history-next');
   const status = document.querySelector('#command-history-status');
   const date = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
   const heldEnter = new Set();
+  const heldDirectory = new Set();
+  const directoryKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key.toLowerCase();
   const win = document.defaultView;
   let revealFrame = null;
   let active = null, openChain = Promise.resolve();
@@ -168,6 +186,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     query.value = '';
     cwd.replaceChildren();
     results.replaceChildren();
+    copyDirectoryButton.disabled = true;
     previousPage.hidden = nextPage.hidden = true;
     status.textContent = '';
   }
@@ -206,7 +225,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     const cached = view.matches;
     if (cached && cached.text === text && cached.directory === directory &&
         cached.result === result && cached.unique === view.unique) return cached.rows;
-    const {needle, tests, error} = historyQuery(text);
+    const {needle, tests, error} = historyQuery(text, view.openedAt);
     view.page = 0;
     view.matches = {text, directory, result, unique: view.unique, rows: [], error};
     if (error) return view.matches.rows;
@@ -237,6 +256,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     if (view.selected === entry) return;
     view.selected?.button.setAttribute('aria-current', 'false');
     view.selected = entry;
+    copyDirectoryButton.disabled = Boolean(view.copying) || !directoryText(view, view.preview ?? entry);
     entry?.button.setAttribute('aria-current', 'true');
   }
 
@@ -278,7 +298,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     return view && entry && current(view) && view.catalogId && !view.loading &&
       !view.composing && !view.inserting && view.entries.includes(entry) &&
       view.matches.text === query.value && view.matches.directory === cwd.value &&
-      view.matches.result === outcome.value;
+      view.matches.result === outcome.value && view.matches.unique === view.unique;
   }
 
   function showPreview(view, entry) {
@@ -311,6 +331,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     view.copying = true;
     if (document.activeElement === copyButton) detail.focus();
     copyButton.disabled = true;
+    copyDirectoryButton.disabled = true;
     status.textContent = 'Copying command…';
     let message = 'Command copied.';
     try {
@@ -321,7 +342,43 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       view.copying = false;
       if (current(view) && view.preview && !view.inserting) {
         copyButton.disabled = false;
+        copyDirectoryButton.disabled = !directoryText(view, view.preview ?? view.selected);
         if (view.preview === entry) status.textContent = message;
+      }
+    }
+  }
+
+  function directoryText(view, entry) {
+    if (!available(view, entry) || context()?.privateTitle) return null;
+    const value = entry.row.cwd;
+    return typeof value === 'string' && value.startsWith('/') &&
+      new TextEncoder().encode(value).length <= 4096 &&
+      // Match the family's terminal_visual_spoofing character policy, including
+      // non-format invisible marks, reserved specials and non-ASCII spaces.
+      !/[\p{Cc}\p{Cf}\u0085\u00a0\u034f\u115f-\u1160\u1680\u17b4-\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufffb\ufffd\ud800-\udfff\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u.test(value) ? value : null;
+  }
+
+  async function copyDirectory() {
+    const view = active, entry = view?.preview ?? view?.selected;
+    const value = directoryText(view, entry);
+    if (!value || view.copying) return;
+    view.copying = true;
+    // Keep focus on a stable control while the button becomes unavailable.
+    if (document.activeElement === copyDirectoryButton) (view.preview ? detail : query).focus();
+    copyDirectoryButton.disabled = true;
+    copyButton.disabled = true;
+    status.textContent = 'Copying directory…';
+    let message = 'Directory copied.';
+    try {
+      await copy(value);
+    } catch (error) {
+      message = 'Copy failed. ' + String(error?.message ?? error);
+    } finally {
+      view.copying = false;
+      if (current(view) && !view.inserting) {
+        copyDirectoryButton.disabled = !directoryText(view, view.preview ?? view.selected);
+        copyButton.disabled = !view.preview || !available(view, view.preview);
+        if ((view.preview ?? view.selected) === entry) status.textContent = message;
       }
     }
   }
@@ -353,11 +410,16 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     metadata.id = 'command-history-meta-' + row.id;
     const kind = row.outcome;
     metadata.className = kind === 'success' ? 'succeeded' : kind === 'failure' ? 'failed' : kind;
-    const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
-    entry.summary = [
-      outcomeLabels[kind] + ' · exit ' + row.exitCode,
-      time && Number.isFinite(time.getTime()) ? date.format(time) : '',
-    ].filter(Boolean).join(' · ');
+    // The immutable row keeps its summary across page changes. Nodes are
+    // still retired when they leave the displayed page or catalog.
+    if (row.summary === undefined) {
+      const time = row.endTimeMs == null ? null : new Date(row.endTimeMs);
+      row.summary = [
+        outcomeLabels[kind] + ' · exit ' + row.exitCode,
+        time && Number.isFinite(time.getTime()) ? date.format(time) : '',
+      ].filter(Boolean).join(' · ');
+    }
+    entry.summary = row.summary;
     metadata.textContent = entry.summary + (row.cwd ? ' · ' + preview(row.cwd, 512) : '');
     button.setAttribute('aria-describedby', metadata.id);
     button.id = 'command-history-command-' + row.id;
@@ -402,6 +464,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     const preferred = view.entries.find(entry => entry.row.id === view.preferred);
     if (!preferred) view.preferred = null;
     select(view, preferred ?? view.entries[0]);
+    copyDirectoryButton.disabled = busy || Boolean(view.copying) || !directoryText(view, view.preview ?? view.selected);
     if (view.preview) {
       copyButton.disabled = busy || Boolean(view.copying);
       if (!busy) status.textContent = [
@@ -543,7 +606,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     const directory = typeof next.cwd === 'string' && next.cwd.startsWith('/') ? next.cwd : '';
     cancelReveal();
     clearTimeout(active?.compositionTimer);
-    active = {...next, cwd: directory, rows: [], entries: [], diagnostics: [], unique: false, composing: false};
+    active = {...next, openedAt:Date.now(), cwd: directory, rows: [], entries: [], diagnostics: [], unique: false, composing: false};
     query.value = initialQuery; cwd.value = ''; outcome.value = 'all';
     directories(active);
     if (!dialog.open) dialog.showModal();
@@ -582,6 +645,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   });
   back.addEventListener('click', returnToList);
   copyButton.addEventListener('click', copyCommand);
+  copyDirectoryButton.addEventListener('click', copyDirectory);
   previousPage.addEventListener('click', () => turnPage(-1));
   nextPage.addEventListener('click', () => turnPage(1));
   retry.addEventListener('click', () => { if (active && !active.loading && !active.inserting && !active.composing) load(active); });
@@ -631,6 +695,14 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) heldEnter.add(event.code);
     if (!active || active.composing || !current(active)) return;
+    if (eligibleKey(event) && event.altKey && !event.ctrlKey && event.key.toLowerCase() === 'd') {
+      event.preventDefault();
+      if (!event.repeat && !heldDirectory.has(directoryKey(event))) {
+        heldDirectory.add(directoryKey(event));
+        void copyDirectory();
+      }
+      return;
+    }
     if (active.preview && eligibleKey(event, true) && event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'c') {
       event.preventDefault();
       if (!event.repeat) copyCommand();
@@ -703,16 +775,24 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     moveRecallFocus(event, query, active.entries.map(entry => entry[control]), active.selected?.[control], pageMove);
   });
   document.addEventListener('keydown', event => {
+    if (heldDirectory.has(directoryKey(event)) && (!dialog.open || event.repeat || !event.altKey)) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      return;
+    }
     if (event.key === 'Enter' && heldEnter.has(event.code) && (!dialog.open || event.repeat)) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);
-  document.addEventListener('keyup', event => { if (event.key === 'Enter') heldEnter.delete(event.code); }, true);
+  document.addEventListener('keyup', event => {
+    if (event.key === 'Enter') heldEnter.delete(event.code);
+    heldDirectory.delete(directoryKey(event));
+  }, true);
 
   return {
     open,
     updateOwner() {
       if (active && (!current(active) || (active.cwd && !context()?.cwd))) close();
+      if (active) copyDirectoryButton.disabled = Boolean(active.copying) || !directoryText(active, active.preview ?? active.selected);
       const disabled = !context();
       if (toggle.disabled !== disabled) toggle.disabled = disabled;
     },

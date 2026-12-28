@@ -17,7 +17,7 @@ function element() {
     showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-function setup(invoke, {cwd = '/project', insert, copy, defaultView} = {}) {
+function setup(invoke, {cwd = '/project', privateTitle=false, insert, copy, defaultView} = {}) {
   const controls = new Map();
   const handlers = {};
   let focused = null;
@@ -34,7 +34,7 @@ function setup(invoke, {cwd = '/project', insert, copy, defaultView} = {}) {
   const results = control('results');
   results.querySelectorAll = () => results.children.map(item => item.children[0]).filter(button => !button.disabled);
   const owner = {session: 'source', epoch: 1, generation: 1};
-  let current = {owner, prompt: '5', cwd};
+  let current = {owner, prompt: '5', cwd, privateTitle};
   const insertions = [];
   const picker = installCommandHistory(document, {context: () => current, invoke, copy,
     insert: insert ?? (async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); }),
@@ -954,4 +954,109 @@ test('history filters preserve the focused action and an in-flight insert cannot
   assert.equal(h.focused(), query);
   await tick();
   assert.equal(h.focused(), query);
+});
+
+test('relative age uses a fixed opening clock, intersects strict durations and reloads at that clock',async t=>{
+  let now=2_000_000_000;
+  t.mock.method(Date,'now',()=>now);
+  const cutoff=now-86_400_000;
+  const rows=[
+    {...row,id:1,command:'recent',endTimeMs:now-60_000},
+    {...row,id:2,command:'cutoff',endTimeMs:cutoff},
+    {...row,id:3,command:'old',endTimeMs:cutoff-1},
+    {...row,id:4,command:'unknown',endTimeMs:null},
+    {...row,id:5,command:'future',endTimeMs:now+1},
+  ];
+  const h=setup(async()=>history(rows));
+  h.picker.open();await tick();
+  assert.deepEqual(search(h,'WITHIN:24H'),[1,2]);
+  assert.deepEqual(search(h,'older:24h'),[3]);
+  assert.deepEqual(search(h,'近：24小时 早于：1分钟'),[2]);
+  assert.deepEqual(search(h,'within:24h within:2d older:24h'),[]);
+  assert.deepEqual(search(h,'within:0001m'),[1]);
+  now+=172_800_000;
+  h.control('retry').handlers.click();await tick();
+  assert.deepEqual(search(h,'within:24h'),[1,2],'reload retains opening time');
+  h.picker.open('within:24h');await tick();
+  assert.deepEqual(visible(h),[],'reopening adopts the new clock');
+});
+
+test('invalid time clauses stop recall and both copy actions, including stale controls',async()=>{
+  const copies=[];
+  const h=setup(async()=>history(),{copy:text=>copies.push(text)});
+  h.picker.open();await tick();
+  const old=h.control('results').children[0].children[0];
+  for(const q of ['within:', 'older:0h','within:1.5h','within:-1h','older:24','within:1s',
+    'within:9007199254740991d','within:9007199254740992m','-within:1d','-older:1h','-近：24小时','早于：零天']){
+    assert.deepEqual(search(h,q),[],q);
+    assert(h.control('copy-directory').disabled,q);
+    assert(h.control('form button[type="submit"]').disabled,q);
+    await old.handlers.click();
+    await h.control('copy-directory').handlers.click();
+    h.key('d',{altKey:true,code:'KeyD'});
+    h.handlers.keyup({key:'d',code:'KeyD'});
+    h.control('form').handlers.submit({preventDefault(){}});
+    assert.match(h.control('status').textContent,/age|minus|value/,q);
+  }
+  assert.deepEqual(copies,[]);assert.equal(h.insertions.length,0);
+});
+
+test('history directory copy uses selected exact path and guards privacy, IME and held shortcuts',async()=>{
+  const copied=[];
+  const h=setup(async()=>history([{...row,cwd:'/work/中文 folder'}, {...row,id:8,command:'second',cwd:null}]),
+    {copy:async text=>copied.push(text)});
+  h.picker.open();await tick();
+  assert(!h.control('copy-directory').disabled);
+  assert(h.key('d',{altKey:true,code:'KeyD'}));await tick();
+  assert.deepEqual(copied,['/work/中文 folder']);
+  assert.equal(h.control('').open,true);assert.equal(h.insertions.length,0);
+  h.key('d',{altKey:true,code:'KeyD',repeat:true});await tick();assert.equal(copied.length,1);
+  const held={key:'d',code:'KeyD',repeat:true,preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;}};
+  h.handlers.keydown(held);assert(held.prevented&&held.stopped);
+  h.handlers.keyup({key:'d',code:'KeyD'});
+  h.control('query').handlers.compositionstart();h.key('d',{altKey:true,code:'KeyD'});await tick();assert.equal(copied.length,1);
+  h.control('query').handlers.compositionend({data:'字'});
+  h.key('ArrowDown');h.key('ArrowDown');
+  assert(h.control('copy-directory').disabled);
+  await h.control('copy-directory').handlers.click();assert.equal(copied.length,1);
+  search(h,'printf');h.key('F4');
+  await h.control('copy-directory').handlers.click();assert.deepEqual(copied,['/work/中文 folder','/work/中文 folder']);
+  h.rotate();await h.control('copy-directory').handlers.click();assert.equal(copied.length,2);
+});
+
+test('directory copy rejects unsafe paths and private sources, and late receipts cannot relabel a new row',async()=>{
+  const copies=[];
+  const bad=[null,'relative','/work/a\nb','/work/\u202eabc','/work/\ud800', ...['\u034f','\ufe0f','\u115f','\u17b4','\u3164','\uffa0','\ufff0','\ufff9','\u00a0','\u2007','\u{e01f0}'].map(c=>'/work/a'+c+'b'), '/'+'x'.repeat(4096)];
+  for(const cwd of bad){
+    const h=setup(async()=>history([{...row,cwd}]),{copy:text=>copies.push(text)});
+    h.picker.open();await tick();assert(h.control('copy-directory').disabled,String(cwd));
+    await h.control('copy-directory').handlers.click();
+  }
+  const privateView=setup(async()=>history(),{privateTitle:true,copy:text=>copies.push(text)});
+  privateView.picker.open();await tick();assert(privateView.control('copy-directory').disabled);
+  await privateView.control('copy-directory').handlers.click();
+  assert.deepEqual(copies,[]);
+  let reject;
+  const h=setup(async()=>history([{...row,cwd:'/a'},{...row,id:8,command:'second',cwd:'/b'}]),
+    {copy:text=>{copies.push(text);return new Promise((_,r)=>reject=r);}});
+  h.picker.open();await tick();
+  const pending=h.control('copy-directory').handlers.click();
+  h.key('ArrowDown');h.key('ArrowDown');
+  reject(Error('old copy failure'));await pending;
+  assert.doesNotMatch(h.control('status').textContent,/old copy failure/);
+  assert.deepEqual(copies,['/a']);
+});
+
+test('returning to a history page reuses immutable time summaries while retiring its old controls',async t=>{
+  let formatted=0;
+  const original=Intl.DateTimeFormat;
+  const real=new original(undefined,{dateStyle:'short',timeStyle:'medium'});
+  t.mock.method(Intl,'DateTimeFormat',function(){return {format(value){formatted++;return real.format(value);}};});
+  const h=setup(async()=>history(pageRows(101)));
+  h.picker.open();await tick();assert.equal(formatted,100);
+  const first=h.control('results').children[0].children[0];
+  h.key('PageDown',{altKey:true});assert.equal(formatted,101);
+  h.key('PageUp',{altKey:true});assert.equal(formatted,101);
+  assert.notEqual(h.control('results').children[0].children[0],first);
+  await first.handlers.click();assert.equal(h.insertions.length,0);
 });

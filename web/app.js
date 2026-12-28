@@ -1880,7 +1880,7 @@ const workflows=installWorkflows(document,{
 const commandHistory=installCommandHistory(document,{
   context:()=>{
     const context=promptPickerContext();
-    return context&&{...context,cwd:privatePane(activePaneKey())?null:localTabDirectories.get(epoch)};
+    return context&&{...context,privateTitle:privatePane(activePaneKey()),cwd:privatePane(activePaneKey())?null:localTabDirectories.get(epoch)};
   },
   invoke:request=>invoke('read_command_history',request),
   copy:text=>invoke('copy_terminal_text',{text}),

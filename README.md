@@ -2522,6 +2522,20 @@ those codes, or `is:failed,interrupted` for either outcome. Other outcomes
 are `succeeded` and `suspended`. Filters run before **Unique**. Begin a
 query with `-- ` to search filter-like text with the usual fuzzy matching.
 
+Use `within:24h older:30m` for commands completed in the last day but more
+than 30 minutes ago. Units accept positive whole `m`, `h`, `d` values, or
+`分钟`, `小时`, `天`. Chinese aliases include `近：24小时 早于：30分钟`.
+Multiple clauses intersect. The cutoff itself belongs to `within`. The
+picker fixes its clock when opened and keeps it through Reload. Records
+with missing or future completion times do not match age clauses. Time
+clauses do not accept a leading minus. Malformed clauses suspend copying
+and insertion.
+
+Use **Copy directory** or `Alt+D` to copy the highlighted execution's exact
+absolute working directory, either from the list or its preview. A private
+current tab, unavailable directory, changed source or unfinished IME input
+keeps this action unavailable. Copying leaves the history picker open.
+
 History shows up to 100 matches per page. Page Up and Page Down move by
 the visible list height on that page. Use **Previous page** and
 **Next page** or `Alt+PageUp` and `Alt+PageDown` to browse the loaded
