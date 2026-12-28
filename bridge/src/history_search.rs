@@ -169,6 +169,9 @@ pub(crate) struct HistorySearch {
 enum SearchCursor {
     Literal(EngineSearch),
     Pattern(pattern::HistorySearch),
+    // The scanner consumed a hit we cannot retain. Never step past it
+    // or report this truncated set as complete, even after a retry.
+    Limited(&'static str),
     Complete,
 }
 
@@ -437,6 +440,7 @@ impl HistorySearch {
         let progress = match &mut self.search {
             SearchCursor::Literal(search) => search.step(terminal)?,
             SearchCursor::Pattern(search) => search.step(terminal, &self.windows)?,
+            SearchCursor::Limited(message) => return Err((*message).into()),
             SearchCursor::Complete => return Ok(Target::End),
         };
         let mut found = match progress {
@@ -454,9 +458,9 @@ impl HistorySearch {
         };
         let index = self.matches.len();
         if index >= 65_536 {
-            return Err(
-                "History navigation exceeds its 65,536-match limit. Refine the query.".into(),
-            );
+            let message = "History navigation exceeds its 65,536-match limit. Refine the query.";
+            self.search = SearchCursor::Limited(message);
+            return Err(message.into());
         }
         let key = (
             source_end - (found.offset + found.row_count) as u64,
@@ -468,13 +472,13 @@ impl HistorySearch {
             }
             found.text = text.clone();
         } else {
+            if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
+                let message = "History navigation exceeds its 8 MiB text limit. Refine the query.";
+                self.search = SearchCursor::Limited(message);
+                return Err(message.into());
+            }
             // A new window always takes priority over cached paint.
             self.projection = None;
-            if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
-                return Err(
-                    "History navigation exceeds its 8 MiB text limit. Refine the query.".into(),
-                );
-            }
             self.retained_bytes += found.text.len();
             self.windows.insert(key, found.text.clone());
         }
@@ -1927,6 +1931,76 @@ mod tests {
         assert!(full(&mut search, &terminal, &owner, true, Some(first)).is_none());
         terminal.set_history_row_limit(1);
         assert!(search.step(&terminal, 1, None).is_err());
+    }
+
+    #[test]
+    fn retrying_oldest_never_reports_a_truncated_navigation_as_complete() {
+        let mut terminal = Terminal::new(2, 128).unwrap();
+        terminal.feed(b"x\r\n").unwrap();
+        for _ in 0..512 {
+            terminal.feed(&[b'x'; 128]).unwrap();
+            terminal.feed(b"\r\n").unwrap();
+        }
+        terminal.feed(b"\r\n").unwrap();
+        let mut search = HistorySearch::new(1, "x".into()).unwrap();
+        let HistorySearchResponse::Match {
+            snapshot,
+            start,
+            end,
+            ..
+        } = ready(&mut search, &terminal)
+        else {
+            panic!("newest match not found");
+        };
+        let oldest = |search: &mut HistorySearch| loop {
+            let answer = search.navigate(&terminal, 1, None, SearchDirection::Oldest, None);
+            if !matches!(answer, Ok(HistorySearchResponse::More { .. })) {
+                break answer;
+            }
+        };
+        for _ in 0..2 {
+            assert!(matches!(oldest(&mut search), Err(error) if error.contains("65,536-match")));
+        }
+        assert_eq!(search.matches.len(), 65_536);
+        assert_eq!(
+            search
+                .copy_window(
+                    &terminal,
+                    1,
+                    1,
+                    snapshot.revision.parse().unwrap(),
+                    start as u32,
+                    end as u32
+                )
+                .unwrap(),
+            "x"
+        );
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::Match {
+                position: 2,
+                complete: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn over_budget_window_cannot_be_skipped_by_another_step() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed(b"x\r\nx oversized\r\nx\r\n\r\n").unwrap();
+        let mut search = HistorySearch::with_options(1, "x".into(), true, true).unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::Match { position: 1, .. }
+        ));
+        search.retained_bytes = MAX_NAVIGATION_BYTES - 1;
+        for _ in 0..2 {
+            assert!(
+                matches!(search.step(&terminal, 1, None), Err(error) if error.contains("8 MiB"))
+            );
+        }
+        assert_eq!(search.matches.len(), 1);
     }
 
     #[test]

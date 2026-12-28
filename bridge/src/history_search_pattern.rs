@@ -42,21 +42,33 @@ impl Drop for ScanPermit {
     }
 }
 
+// The capture fits in 8 MiB. Keep each row index within eight bytes even
+// with the flag that distinguishes independent hard lines from wrap batches.
+#[derive(Debug)]
+struct RowStart {
+    byte: u32,
+    hard: bool,
+}
+
 fn append_row_starts(
     page: &HistoryPage,
     base: usize,
-    offsets: &mut Vec<usize>,
+    offsets: &mut Vec<RowStart>,
 ) -> Result<(), String> {
     // Hard lines have one separator per row boundary. Skip constructing a
     // full cell offset table for the usual case of unwrapped terminal logs.
     if (0..page.row_count).all(|i| page.row(i).is_some_and(|row| !row.wrapped)) {
         let before = offsets.len();
-        offsets.push(base);
+        let hard = |byte: usize| RowStart {
+            byte: byte as u32,
+            hard: true,
+        };
+        offsets.push(hard(base));
         offsets.extend(
             page.text
                 .match_indices('\n')
                 .take(page.row_count)
-                .map(|(i, _)| base + i + 1),
+                .map(|(i, _)| hard(base + i + 1)),
         );
         if offsets.len() - before == page.row_count {
             return Ok(());
@@ -72,7 +84,10 @@ fn append_row_starts(
         let start = *row.first().ok_or(invalid)? as usize;
         let delta = start.checked_sub(units).ok_or(invalid)?;
         bytes += byte_at_utf16(&page.text[bytes..], delta).ok_or(invalid)?;
-        offsets.push(base + bytes);
+        offsets.push(RowStart {
+            byte: (base + bytes) as u32,
+            hard: false,
+        });
         units = start;
     }
     Ok(())
@@ -82,7 +97,7 @@ fn capture(
     terminal: &Terminal,
     rows: usize,
     mut now: impl FnMut() -> Instant,
-) -> Result<(u64, String, Vec<usize>), String> {
+) -> Result<(u64, String, Vec<RowStart>), String> {
     let until = now() + SCAN_BUDGET;
     let mut text = String::new();
     let mut offsets = Vec::with_capacity(rows);
@@ -188,10 +203,26 @@ struct Source {
     extent: Range<u64>,
     revision: u64,
     text: Arc<str>,
-    row_offsets: Vec<usize>,
+    row_offsets: Vec<RowStart>,
     matches: Option<Vec<CachedMatch>>,
     result: mpsc::Receiver<ScanResult>,
     canceled: Arc<AtomicBool>,
+}
+
+impl Source {
+    // The core trims unwrapped rows independently. A run of those rows
+    // already has its exact page text, excluding the final separator.
+    // Never cut a soft wrap or infer how the core handles its padding.
+    fn hard_window(&self, first: usize, last: usize) -> Option<&str> {
+        if !self.row_offsets[first..=last].iter().all(|row| row.hard) {
+            return None;
+        }
+        let end = self
+            .row_offsets
+            .get(last + 1)
+            .map_or(self.text.len(), |next| next.byte as usize - 1);
+        self.text.get(self.row_offsets[first].byte as usize..end)
+    }
 }
 
 impl Drop for Source {
@@ -270,17 +301,19 @@ impl HistorySearch {
                 }
             }
         }
-        let Some(found) = source.matches.as_mut().unwrap().pop() else {
+        // A refused window cannot silently drop this hit on the next F3.
+        // Consume it only after its page and byte range are both valid.
+        let Some(found) = source.matches.as_ref().unwrap().last() else {
             return Ok(HistorySearchProgress::End);
         };
         let range = found.start as usize..found.end as usize;
         let first = source
             .row_offsets
-            .partition_point(|offset| *offset <= range.start)
+            .partition_point(|row| row.byte <= found.start)
             .saturating_sub(1);
         let mut last = source
             .row_offsets
-            .partition_point(|offset| *offset < range.end)
+            .partition_point(|row| row.byte < found.end)
             .saturating_sub(1)
             .max(first);
         // The engine only emits a hard newline *between* captured rows.
@@ -299,17 +332,23 @@ impl HistorySearch {
         let key = (source.extent.start + first as u64, row_count);
         let text = if let Some(text) = windows.get(&key) {
             Arc::clone(text)
+        } else if let Some(window) = source.hard_window(first, last) {
+            if window.len() > self.max_window_bytes {
+                return Err("History match exceeds its display byte limit.".into());
+            }
+            Arc::from(window)
         } else {
             let page = terminal
                 .history_page_with_text_limit(offset, row_count, self.max_window_bytes)?
                 .ok_or("History match exceeds its display byte limit.")?;
             Arc::from(page.text)
         };
-        let base = source.row_offsets[first];
+        let base = source.row_offsets[first].byte as usize;
         let local = range.start - base..range.end - base;
         if text.get(local.clone()) != Some(&source.text[range]) {
             return Err("History match changed. Start a new search.".into());
         }
+        source.matches.as_mut().unwrap().pop();
         Ok(HistorySearchProgress::Match(HistoryMatch {
             revision: source.revision,
             offset,
@@ -348,11 +387,12 @@ mod tests {
         let rows = terminal.history_rows();
         let core = terminal.history_page(0, rows).unwrap();
         let (_, text, offsets) = capture(&terminal, rows, Instant::now).unwrap();
+        assert!(offsets.iter().all(|row| !row.hard));
         assert_eq!(text, core.text);
         assert_eq!(
             offsets
                 .iter()
-                .map(|&byte| text[..byte].encode_utf16().count())
+                .map(|row| text[..row.byte as usize].encode_utf16().count())
                 .collect::<Vec<_>>(),
             core.copy_offsets_utf16()
                 .unwrap()
@@ -361,6 +401,74 @@ mod tests {
                 .collect::<Vec<_>>()
         );
     }
+    #[test]
+    fn hard_windows_match_core_pages_across_capture_boundaries_and_after_append() {
+        let mut terminal = Terminal::new(2, 48).unwrap();
+        terminal.enable_grapheme_clusters();
+        for i in 0..259 {
+            let line = match i % 4 {
+                0 => "  cache🙂雪\t e\u{301}  ",
+                1 => "",
+                2 => "\x1b[32mhello\x1b[0m\tend",
+                _ => "cache   ",
+            };
+            terminal.feed(format!("{line}\r\n").as_bytes()).unwrap();
+        }
+        terminal.feed(b"\r\n").unwrap();
+        let mut search = HistorySearch::new(Regex::new("cache").unwrap(), false, 65536).unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchProgress::Match(_)
+        ));
+        terminal.feed(b"appended\r\n").unwrap();
+        terminal.resize(3, 12).unwrap();
+        let source = search.source.as_ref().unwrap();
+        assert_eq!(source.row_offsets.len(), 259);
+        for first in 0..259 {
+            for count in [1, 2, 3, 128] {
+                if first + count > 259 {
+                    continue;
+                }
+                let offset = terminal.history_rows() - (first + count);
+                let page = terminal.history_page(offset, count).unwrap();
+                assert_eq!(
+                    source.hard_window(first, first + count - 1),
+                    Some(page.text.as_str())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refused_window_remains_next_until_its_entire_original_text_fits() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed("hit\r\nhit 雪\r\n\r\n".as_bytes()).unwrap();
+        let expected = "hit 雪";
+        let mut search =
+            HistorySearch::new(Regex::new("hit").unwrap(), false, expected.len() - 1).unwrap();
+        let next = |search: &mut HistorySearch| {
+            for _ in 0..1000 {
+                match search.step(&terminal, &SearchWindows::new()) {
+                    Ok(HistorySearchProgress::More) => std::thread::sleep(Duration::from_millis(1)),
+                    result => return result,
+                }
+            }
+            panic!("pattern worker deadline")
+        };
+        for _ in 0..2 {
+            assert!(
+                matches!(next(&mut search), Err(error) if error.contains("display byte limit"))
+            );
+        }
+        search.max_window_bytes = expected.len();
+        assert!(
+            matches!(next(&mut search), Ok(HistorySearchProgress::Match(hit)) if &*hit.text == expected)
+        );
+        assert!(
+            matches!(next(&mut search), Ok(HistorySearchProgress::Match(hit)) if &*hit.text == "hit")
+        );
+    }
+
     #[test]
     fn regex_capture_reaches_older_than1024_rows_with_core_bounded_pages() {
         let mut terminal = Terminal::new(2, 32).unwrap();
