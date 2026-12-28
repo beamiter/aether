@@ -1179,6 +1179,11 @@
       </form>
       <details id="command-record-export" hidden data-panel>
         <summary>Selected command records</summary>
+        <div class="command-record-tools">
+          <input id="command-record-filter" type="search" maxlength="256" aria-label="Filter full command text" placeholder="Filter full command text" autocomplete="off" spellcheck="false">
+          <button id="command-record-filter-clear" type="button" hidden>Clear filter</button>
+          <span id="command-record-count" role="status"></span>
+        </div>
         <button id="command-record-batch-review" type="button" disabled>Review selected commands</button>
         <div id="command-record-export-options"></div>
         <div class="command-block-controls">

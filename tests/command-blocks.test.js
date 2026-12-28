@@ -178,7 +178,10 @@ function commandBlockDom(){
   let focused=null;
   const create=(tag='div')=>({
     tagName:tag.toUpperCase(),children:[],dataset:{},events:{},value:'',textContent:'',hidden:false,disabled:false,open:false,isConnected:true,
-    append(...items){for(const child of items){child.parent=this;this.children.push(child);}},
+    append(...items){for(const item of items){
+      const child=typeof item==='string'?{textContent:item,querySelector:()=>null}:item;
+      child.parent=this;this.children.push(child);
+    }},
     prepend(child){child.parent=this;this.children.unshift(child);},
     insertBefore(child,next){child.parent=this;this.children.splice(next?this.children.indexOf(next):this.children.length,0,child);},
     replaceChildren(...items){this.children=[];this.append(...items);},
@@ -904,6 +907,102 @@ test('single selection freezes a verified repeated run and never accepts a delay
   assert.equal(copies[0],'-a\n+b\n');
   assert.match(copies[1],/#5 · Exit 1[\s\S]*#6 · Exit 1[\s\S]*-a\n\+b\n$/);
   assert.doesNotMatch(copies[1],/#7/);
+});
+
+test('record filter finds a long literal suffix without hiding selections or exporting a different revision',async()=>{
+  const {get,document,focused}=commandBlockDom();
+  Object.defineProperty(document,'activeElement',{get:focused});
+  const prefix='x'.repeat(128)+'中🚀'+'a'.repeat(90);
+  const older={...block,command:prefix+'echo [old].* 雪'};
+  const newer={...block,sequence:'5',revision:'b'.repeat(64),command:prefix+'echo [new].* 雪'};
+  const writes=[];
+  let reads=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>{reads++;return {...snapshot,blocks:[newer,older]};},
+    exportRecords:async(attachment,records,format)=>{
+      writes.push({attachment,records,format});return {count:records.length,path:'records.json'};
+    },returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const [first,second]=get('#command-record-export-options').children;
+  const [a,description]=first.children,[b]=second.children;
+  assert(!description.textContent.includes('new'));
+  assert(!/[\uD800-\uDBFF]…/.test(description.textContent),'never split an astral character');
+  const input=get('#command-record-filter'),count=get('#command-record-count');
+  const type=value=>{input.value=value;input.events.input();};
+  const key=key=>input.events.keydown({key,preventDefault(){},stopPropagation(){}});
+  type('[OLD].*');
+  assert(first.hidden&&!second.hidden);
+  assert.equal(second.querySelector('mark').textContent,'[old].*');
+  key('Enter');assert.equal(focused(),b);
+  b.checked=true;b.events.change();
+  type('NEW');
+  assert(!first.hidden&&!second.hidden);
+  assert.match(count.textContent,/1 match · 1 selected · 1 selected outside results/);
+  assert.equal(first.querySelector('mark').textContent,'new');
+  key('ArrowDown');assert.equal(focused(),a);
+  a.checked=true;a.events.change();
+  type('nothing here');key('Enter');
+  assert.equal(focused(),input,'Enter cannot activate a checked row outside the search');
+  assert.match(count.textContent,/0 matches · 2 selected/);
+  assert.equal(reads,1);assert.equal(writes.length,0);
+  get('#command-record-export-json').click();await new Promise(setImmediate);
+  assert.deepEqual(writes,[{attachment:owner,format:'json',records:[older,newer].map(({sequence,revision})=>({sequence,revision}))}]);
+  b.focus();b.checked=false;b.events.change();
+  assert(second.hidden);assert.equal(focused(),input);
+  key('Escape');assert.equal(input.value,'');assert(!second.hidden);
+  assert(a.checked&&!b.checked);
+  assert.equal(first.children[0],a);assert.equal(a.dataset.revision,newer.revision);
+});
+
+test('a CRLF query result stays visible after eviction and unchecking the last record focuses Refresh',async()=>{
+  const {get,document,focused}=commandBlockDom();
+  Object.defineProperty(document,'activeElement',{get:focused});
+  let retained=[{...block,command:'echo one\r\ntwo\tthree'}];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:retained}),returnToTerminal(){},exportRecords(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const input=get('#command-record-filter'),options=get('#command-record-export-options');
+  input.value='one two three';input.events.input();
+  assert.equal(options.querySelector('mark').textContent,input.value);
+  const checkbox=options.querySelector('input');
+  checkbox.checked=true;checkbox.events.change();
+  retained=[];
+  const refresh=get('#command-block-refresh');
+  await refresh.click();
+  const retired=options.querySelector('input');
+  assert.notEqual(retired,checkbox);assert(retired.checked);assert(!retired.parent.hidden);
+  assert(get('#command-record-export-json').disabled);
+  retired.focus();retired.checked=false;retired.events.change();
+  assert(get('#command-record-export').hidden);
+  assert.equal(focused(),refresh);
+});
+
+test('the record filter waits for IME and discards its query and stale controls on owner change',async()=>{
+  const {get,document}=commandBlockDom();
+  let current=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>current,read:async()=>({...snapshot,owner:current}),returnToTerminal(){},exportRecords(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const input=get('#command-record-filter'),options=get('#command-record-export-options');
+  const retired=options.children[0];
+  input.events.compositionstart();
+  input.value='未提交';input.events.input({isComposing:true});
+  input.events.keydown({key:'Enter',preventDefault(){assert.fail('IME owns Enter');}});
+  assert(!retired.hidden);
+  input.events.compositionend({data:'未提交'});
+  assert(retired.hidden);
+  get('#command-record-filter-clear').click();
+  assert(!retired.hidden);
+  input.value='秘密';input.events.input();
+  current={...owner,generation:3};
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  assert.equal(input.value,'');assert(!options.children[0].hidden);
+  retired.children[0].checked=true;retired.children[0].events.change();
+  assert.equal(get('#command-record-export-json').disabled,true);
+  assert.match(get('#command-record-count').textContent,/0 selected/);
 });
 
 test('selected-card controls and palette folding preserve capture and retire stale pane selections',async()=>{

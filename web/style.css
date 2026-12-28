@@ -491,6 +491,14 @@ dialog .buttons {
   min-width: 0;
 }
 #command-record-export summary {cursor: pointer; font-weight: 600;}
+.command-record-tools {display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 8px;}
+#command-record-filter {min-width: 0; width: 100%; flex: 1 1 13rem;}
+#command-record-count {font-size: .92rem; color: var(--muted); overflow-wrap: anywhere;}
+#command-record-export-options label:not([hidden]) {display: flex; gap: 6px; align-items: baseline;}
+#command-record-export-options label[hidden] {display: none;}
+#command-record-export-options bdi {min-width: 0;}
+#command-record-export-options label:has(input:checked) {color: var(--accent);}
+#command-record-export-options mark {color: inherit; background: var(--accent-soft); text-decoration: underline;}
 #command-record-export-options {display: grid; gap: 6px; margin-block: 6px 10px;}
 #command-record-export-options label, #command-record-export-status {overflow-wrap: anywhere;}
 #command-record-export-status:empty {display: none;}

@@ -6,6 +6,7 @@ import {installCommandBlockBatchReview,validBatchText} from './command-block-bat
 import {installCommandTimeline} from './command-timeline.js';
 import {installCommandRegions} from './command-regions.js';
 import {installOutputFilter} from './command-output-filter.js';
+import {installRecordFilter} from './command-record-filter.js';
 import {outputPosition,restoreOutputPosition} from './command-output-lines.js';
 import {watchOutputResize} from './command-output-resize.js';
 import {commandDuration,blockNavTarget,commandBlockRange,MAX_COMMAND_BLOCKS as MAX_BLOCKS} from './command-block-navigation.js';
@@ -316,6 +317,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   let desiredSequence=null,displayedSequence,attemptedSequence;
   let choices=new Map(),frozen=null,reviewOperation=null;
   let recordExport=null,recordOptions=[],pendingCommandAction=null;
+  const recordFilter=installRecordFilter(document,()=>recordOptions);
   let visibility=null;
   let navigationRows=[],rangeStart=null;
   const navigationAnchors=new Map();
@@ -968,6 +970,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     recordExport=null;
     selectedRecords.clear();
     rangeStart=null;
+    recordFilter.reset();
     recordsPanel.open=false;
     recordsStatus.textContent='';
   }
@@ -1132,6 +1135,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     for(const {checkbox} of recordOptions){
       checkbox.disabled=!!recordExport||(!checkbox.checked&&selectedRecords.size===MAX_BLOCKS);
     }
+    recordFilter.refresh();
     recordsMarkdown.hidden=recordsJson.hidden=!exportRecords;
     recordsMarkdown.disabled=recordsJson.disabled=!exportRecords||!!recordExport||retired||!selectedRecords.size;
     collapseSelected.disabled=expandSelected.disabled=!!request||!!recordExport||!!bookmarkOperation||retired||!selectedRecords.size||getOwner()!==owner||panel.hidden;
@@ -1156,15 +1160,16 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         prior.checkbox.checked=selectedRecords.has(record.revision);
         return prior;
       }
-      const command=record.command.replace(/[\r\n\t]/g,' ');
-      const text=element('bdi',`#${record.sequence} · ${command.slice(0,130)}${command.length>130?'…':''}${available?'':' · no longer retained'}`);
+      const text=element('bdi');
       const checkbox=element('input');
       checkbox.type='checkbox';
+      checkbox.dataset.revision=record.revision;
       checkbox.checked=selectedRecords.has(record.revision);
       const label=element('label');
       label.append(checkbox,text);
       checkbox.addEventListener('change',()=>{
-        if(getOwner()!==attachment||panel.hidden||recordExport)return;
+        if(getOwner()!==attachment||panel.hidden||recordExport||!recordOptions.some(row=>row.checkbox===checkbox))return;
+        const focused=document.activeElement===checkbox;
         if(checkbox.checked&&available&&selectedRecords.size<MAX_BLOCKS)selectedRecords.set(record.revision,record);
         else selectedRecords.delete(record.revision);
         checkbox.checked=selectedRecords.has(record.revision);
@@ -1175,8 +1180,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
           recordsPanel.hidden=recordOptions.length===0;
         }
         updateRecordControls();
+        if(focused&&(label.hidden||!available)){
+          if(recordsPanel.hidden)refresh.focus();
+          else recordFilter.focusResult(false);
+        }
       });
-      return {record,available,checkbox,label};
+      return {record,available,checkbox,label,text};
     });
     reconcileOptions(recordsOptions,recordOptions.map(option=>option.label));
     updateRecordControls();
@@ -1263,12 +1272,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       recordsPanel.open=true;
       if(selectedRecords.size)return foldSelected(action==='expand');
       recordsStatus.textContent='Select retained command records before changing output.';
-      recordOptions[0]?.checkbox.focus();
+      recordFilter.focusResult();
     }else if(action==='markdown'||action==='json'){
       if(recordsPanel.hidden)return;
       recordsPanel.open=true;
       if(!recordsMarkdown.disabled)return saveRecords(action);
-      recordOptions[0]?.checkbox.focus();
+      recordFilter.focusResult();
     }
   }
 
@@ -1395,7 +1404,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const visible=new Set(visibleNavigationRows().map(row=>row.revision));
     for(const card of cards.values())card.hidden=!visible.has(card.dataset.revision);
     lines?.sync();
-    for(const {record,available,label} of recordOptions)label.hidden=available&&!visible.has(record.revision);
+    for(const row of recordOptions)row.excluded=!visible.has(row.record.revision);
+    recordFilter.refresh();
     // A range must never turn into a smaller, different batch silently.
     if(recordOptions.some(({record,available})=>available&&selectedRecords.has(record.revision)&&!visible.has(record.revision))){
       batch?.invalidate?.();

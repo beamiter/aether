@@ -3328,13 +3328,25 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
     frozen = wait_for(current, "frozen output comparison did not render")
     assert "-AETHER_BLOCK_ONE\n+/tmp\n" in frozen["diff"], frozen
     driver.click("#command-record-export > summary")
-    for command in ("pwd", before):
-        index = driver.execute("""
-            const labels=Array.from(document.querySelectorAll('#command-record-export-options label'));
-            return labels.findIndex(label=>label.querySelector('bdi').textContent.endsWith(' · '+arguments[0]));
-        """, [command])
-        assert index >= 0
-        driver.click(f"#command-record-export-options label:nth-child({index+1}) input")
+    # Temporary paths can extend past the label's excerpt. Identify the two
+    # records by their exact review revisions, including after filtering.
+    def option(revision):
+        return f'#command-record-export-options input[data-revision="{revision}"]'
+
+    driver.click(option(after_revision))
+    driver.type("#command-record-filter", "block_one; false")
+    wait_for(lambda: driver.execute("""
+        const prior=document.querySelector(arguments[0]), selected=document.querySelector(arguments[1]);
+        return prior?.closest('label:not([hidden])')?.querySelector('mark')?.textContent==='BLOCK_ONE; false' &&
+            selected?.checked && !!selected.closest('label:not([hidden])');
+    """, [option(before_revision), option(after_revision)]), "filter lost the long command or checked record")
+    driver.click(option(before_revision))
+    driver.click("#command-record-filter-clear")
+    assert driver.execute("""
+        const checked=Array.from(document.querySelectorAll('#command-record-export-options input:checked'));
+        return !document.querySelector('#command-record-filter').value &&
+            checked.length===2 && checked.every(input=>arguments[0].includes(input.dataset.revision));
+    """, [[before_revision, after_revision]])
     for extension, button in (("md", "markdown"), ("json", "json")):
         driver.click("#command-record-export-" + button)
         evidence = wait_for(lambda: next(private_exports.glob("aether-commands-*." + extension), None),
