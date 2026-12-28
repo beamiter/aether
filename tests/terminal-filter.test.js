@@ -167,3 +167,17 @@ test('a committed query transfers to all panes, with no partial IME query, stale
   h.document.handlers.keydown(repeat);
   assert(repeat.captured);
 });
+
+test('sidebar uses explicit title privacy and full tab counts and retires changed metadata',()=>{
+ const h=setup();
+ const secret=h.add(0,'Private tab 1',{private:true,paneCount:3,split:true});
+ const publicTab=h.add(0,'Private documentation',{private:false,paneCount:1});
+ h.query('状态：隐藏标题 窗格数：2+');assert(!secret.hidden);assert(publicTab.hidden);
+ h.query('-is:private panes:1');assert(secret.hidden);assert(!publicTab.hidden);
+ h.query('is:private panes:3');h.key('ArrowDown');
+ setTabLabel(secret,'Private tab 1','',{kind:'local',private:true,paneCount:2,split:true});h.notify();
+ assert(secret.hidden);assert.equal(h.get('terminal-filter-selection').textContent,'');
+ h.query('is:private panes:2');assert(!secret.hidden);
+ setTabLabel(secret,'Visible','',{kind:'local',private:false,paneCount:2,split:true});h.notify();assert(secret.hidden);
+ h.query(' '.repeat(513));assert(secret.hidden&&publicTab.hidden);
+});

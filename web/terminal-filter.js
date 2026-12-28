@@ -10,6 +10,7 @@ function publicRow(button) {
     presentation: data.presentation, localNumber: Number(data.localNumber),
     pinned: data.pinned === 'true', marked: data.marked === 'true',
     split: data.split === 'true', current: button.getAttribute('aria-current') === 'true',
+    private: data.private === 'true', paneCount: data.paneCount === undefined ? undefined : Number(data.paneCount),
     available: !button.disabled && data.unavailable !== 'true',
   };
 }
@@ -71,7 +72,7 @@ export function installTerminalFilter(document, {findPanes, leave}) {
   function applyInput() {
     resetSelection();
     text = field.value;
-    filter = text.trim() ? tabQuery(text) : null;
+    filter = text.length > 512 || text.trim() ? tabQuery(text) : null;
     field.setAttribute('aria-invalid', String(!!filter?.error));
     panes.hidden = !filter || !!filter.error;
     panes.disabled = false;
@@ -140,7 +141,7 @@ export function installTerminalFilter(document, {findPanes, leave}) {
   for (const [list,section] of sections) {
     observer.observe(list, {subtree:true, childList:true, characterData:true, attributes:true,
       attributeFilter:['data-pane-key','data-directory','data-kind','data-presentation','data-local-number',
-        'data-pinned','data-marked','data-split','data-unavailable','disabled','aria-current']});
+        'data-pinned','data-marked','data-split','data-private','data-pane-count','data-unavailable','disabled','aria-current']});
     observer.observe(list.parentElement, {attributes:true,attributeFilter:['hidden','open']});
     if (section !== list.parentElement) observer.observe(section, {attributes:true,attributeFilter:['open']});
   }

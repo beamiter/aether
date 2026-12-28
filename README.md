@@ -173,7 +173,7 @@ Inside the picker, `Ctrl+Tab` switches between **Tabs** and **Panes** without
 clearing the query. `Ctrl+F` selects the query for editing. The command palette
 also offers **Find terminal pane** (`session:find_pane` in shortcut settings).
 
-Try `is:split -is:current` in **Panes** to find another pane in a split.
+Try `is:split -is:active` in **Panes** to find another pane in a split.
 Each result uses that pane's own title, directory, type and mode. Pinned
 and marked flags belong to its tab. Private panes hide their titles,
 directories, modes and shell numbers. Switching preserves the split layout.
@@ -194,11 +194,27 @@ and a leading minus sign to exclude matches.
 |---|---|
 | `type:` | `local`, `ssh`, `docker`, `remote` |
 | `mode:` | `shell`, `block`, `unified`, `chat` for local tabs |
-| `is:` | `pinned`, `marked`, `current`, `split`, `available`, `unavailable` |
+| `is:` | `pinned`, `marked`, `split`, `private`, `active` (also `current`), `available`, `unavailable` |
+| `panes:` | Parent tab's pane count, e.g. `2`, `2+` or `2-4` |
+| `title:` | Search the displayed title for the rest of the query, including spaces and literal filter names, e.g. `title:Build is:split` or `标题：is:split` |
 | `dir:` | Exact visible local directory, case sensitive, e.g. `dir:"/work/Client A"` |
 
 Chinese filters work too. Try `类型：本地、SSH 状态：置顶`, `模式：统一` or
 `目录：「/项目 甲」`. Use `"type:ssh"` to find the literal phrase in a label.
+
+Use `is:private` or `状态：私密` (also `状态：隐藏标题`) to find tabs with
+hidden title details. `-is:private` finds the remaining tabs. The filter uses
+the title privacy setting, so a visible title containing “Private” is ordinary
+text. Private titles, directories, modes and shell numbers stay concealed.
+
+`panes:2+ -is:active` finds another tab with at least two panes. `窗格数：2-4`
+matches the closed range from two to four. Counts belong to the candidate's
+whole tab, including panes hidden by maximization, in both Tabs and Panes.
+Use decimal positive integers from 1 to 4294967295, a trailing `+` for at
+least, or a `-` between range endpoints. A leading minus excludes the range.
+Repeated conditions take their intersection. Invalid conditions or queries
+over 512 UTF-16 units leave no switchable results. Returning focus to the
+window revalidates results before enabling selection.
 
 The sidebar's **Filter tabs** field accepts the same filters. Press
 `Ctrl+Shift+Alt+L` to reveal it and select the query. Use ↑ / ↓ or

@@ -22,7 +22,7 @@ export function setTabLabel(button, label, directory, fields={}) {
   // The filter can see only these public fields. Clear stale mode and
   // number hints as soon as a tab becomes private, even in a hidden list.
   const data=button.dataset;
-  for(const name of ['kind','presentation','localNumber','pinned','marked','split','unavailable']){
+  for(const name of ['kind','presentation','localNumber','pinned','marked','split','private','paneCount','unavailable']){
     const value=fields[name];
     if(value==null){
       if(data[name]!==undefined)delete data[name];

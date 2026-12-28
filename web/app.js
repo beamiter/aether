@@ -1366,6 +1366,7 @@ function renderLocalTabs(focusActive=false) {
     setTabLabel(tab,label,directoryForTab(number,group),{
       ...publicPaneMode(number,group),kind:remoteShellTabs.get(number)||'local',
       pinned:!!meta.pinned,marked:!!meta.marked,split:group?.panes.length>1,
+      paneCount:group?.panes.length??1,private:privateGroup(group),
     });
     setTabState(tab,number===epoch,disabled);
     if(number===epoch)activeButton=tab;
@@ -2347,6 +2348,7 @@ function renderSshTabs(known=terminalTabs()){
     const label=privateGroup(group)?privacyPaneLabel(key,group):record.destination;
     const text=record.disconnected?'Saved SSH terminal · Disconnected':record.attachment?label:`Dismiss failed connection to ${label}`;
     setTabLabel(record.button,text,'',{kind:'ssh',split:group?.panes.length>1,
+      paneCount:group?.panes.length??1,private:privateGroup(group),
       unavailable:!!record.disconnected||!record.attachment});
     setTabState(record.button,record.id===activeSshView&&!!owner,
       record.attachment?!canSwitchSshView():switchingSshView);
@@ -4669,7 +4671,7 @@ for(const control of document.querySelectorAll('.return-to-terminal')){
 }
 
 function canNavigateTabs(){
-  return !!invoke&&!document.hidden&&!terminalPanel.hidden&&!pendingTerminalClose&&!changingTab&&!recovery&&
+  return !!invoke&&!document.hidden&&document.hasFocus?.()!==false&&!terminalPanel.hidden&&!pendingTerminalClose&&!changingTab&&!recovery&&
     !settingSplit&&!switchingSshView&&!restoringLocalLayout&&!ime.isComposing()&&(!sshSession||!!owner&&activeSshView!==null);
 }
 function workspaceGroupName(group,order,selected){
@@ -4713,6 +4715,7 @@ function terminalRoster(allPanes){
       }
       rows.push({id:allPanes?`${group.id}/${index}`:group.id,title,directory,
         kind:binding.viewId?'ssh':remoteShellTabs.get(key)||'local',key,target:binding.owner,split,
+        paneCount:group.panes.length,private:hidden,
         ...(!binding.viewId&&publicPaneMode(key,group)),
         pinned:!!group.metadata.pinned,marked:!!group.metadata.marked,
         current:displayedPaneGroup===group.id&&key===group.selected&&!!owner,

@@ -4,11 +4,11 @@ import {pageIndex} from './list-page.js';
 // Match only the roster's visible fields. The opaque attachment, session ID
 // and any hidden pane metadata must never become searchable.
 const filters=new Map([['type','type'],['类型','type'],['mode','mode'],['模式','mode'],
-  ['is','is'],['状态','is'],['dir','dir'],['目录','dir']]);
+  ['is','is'],['状态','is'],['dir','dir'],['目录','dir'],['panes','panes'],['窗格数','panes']]);
 const choices={
   type:{local:'本地',ssh:'ssh',docker:'容器',remote:'远程'},
   mode:{shell:'终端',block:'块',unified:'统一',chat:'聊天'},
-  is:{pinned:'置顶',marked:'标记',current:'当前',split:'分屏',available:'可用',unavailable:'不可用'},
+  is:{pinned:'置顶',marked:'标记',current:'当前',active:'当前',split:'分屏',private:'私密',available:'可用',unavailable:'不可用'},
 };
 const quoteEnds=new Map([['"','"'],['“','”'],['「','」'],['『','』']]);
 
@@ -28,7 +28,16 @@ export function tabQuery(text){
   let match;
   while((match=tokens.exec(text))){
     const token=match[0],prefix=/^(-?)([^:：]+)[:：]/u.exec(token);
-    const field=prefix&&filters.get(prefix[2].toLowerCase());
+    const name=prefix?.[2].toLowerCase();
+    if(prefix&&!prefix[1]&&(name==='title'||name==='标题')){
+      // Like the native pickers, consume the rest as display text. In
+      // particular, a pasted title is allowed to contain operator names.
+      const title=text.slice(match.index+prefix[0].length).trim().toLocaleLowerCase();
+      if(!title)return {error:'Enter a tab title.'};
+      tests.push(row=>row.title.toLocaleLowerCase().includes(title));
+      break;
+    }
+    const field=filters.get(name);
     let value=field?token.slice(prefix[0].length):token;
     const close=quoteEnds.get(value[0]);
     if(close){
@@ -40,6 +49,14 @@ export function tabQuery(text){
     }
     if(!field){words.push(value.toLocaleLowerCase());continue;}
     const exclude=!!prefix[1];
+    if(field==='panes'){
+      const range=/^([0-9]+)(?:(\+)|-([0-9]+))?$/.exec(value);
+      const min=range&&Number(range[1]),max=range&&(range[2]?4294967295:Number(range[3]??range[1]));
+      if(!range||min<1||min>4294967295||max<min||max>4294967295)
+        return {error:'Invalid panes filter · Use panes:2, panes:2+ or panes:2-4 (1–4294967295).'};
+      tests.push(row=>(Number.isInteger(row.paneCount)&&row.paneCount>=min&&row.paneCount<=max)!==exclude);
+      continue;
+    }
     if(field==='dir'){
       if(!value.startsWith('/')||!close&&/["“”「」『』]/u.test(value))
         return {error:'Use an absolute directory, e.g. dir:"/work/Client A".'};
@@ -48,14 +65,15 @@ export function tabQuery(text){
     }
     const values=[];
     for(const name of value.toLowerCase().split(/[,，、]/u)){
-      const key=Object.keys(choices[field]).find(key=>key===name||choices[field][key]===name);
+      const key=field==='is'&&name==='隐藏标题'?'private':
+        Object.keys(choices[field]).find(key=>key===name||choices[field][key]===name);
       if(!key)return {error:`Invalid ${field} filter · Try ${field}:${Object.keys(choices[field]).join(',')}`};
       values.push(key);
     }
     if(field==='type')tests.push(row=>values.includes(row.kind)!==exclude);
     if(field==='mode')tests.push(row=>(row.kind==='local'&&values.includes(row.presentation))!==exclude);
     if(field==='is')tests.push(row=>values.some(key=>
-      key==='unavailable'?!row.available:row[key]===true)!==exclude);
+      key==='unavailable'?!row.available:row[key==='active'?'current':key]===true)!==exclude);
   }
   return {matches:row=>{
     if(!tests.every(test=>test(row)))return false;
@@ -78,6 +96,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   const panes=document.querySelector('#terminal-tab-picker-panes');
   document.querySelector('#terminal-tab-picker-scope').hidden=!listPanes;
   let active=null,selecting=null;
+  let windowFocused=document.hasFocus?.()!==false;
+  const isFocused=()=>windowFocused&&document.hasFocus?.()!==false;
   const input=bindFilterInput(query,applyInput,()=>{if(active)controls(active);});
   const heldActions=new Set();
   const physicalKey=event=>event.code&&event.code!=='Unidentified'?event.code:event.key;
@@ -89,6 +109,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(!Array.isArray(rows)||rows.length>256||new Set(rows.map(row=>row?.id)).size!==rows.length||
         rows.some(row=>!row||!validId(row.id)||typeof row.title!=='string'||row.title.length>1024||
           row.directory!=null&&(typeof row.directory!=='string'||row.directory.length>4096)||
+          row.paneCount!==undefined&&(!Number.isInteger(row.paneCount)||row.paneCount<1||row.paneCount>4294967295)||
           !['local','ssh','docker','remote'].includes(row.kind)||typeof row.current!=='boolean'||typeof row.available!=='boolean')){
       throw Error(`The terminal ${view.panes?'pane':'tab'} list is unavailable.`);
     }
@@ -96,7 +117,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   }
   function capture(row){
     return {id:row.id,kind:row.kind,target:identity(row),title:row.title,directory:row.directory??'',
-      pinned:row.pinned===true,marked:row.marked===true,
+      pinned:row.pinned===true,marked:row.marked===true,private:row.private===true,paneCount:row.paneCount,
       mode:modeLabel(row),current:row.current,available:row.available};
   }
   function sameTab(entry,other){
@@ -126,14 +147,14 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   }
   function controls(view){
     if(query.disabled!==view.busy)query.disabled=view.busy;
-    tabs.disabled=panes.disabled=view.busy||input.composing;
+    tabs.disabled=panes.disabled=view.busy||input.composing||!isFocused();
     for(const entry of view.entries){
-      const disabled=view.busy||input.composing||!entry.available;
+      const disabled=view.busy||input.composing||!entry.available||!isFocused();
       if(entry.button.disabled!==disabled)entry.button.disabled=disabled;
     }
     const noun=view.panes?'pane':'tab',count=view.entries.length;
     const summary=count?`${count} matching ${noun}${count===1?'':'s'}.${view.available.length?'':` No ${noun}s are currently available.`}`:`No matching ${noun}s.`;
-    const message=input.composing?`Finish composing to select a ${noun}.`:
+    const message=!isFocused()?'Focus this window to switch terminals.':input.composing?`Finish composing to select a ${noun}.`:
       view.rosterError??view.filter.error??view.error??(view.busy?`Switching terminal ${noun}…`:summary);
     if(status.textContent!==message)status.textContent=message;
   }
@@ -141,7 +162,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     const kind={ssh:'SSH',docker:'Docker',remote:'Remote',local:'Local'}[entry.kind];
     const type=[entry.mode,kind].filter(Boolean).join(' · ');
     const flags=[entry.current?'Current':'',entry.available?'':'Unavailable',
-      entry.pinned?'Pinned':'',entry.marked?'Marked':''].filter(Boolean).join(' · ');
+      entry.pinned?'Pinned':'',entry.marked?'Marked':'',entry.private?'Private':'',
+      entry.paneCount===undefined?'':`${entry.paneCount} pane${entry.paneCount===1?'':'s'}`].filter(Boolean).join(' · ');
     const path=entry.title===entry.directory?'':entry.directory;
     const label=[entry.title,path,type,flags].filter(Boolean).join(' · ');
     button.setAttribute('aria-label',label);
@@ -169,7 +191,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(refresh&&rosterError===view.rosterError&&entries.length===view.entries.length&&entries.every((entry,index)=>{
       const previous=view.entries[index];
       return sameTab(entry,previous)&&entry.title===previous.title&&entry.directory===previous.directory&&entry.mode===previous.mode&&
-        entry.pinned===previous.pinned&&entry.marked===previous.marked&&entry.current===previous.current&&entry.available===previous.available;
+        entry.pinned===previous.pinned&&entry.marked===previous.marked&&entry.private===previous.private&&entry.paneCount===previous.paneCount&&
+        entry.current===previous.current&&entry.available===previous.available;
     }))return;
     if(refresh)view.error=null;
     view.rosterError=rosterError;
@@ -194,11 +217,11 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       entry.button=button;item.append(button);results.append(item);
     }
     controls(view);
-    if(focused&&!view.busy)(retainedFocus?.button??query).focus({preventScroll:true});
+    if(focused&&!view.busy&&isFocused())(retainedFocus?.button??query).focus({preventScroll:true});
     if(!view.busy)view.selected?.button.scrollIntoView?.({block:'nearest'});
   }
   async function choose(view,entry,token){
-    if(!dialog.open||active!==view||view.busy||input.composing||selecting||view.render!==token||!entry.available||query.value!==view.text)return false;
+    if(!isFocused()||!dialog.open||active!==view||view.busy||input.composing||selecting||view.render!==token||!entry.available||query.value!==view.text)return false;
     let row;
     try{row=resolve(view,entry);}catch(error){view.error=String(error?.message??error);render(view);return false;}
     const noun=view.panes?'pane':'tab';
@@ -208,7 +231,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       const selected=await selectTab(row,view.panes);
       if(!dialog.open||active!==view)return false;
       if(selected===false){view.error=`The terminal ${noun} could not be selected.`;return false;}
-      close();onSelected();return true;
+      close();if(isFocused())onSelected();return true;
     }catch(error){
       if(active===view)view.error=String(error?.message??error);
       return false;
@@ -216,7 +239,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       if(selecting===view)selecting=null;
       if(active&&dialog.open){
         active.busy=false;render(active);
-        if(document.hasFocus?.()!==false)query.focus();
+        if(isFocused())query.focus();
       }
     }
   }
@@ -227,11 +250,11 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     panes.setAttribute('aria-pressed',String(view.panes));
     query.setAttribute('aria-label',view.panes?'Find a terminal pane':'Find a terminal tab');
     results.setAttribute('aria-label',view.panes?'Matching panes':'Matching tabs');
-    query.placeholder=view.panes?'Search panes, type:ssh or is:split…':'Search tabs, type:ssh or is:pinned…';
+    query.placeholder=view.panes?'Search panes, panes:2+ or -is:active…':'Search tabs, is:private or is:pinned…';
   }
   function changeScope(expand){
     const view=active;
-    if(!dialog.open||!view||!listPanes||view.busy||input.composing||query.value!==view.text)return;
+    if(!isFocused()||!dialog.open||!view||!listPanes||view.busy||input.composing||query.value!==view.text)return;
     query.focus();
     if(view.panes===expand)return;
     // Keep the committed query, but retire the old result buttons even if
@@ -274,10 +297,17 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     else if(heldActions.has(key))event.preventDefault();
   },true);
   document.addEventListener('keyup',event=>heldActions.delete(physicalKey(event)),true);
-  document.defaultView?.addEventListener('blur',()=>heldActions.clear());
+  document.defaultView?.addEventListener('blur',()=>{
+    windowFocused=false;heldActions.clear();
+    if(active&&dialog.open)controls(active);
+  });
+  document.defaultView?.addEventListener('focus',()=>{
+    windowFocused=true;
+    if(active&&dialog.open){refresh();controls(active);}
+  });
   dialog.addEventListener('keydown',event=>{
     const view=active;
-    if(!view||input.composing||event.defaultPrevented||event.isComposing||event.keyCode===229||
+    if(!isFocused()||!view||input.composing||event.defaultPrevented||event.isComposing||event.keyCode===229||
        event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
     if(event.key==='Escape'&&!event.ctrlKey){
       event.preventDefault();

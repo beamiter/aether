@@ -4,7 +4,7 @@ import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const descriptor=(id,title,kind='local',extra={})=>({id,title,kind,current:false,available:true,...extra});
 function setup(initial,selectTab,onSelected,listPanes){
- let rows=initial;const nodes=new Map(),selected=[];
+ let rows=initial,windowFocused=true;const nodes=new Map(),selected=[];
  const element=()=>({value:'',open:false,disabled:false,dataset:{},children:[],handlers:{},attributes:{},
   addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(name,value){this.attributes[name]=value;},
   append(child){this.children.push(child);},replaceChildren(){
@@ -14,7 +14,7 @@ function setup(initial,selectTab,onSelected,listPanes){
   close(){this.open=false;this.handlers.close?.();},focus(){this.focused=true;document.activeElement=this;this.handlers.focus?.();},
   scrollIntoView(options){this.scrolled=options;},select(){this.selection=[0,this.value.length];},
  });
- const document={...element(),defaultView:element(),createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
+ const document={...element(),defaultView:element(),hasFocus:()=>windowFocused,createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
  const picker=installTerminalTabPicker(document,{listTabs:()=>rows,listPanes,onSelected,selectTab:async (row,panes)=>{selected.push(row);return selectTab?.(row,panes);}});
  const buttons=()=>control('results').children.map(item=>item.children[0]);
@@ -25,7 +25,8 @@ function setup(initial,selectTab,onSelected,listPanes){
     if(inPicker)control('').handlers.keydown(event);
     return event;
   },
-  release(key,code){document.handlers.keyup({key,code});},blur(){document.defaultView.handlers.blur();}};
+  release(key,code){document.handlers.keyup({key,code});},blur(){windowFocused=false;document.defaultView.handlers.blur();},
+  focusWindow(){windowFocused=true;document.defaultView.handlers.focus();}};
 }
 
 test('a sidebar query starts in panes and is discarded on close',async()=>{
@@ -500,4 +501,94 @@ test('a closed native dialog cannot switch again or redirect focus when a select
  h.picker.open();
  assert(!h.control('query').disabled);
  assert.equal(h.selected.length,1);
+});
+
+test('private and active aliases use explicit public flags and never infer from titles or targets',()=>{
+ const secret='/work/secret-project';
+ const h=setup([
+  descriptor(1,'Private tab 1','local',{target:{directory:secret,presentation:'chat',private:false},private:true,paneCount:3,split:true,current:true}),
+  descriptor(2,'Private documentation','local',{private:false,paneCount:1,pinned:true}),
+  descriptor(3,'Build','ssh',{private:false,paneCount:2,split:true,marked:true}),
+ ]);
+ h.picker.open();
+ for(const [q,expected] of [
+  ['is:private',[1]],['状态：私密',[1]],['状态：隐藏标题',[1]],['-is:private',[2,3]],
+  ['is:active',[1]],['is:current',[1]],['状态：当前',[1]],['-is:active is:split',[3]],
+  ['is:private,pinned',[1,2]],['is:pinned is:marked',[]],['secret-project',[]],
+  ['dir:/work/secret-project',[]],['mode:chat',[]],
+ ]){
+  h.query(q);assert.deepEqual(h.buttons().map(b=>Number(b.dataset.tabId)),expected,q);
+ }
+ h.query('is:private');
+ assert.match(h.buttons()[0].attributes['aria-label'],/Private.*3 panes/);
+ assert(!h.buttons()[0].attributes['aria-label'].includes(secret));
+});
+
+test('title: searches the displayed title suffix without interpreting filters or reading directories',()=>{
+ const h=setup([
+  descriptor(1,'Build is:split','local',{paneCount:1}),
+  descriptor(2,'Worker','local',{paneCount:2,directory:'/tmp/build is:split'}),
+  descriptor(3,'Private tab','local',{paneCount:2,private:true,target:{title:'Build is:split'}}),
+ ]);
+ h.picker.open();
+ for(const [q,ids] of [
+  ['TITLE:build is:split',[1]],['窗格数：1 标题： is:split',[1]],
+  ['panes:2 title:build is:split',[]],['is:private title:private',[3]],['title:　',[]],
+ ]){
+  h.query(q);assert.deepEqual(h.buttons().map(b=>Number(b.dataset.tabId)),ids,q);
+ }
+});
+
+test('pane counts use closed decimal ranges and the whole parent tab in both scopes',()=>{
+ const rows=[1,2,3,4,4294967295].map(n=>descriptor(n,'Tab '+n,'local',{paneCount:n,split:n>1}));
+ const h=setup(rows,undefined,undefined,()=>rows.map(r=>({...r,id:'pane-'+r.id,maximized:true})));
+ h.picker.open();
+ for(const [q,expected] of [
+  ['panes:2',[2]],['panes:2+',[2,3,4,4294967295]],['窗格数：2-4',[2,3,4]],
+  ['-panes:2',[1,3,4,4294967295]],['panes:2+ -panes:4+',[2,3]],
+  ['panes:2-4 panes:3+',[3,4]],['panes:3 panes:2',[]],['panes:0002',[2]],
+  ['panes:4294967295',[4294967295]],['panes:1-4294967295',[1,2,3,4,4294967295]],
+ ]){
+  h.query(q);assert.deepEqual(h.buttons().map(b=>Number(b.dataset.tabId)),expected,q);
+ }
+ h.query('panes:3');h.key('Tab',{ctrlKey:true});
+ assert.deepEqual(h.buttons().map(b=>b.dataset.tabId),['pane-3'],'maximized pane retains its full tab count');
+});
+
+test('invalid and oversized pane conditions retire every old choice instead of switching a shortened prefix',async()=>{
+ const row=descriptor(1,'Split','local',{target:{},paneCount:3,split:true});
+ const h=setup([row]);h.picker.open();
+ for(const q of ['panes:','-panes:','panes:0','panes:+2','panes:-2','panes:1.0','panes:2-1','panes:2-',
+  'panes:２','panes:1e2','panes:4294967296','panes:1-4294967296','panes:2++','panes:2-3-4',
+  'panes:18446744073709551615','窗格数：零','panes:2+,3','panes:3'+' '.repeat(505)+'🌙 -panes:3']){
+  h.query('panes:3');const stale=h.buttons()[0];h.query(q);
+  assert.equal(h.buttons().length,0,q);
+  h.key('Enter');await stale.handlers.click();assert.deepEqual(h.selected,[],q);
+ }
+});
+
+test('live pane counts and explicit private flags invalidate stale filtered buttons',async()=>{
+ const initial=descriptor(1,'Private tab','local',{target:{},private:true,paneCount:3});
+ for(const [query,change] of [['panes:3',{paneCount:2}],['is:private',{private:false}],['-is:private',{private:true}]]){
+  const row=query==='-is:private'?{...initial,private:false}:initial;
+  const h=setup([row]);h.picker.open();h.query(query);const stale=h.buttons()[0];
+  h.rows([{...row,...change}]);await stale.handlers.click();
+  assert.deepEqual(h.selected,[]);assert.equal(h.buttons().length,0);
+ }
+ const h=setup([initial]);h.picker.open();const old=h.buttons()[0];old.focus();
+ h.rows([{...initial,paneCount:4}]);h.picker.refresh();
+ assert.match(h.buttons()[0].attributes['aria-label'],/4 panes/);
+ assert.equal(h.focused(),h.buttons()[0]);await old.handlers.click();assert.deepEqual(h.selected,[]);
+});
+
+test('blur blocks old pointer and keyboard activation, and late switches cannot steal focus',async()=>{
+ const h=setup([descriptor(1,'Local','local',{paneCount:1})]);h.picker.open();
+ const old=h.buttons()[0];h.blur();
+ assert(old.disabled);h.key('Enter');await old.handlers.click();assert.deepEqual(h.selected,[]);
+ h.focusWindow();assert(!h.buttons()[0].disabled);h.key('Enter');await tick();assert.equal(h.selected.length,1);
+ let resolve,returned=false;
+ const pending=setup([descriptor(2,'Remote','ssh',{paneCount:2})],()=>new Promise(done=>resolve=done),()=>returned=true);
+ pending.picker.open();pending.key('Enter');pending.blur();resolve(true);await tick();
+ assert.equal(returned,false,'a completed asynchronous switch does not restore focus to a blurred terminal');
+ assert.equal(pending.control('').open,false);
 });
