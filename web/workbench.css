@@ -2629,7 +2629,7 @@ select:not([multiple]) {
 #codex-ide-excerpts-list {overflow:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:6px;flex:1}
 #codex-ide-excerpts-list label {
   display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:2px 7px;padding:6px 8px;
-  cursor:pointer;border-bottom:1px solid var(--border-subtle);
+  cursor:pointer;border-bottom:1px solid var(--border-subtle);user-select:none;
 }
 #codex-ide-excerpts-list label:hover {background:var(--surface-ghost-hover)}
 #codex-ide-excerpts-list label:has(:checked) {background:var(--accent-soft)}

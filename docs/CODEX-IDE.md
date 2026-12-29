@@ -190,6 +190,13 @@ keeps them in conversation order and shows the selected count and size.
 In the list, move with ↑ and ↓, press Space to toggle a message, and
 use Page Up or Page Down to change pages.
 
+- **Select a range** by checking its first message and Shift-clicking
+  the last. You can change pages between clicks. Shift+↑ and Shift+↓
+  extend the selection across page boundaries and skip unconfirmed
+  messages. If you haven't checked a starting message, these keys
+  start from the focused row. Reverse direction to shrink the range.
+  Messages checked before the range stay checked. Adding more than
+  100 messages in total leaves your selection unchanged.
 - **Select page** checks all confirmed messages on the visible page.
   A dash means only some are checked. Clear the checked box to uncheck
   that page alone. If adding the page would exceed 100 messages, nothing

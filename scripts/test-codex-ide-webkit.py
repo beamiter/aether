@@ -220,8 +220,8 @@ EXERCISE = r"""
   const copyExcerpts = get('excerpts-copy'), writes = [];
   Object.defineProperty(navigator, 'clipboard', {configurable:true,
     value:{async writeText(value) { writes.push(value); }}});
-  const excerptKey = key => !document.activeElement.dispatchEvent(
-    new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  const excerptKey = (key,shiftKey=false) => !document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown',{key,shiftKey,bubbles:true,cancelable:true}));
   get('find-copy').click();
   check(excerpts.open && document.activeElement === get('excerpts-current') && clipboardText.readOnly &&
         clipboardText.value.startsWith('#80 · Reply · 189/190') && !writes.length, 'opening preview copied or lost current hit');
@@ -242,6 +242,26 @@ EXERCISE = r"""
   check(!clipboardText.value && copyExcerpts.disabled && boxes().length === 20 &&
         document.activeElement === boxes()[19] && choices.querySelector('mark').textContent === 'Long reply body',
         'Choose did not focus the current result with an empty selection');
+  const shiftClick = node => node.dispatchEvent(new MouseEvent('click',
+    {shiftKey:true,bubbles:true,cancelable:true}));
+  boxes()[19].click();
+  check(excerptKey('PageUp') && excerptKey('End') && excerptKey('ArrowDown',true) &&
+        document.activeElement === boxes()[0] && clipboardText.value.split('\n\n').length === 20 &&
+        clipboardText.value.startsWith('#61 · Reply'), 'Shift+Down did not cross the page boundary');
+  check(excerptKey('ArrowUp',true) && document.activeElement === boxes()[19] &&
+        clipboardText.value.split('\n\n').length === 21, 'Shift+Up lost the off-page anchor');
+  shiftClick(choices.querySelectorAll('bdi')[17]);
+  check(boxes()[17].checked && boxes()[18].checked && document.activeElement === boxes()[17] &&
+        clipboardText.value.startsWith('#58 · Reply') && clipboardText.value.split('\n\n').length === 23,
+        'Shift+click on a label did not extend the range');
+  shiftClick(boxes()[19]);
+  check(!boxes()[17].checked && !boxes()[18].checked && boxes()[19].checked &&
+        clipboardText.value.startsWith('#60 · Reply') && clipboardText.value.includes('#80 · Reply · 189/190') &&
+        clipboardText.value.split('\n\n').length === 21 && writes.length === 1,
+        'Shift+click failed to shrink the range or wrote to the clipboard');
+  get('excerpts-clear').click();
+  get('excerpts-later').click();
+  boxes()[19].focus();
   boxes()[19].click();
   check(excerptKey('PageUp') && document.activeElement === boxes()[0] && excerptKey('ArrowDown') &&
         document.activeElement === boxes()[1], 'selection keyboard navigation lost focus');

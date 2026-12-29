@@ -5,13 +5,17 @@ function occurrence(data, at) {
   return at === data.message ? data.index - data.hits[at].offset : 0;
 }
 
+function confirmed(row) {
+  return row.id > 0 && row.itemType !== 'unconfirmedInput';
+}
+
 // The picker and clipboard use the same bounded excerpts as the results.
 // Never read pending text, additional blocks, draft or project metadata.
 export function partAt(data, at) {
   const {row, question} = data.hits[at], {matches} = row;
   const ordinal = occurrence(data, at);
   const part = {at, matches, question, ordinal};
-  if (row.id > 0 && row.itemType !== 'unconfirmedInput') {
+  if (confirmed(row)) {
     const position = matches.count > 1 ? ' · ' + (ordinal + 1) + '/' + matches.count : '';
     part.title = (question ? '#' + question + ' · ' : '') + label(row) + position;
     part.body = excerptParts(matches, ordinal);
@@ -32,7 +36,8 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   const earlier = get('excerpts-earlier'), later = get('excerpts-later'), clear = get('excerpts-clear');
   const only = get('excerpts-only'), batch = get('excerpts-batch'), select = get('excerpts-select');
   const removeHint = get('excerpts-remove');
-  const chosen = new Map();
+  const extendHint = get('excerpts-extend');
+  let chosen = new Map(), span = null;
   let page = [], count = 0, start = 0, resume = 0, review = null;
 
   function ordered() {
@@ -43,6 +48,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     only.setAttribute('aria-pressed', String(!!review));
     batch.hidden = !!review;
     removeHint.hidden = !review;
+    extendHint.hidden = !!review;
     list.setAttribute('aria-label', review ? 'Selected messages' : 'Matching messages');
     const eligible = page.filter(row => !row.input.disabled);
     const checked = eligible.filter(row => chosen.has(row.part.at)).length;
@@ -63,6 +69,29 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   function activate(input) {
     for (const row of page) row.input.tabIndex = row.input === input ? 0 : -1;
   }
+  // Keep the independent checks from before this gesture. Shrinking a
+  // range restores those checks, even if they lie between the endpoints.
+  function extend(from, at) {
+    const data = source(), anchor = span?.anchor ?? from;
+    const before = span?.before ?? chosen;
+    const next = new Map(before);
+    for (let i = Math.min(anchor, at); i <= Math.max(anchor, at); i++) {
+      if (next.has(i) || !confirmed(data.hits[i].row)) continue;
+      if (next.size === limit) {
+        warn('Over ' + limit + ' messages. Range unchanged.');
+        return;
+      }
+      next.set(i, chosen.get(i) ?? partAt(data, i));
+    }
+    span = {anchor, before};
+    chosen = next;
+    if (at < start || at >= start + page.length) showPage(at);
+    else {
+      for (const row of page) row.input.checked = chosen.has(row.part.at);
+      page[at - start].input.focus();
+    }
+    publish();
+  }
   function rowFor(part) {
     const label = document.createElement('label'), input = document.createElement('input');
     const title = document.createElement('small'), body = document.createElement('bdi');
@@ -78,15 +107,33 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     label.append(input, title, body);
     const row = {part, input, label};
     input.addEventListener('focus', () => activate(input));
+    // A label's forwarded click need not carry the original modifiers.
+    // Handle its text here, but let the checkbox finish native activation.
+    const extending = event => span && event.shiftKey && !event.defaultPrevented &&
+      !event.altKey && !event.ctrlKey && !event.metaKey;
+    label.addEventListener('click', event => {
+      if (event.target === input || !extending(event) || input.disabled || !page.includes(row)) return;
+      event.preventDefault();
+      extend(part.at, part.at);
+    });
+    let shiftClick = false;
+    input.addEventListener('click', event => { shiftClick = !!extending(event); });
     input.addEventListener('change', () => {
       // Retired inputs must not act on the corresponding slot of a new page.
       if (input.disabled || !page.includes(row)) return;
+      if (shiftClick && span) {
+        shiftClick = false;
+        input.checked = chosen.has(part.at);
+        extend(part.at, part.at);
+        return;
+      }
       if (!input.checked) chosen.delete(part.at);
       else if (chosen.size >= limit) {
         input.checked = false;
         warn('Limit reached. Uncheck a message to select another.');
         return;
       } else chosen.set(part.at, part);
+      span = input.checked && !review ? {anchor:part.at, before:chosen} : null;
       publish(start + page.indexOf(row));
     });
     return row;
@@ -123,6 +170,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
       warn('Over ' + limit + ' messages. Page unchanged. Select fewer messages.');
       return;
     }
+    span = null;
     for (const {part, input} of eligible) {
       input.checked = select.checked;
       if (input.checked) chosen.set(part.at, part);
@@ -132,25 +180,36 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   });
   only.addEventListener('click', () => {
     if (picker.hidden || only.disabled) return;
+    span = null;
     if (!review) resume = page.find(row => row.input.tabIndex === 0)?.part.at ?? start;
     review = review ? null : ordered();
     showPage(review ? 0 : resume);
   });
   clear.addEventListener('click', () => {
     if (picker.hidden || clear.disabled) return;
+    span = null;
     chosen.clear();
     for (const row of page) row.input.checked = false;
     publish();
     get('excerpts-choose').focus({preventScroll:true});
   });
   list.addEventListener('keydown', event => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+    if (event.altKey || event.ctrlKey || event.metaKey ||
         event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     const inputs = page.map(row => row.input).filter(input => !input.disabled);
     const i = inputs.indexOf(event.target);
     if (i < 0) return;
     const {key} = event;
-    if (key === 'PageUp' || key === 'PageDown') {
+    if (event.shiftKey) {
+      if (review || (key !== 'ArrowUp' && key !== 'ArrowDown')) return;
+      event.preventDefault();
+      const step = key === 'ArrowUp' ? -1 : 1;
+      const from = start + page.findIndex(row => row.input === event.target);
+      const {hits} = source();
+      for (let at = from + step; at >= 0 && at < count; at += step) {
+        if (confirmed(hits[at].row)) return extend(from, at);
+      }
+    } else if (key === 'PageUp' || key === 'PageDown') {
       event.preventDefault();
       move(key === 'PageUp' ? -1 : 1);
     } else if (['Home','End','ArrowUp','ArrowDown'].includes(key)) {
@@ -167,6 +226,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     },
     close() {
       picker.hidden = true;
+      span = null;
       chosen.clear();
       review = null;
       page = [];

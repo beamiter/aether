@@ -4216,3 +4216,82 @@ test('A changed off-page choice invalidates a filtered selection and retires its
  h.refresh.click();assert(!h.batch.checked&&!h.batch.indeterminate&&h.only.disabled);
  h.togglePage();await h.copy.handlers.click({detail:1});assert.deepEqual(writes,[]);
 });
+
+function extendKey(h,i,key,options={}){
+ const event={key,target:h.boxes()[i],shiftKey:true,preventDefault(){this.defaultPrevented=true;},...options};
+ h.list.handlers.keydown(event);
+ return !!event.defaultPrevented;
+}
+function extendClick(h,i){
+ const input=h.boxes()[i];
+ input.checked=!input.checked;
+ input.handlers.click({shiftKey:true});
+ input.handlers.change();
+}
+
+test('Shift ranges cross pages, skip unconfirmed rows and preserve independent choices when reversed',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:43},(_,i)=>message(i+1,'Hit '+(i+1)));
+ entries[19]={...message(20,'Hit private','status'),item_type:'unconfirmedInput'};
+ const h=chooseExcerpts(entries),{boxes,preview,get}=h;
+ const chosen=(...ids)=>assert.equal(preview.value,ids.map(n=>'Reply\n> Hit '+n).join('\n\n'));
+ h.toggle(2);h.toggle(17);h.toggle(18);
+ assert(extendKey(h,18,'ArrowDown'));
+ assert.equal(get('excerpts-range').textContent,'21–40 of 43');
+ assert(boxes()[0].focused&&boxes()[0].checked);chosen(3,18,19,21);
+ assert(extendKey(h,0,'ArrowDown',{repeat:true}));chosen(3,18,19,21,22);
+ assert(extendKey(h,1,'ArrowUp'));chosen(3,18,19,21);
+ assert(extendKey(h,0,'ArrowUp'));chosen(3,18,19);
+ assert(boxes()[18].focused&&boxes()[19].disabled);
+ extendClick(h,16);chosen(3,17,18,19);
+ extendClick(h,18);chosen(3,18,19);
+ h.later.click();h.later.click();extendClick(h,2);
+ assert.equal(preview.value.split('\n\n').length,26);
+ assert(!preview.value.includes('private')&&boxes().every(b=>b.checked));
+ assert(h.batch.checked);assert.deepEqual(writes,[]);
+ await h.copy.click();assert.deepEqual(writes,[preview.value]);
+});
+
+test('Shift navigation starts on the focused row, respects IME and resets after review or explicit checks',()=>{
+ const h=chooseExcerpts(Array.from({length:11},(_,i)=>message(i+1,'Hit '+(i+1))));
+ for(const opts of [{ctrlKey:true},{metaKey:true},{altKey:true},{isComposing:true},{keyCode:229},{defaultPrevented:true}]){
+  extendKey(h,3,'ArrowDown',opts);
+ }
+ assert(!h.preview.value);assert(!extendKey(h,2,'PageDown'));
+ const selected=()=>h.boxes().flatMap((b,i)=>b.checked?[i]:[]);
+ assert(extendKey(h,3,'ArrowDown'));assert.deepEqual(selected(),[3,4]);
+ assert(extendKey(h,4,'ArrowUp'));assert.deepEqual(selected(),[3]);
+ h.only.click();assert(!extendKey(h,0,'ArrowDown'));
+ assert(h.get('excerpts-extend').hidden);
+ h.only.click();assert(!h.get('excerpts-extend').hidden);
+ extendKey(h,8,'ArrowUp');assert.deepEqual(selected(),[3,7,8]);
+ h.clear.click();extendKey(h,4,'ArrowUp');assert.deepEqual(selected(),[3,4]);
+ h.togglePage();h.togglePage();extendKey(h,6,'ArrowDown');assert.deepEqual(selected(),[6,7]);
+ h.toggle(6);extendKey(h,1,'ArrowDown');assert.deepEqual(selected(),[1,2,7]);
+});
+
+test('A range exceeding 100 is rejected intact and a changed hidden endpoint invalidates the preview',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:104},(_,i)=>message(i+1,'Hit '+(i+1)));
+ const h=chooseExcerpts(entries);
+ h.toggle(0);
+ const stale=h.list.children[5];
+ for(let i=0;i<4;i++)h.later.click();
+ extendClick(h,19);
+ const expected=h.preview.value;
+ assert.equal(expected.split('\n\n').length,100);
+ assert(extendKey(h,19,'ArrowDown'));assert.match(h.feedback(),/Range unchanged/);
+ assert.equal(h.preview.value,expected);assert(h.batch.checked);
+ h.later.click();extendClick(h,1);
+ assert.equal(h.preview.value,expected);assert(!h.boxes()[1].checked&&!h.batch.indeterminate);
+ stale.handlers.click({shiftKey:true,preventDefault(){assert.fail();}});
+ assert.equal(h.preview.value,expected);
+ h.copy.handlers.keydown({key:' '});
+ h.earlier.click();extendClick(h,18);
+ assert.equal(h.preview.value.split('\n\n').length,99);
+ await h.copy.handlers.click({detail:0});assert.deepEqual(writes,[]);
+ h.render(2,[message(1,'Hit updated'),...entries.slice(1)]);
+ assert(!h.refresh.hidden&&h.copy.disabled&&!h.preview.value);
+ h.refresh.click();extendKey(h,3,'ArrowDown');
+ assert.equal(h.preview.value,'Reply\n> Hit 4\n\nReply\n> Hit 5');
+});
