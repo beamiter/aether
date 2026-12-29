@@ -698,13 +698,13 @@ mod tests {
         let mut terminal = Terminal::new(2, 32).unwrap();
         terminal.feed(b"before\r\n\r\n").unwrap();
         let windows = SearchWindows::default();
+        let pattern = Regex::new("after").unwrap();
         for failure in [
             Some("History pattern exceeded its scan time budget. Refine the expression."),
             Some("History pattern exceeds its 65,536-match limit. Refine the expression."),
             None,
         ] {
-            let mut search =
-                HistorySearch::new(Regex::new("after").unwrap(), false, 65536).unwrap();
+            let mut search = HistorySearch::new(pattern.clone(), false, 65536).unwrap();
             // Hold the sender to exercise a pending poll, then terminate it
             // deterministically with a refusal or an unexpected disconnect.
             let (sender, result) = mpsc::sync_channel(1);
@@ -737,7 +737,7 @@ mod tests {
             }
             assert!(retained.upgrade().is_none());
         }
-        let mut fresh = HistorySearch::new(Regex::new("after").unwrap(), false, 65536).unwrap();
+        let mut fresh = HistorySearch::new(pattern, false, 65536).unwrap();
         assert!(matches!(
             ready(&mut fresh, &terminal),
             HistorySearchProgress::Match(hit) if &hit.text[hit.range.clone()] == "after"
