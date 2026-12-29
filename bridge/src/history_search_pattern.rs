@@ -43,11 +43,11 @@ impl Drop for ScanPermit {
 }
 
 // The capture fits in 8 MiB. Keep each row index within eight bytes even
-// with the flag that distinguishes independent hard lines from wrap batches.
+// with the physical row's wrap flag.
 #[derive(Debug)]
 struct RowStart {
     byte: u32,
-    hard: bool,
+    wrapped: bool,
 }
 
 fn append_row_starts(
@@ -61,7 +61,7 @@ fn append_row_starts(
         let before = offsets.len();
         let hard = |byte: usize| RowStart {
             byte: byte as u32,
-            hard: true,
+            wrapped: false,
         };
         offsets.push(hard(base));
         offsets.extend(
@@ -80,13 +80,13 @@ fn append_row_starts(
     // Use the engine's copy boundaries, advancing once through the page.
     let (mut units, mut bytes) = (0, 0);
     let invalid = "Invalid history row offset.";
-    for row in page.copy_offsets_utf16()? {
+    for (index, row) in page.copy_offsets_utf16()?.into_iter().enumerate() {
         let start = *row.first().ok_or(invalid)? as usize;
         let delta = start.checked_sub(units).ok_or(invalid)?;
         bytes += byte_at_utf16(&page.text[bytes..], delta).ok_or(invalid)?;
         offsets.push(RowStart {
             byte: (base + bytes) as u32,
-            hard: false,
+            wrapped: page.row(index).ok_or(invalid)?.wrapped,
         });
         units = start;
     }
@@ -210,18 +210,25 @@ struct Source {
 }
 
 impl Source {
-    // The core trims unwrapped rows independently. A run of those rows
-    // already has its exact page text, excluding the final separator.
-    // Never cut a soft wrap or infer how the core handles its padding.
-    fn hard_window(&self, first: usize, last: usize) -> Option<&str> {
-        if !self.row_offsets[first..=last].iter().all(|row| row.hard) {
+    // Row starts are the core's copy boundaries *after* trimming. A hard
+    // break contributes one separator outside this window. A soft break
+    // contributes none, but its trailing padding may have been trimmed by
+    // a later hard break. Reuse that boundary only if the continuation
+    // retained text on the same logical line. Otherwise ask the core for
+    // the independently cut page.
+    fn captured_window(&self, first: usize, last: usize) -> Option<&str> {
+        let start = self.row_offsets[first].byte as usize;
+        let Some(next) = self.row_offsets.get(last + 1) else {
+            return self.text.get(start..);
+        };
+        let end = next.byte as usize;
+        if !self.row_offsets[last].wrapped {
+            return self.text.get(start..end)?.strip_suffix('\n');
+        }
+        if *self.text.as_bytes().get(end)? == b'\n' {
             return None;
         }
-        let end = self
-            .row_offsets
-            .get(last + 1)
-            .map_or(self.text.len(), |next| next.byte as usize - 1);
-        self.text.get(self.row_offsets[first].byte as usize..end)
+        self.text.get(start..end)
     }
 }
 
@@ -332,7 +339,7 @@ impl HistorySearch {
         let key = (source.extent.start + first as u64, row_count);
         let text = if let Some(text) = windows.get(&key) {
             Arc::clone(text)
-        } else if let Some(window) = source.hard_window(first, last) {
+        } else if let Some(window) = source.captured_window(first, last) {
             if window.len() > self.max_window_bytes {
                 return Err("History match exceeds its display byte limit.".into());
             }
@@ -387,7 +394,9 @@ mod tests {
         let rows = terminal.history_rows();
         let core = terminal.history_page(0, rows).unwrap();
         let (_, text, offsets) = capture(&terminal, rows, Instant::now).unwrap();
-        assert!(offsets.iter().all(|row| !row.hard));
+        for (index, row) in offsets.iter().enumerate() {
+            assert_eq!(row.wrapped, core.row(index).unwrap().wrapped);
+        }
         assert_eq!(text, core.text);
         assert_eq!(
             offsets
@@ -424,18 +433,78 @@ mod tests {
         terminal.resize(3, 12).unwrap();
         let source = search.source.as_ref().unwrap();
         assert_eq!(source.row_offsets.len(), 259);
-        for first in 0..259 {
-            for count in [1, 2, 3, 128] {
-                if first + count > 259 {
+        check_windows(source, &terminal);
+    }
+
+    fn check_windows(source: &Source, terminal: &Terminal) {
+        let rows = source.row_offsets.len();
+        for first in 0..rows {
+            for count in [1, 2, 3, 4, 128] {
+                if first + count > rows {
                     continue;
                 }
                 let offset = terminal.history_rows() - (first + count);
                 let page = terminal.history_page(offset, count).unwrap();
                 assert_eq!(
-                    source.hard_window(first, first + count - 1),
-                    Some(page.text.as_str())
+                    source.captured_window(first, first + count - 1),
+                    Some(page.text.as_str()),
+                    "first={first} count={count}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn captured_wrap_boundaries_match_core_pages_after_append_and_resize() {
+        let mut terminal = Terminal::new(2, 12).unwrap();
+        terminal.enable_grapheme_clusters();
+        for _ in 0..26 {
+            terminal
+                .feed(
+                    concat!(
+                        "\x1b[32m12345678901\x1b[0m🙂 leading-wide\r\n",
+                        "a\tb  \t中文  \r\n",
+                        "e\u{301}雪🚀  status folded   tail  \r\n",
+                        "\r\n",
+                        "single row\r\n",
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+        }
+        terminal.feed(b"\r\n").unwrap();
+        let mut search = HistorySearch::new(Regex::new("status").unwrap(), false, 65536).unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchProgress::Match(_)
+        ));
+        terminal.feed(b"later\r\n").unwrap();
+        terminal.resize(3, 7).unwrap();
+        let source = search.source.as_ref().unwrap();
+        assert!(source.row_offsets.len() > 128);
+        check_windows(source, &terminal);
+    }
+
+    #[test]
+    fn erased_continuations_require_the_core_page_at_a_soft_boundary() {
+        // The wide glyph wraps after a tab. Erasing that continuation
+        // lets the hard break trim five spaces off the preceding row,
+        // but the one-row search page still needs all five spaces.
+        let pattern = Regex::new("123").unwrap();
+        for suffix in ["", "later\r\n"] {
+            let mut terminal = Terminal::new(2, 9).unwrap();
+            terminal
+                .feed(format!("123\t雪\r\x1b[2K\r\n{suffix}\r\n").as_bytes())
+                .unwrap();
+            let mut search = HistorySearch::new(pattern.clone(), false, 65536).unwrap();
+            let HistorySearchProgress::Match(hit) = ready(&mut search, &terminal) else {
+                panic!("missing soft-wrap match")
+            };
+            let source = search.source.as_ref().unwrap();
+            assert!(source.row_offsets[0].wrapped);
+            assert_eq!(source.captured_window(0, 1), Some("123"));
+            assert_eq!(source.captured_window(0, 0), None);
+            assert_eq!(&*hit.text, "123     ");
         }
     }
 
