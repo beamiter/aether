@@ -124,6 +124,13 @@ are unchanged. Find keeps the current occurrence when possible. If you
 remove its bookmark, Find moves to the next saved match or the last one
 remaining. Press Alt+S again to leave the filter.
 
+After removing a star or a batch, choose **Restore** or press Alt+U in
+Find to restore that removal once. The number beside **Restore** counts
+the messages still available, including those outside the current filter.
+Re-bookmarking a message or unloading it removes it from that count.
+You can close Find and reopen it to restore. A new removal replaces the
+previous one. Switching projects or conversations clears the option.
+
 Bookmarks survive clearing Find, streaming replies and loading earlier
 turns. They stay in memory for the current conversation. A message loses
 its bookmark if it leaves the loaded history. Switching conversations or

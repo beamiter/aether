@@ -455,6 +455,19 @@ EXERCISE = r"""
   check(!excerpts.open && saved.textContent === 'Saved 1' && document.activeElement === query &&
         get('find-status').textContent === '1 / 1' && items.children[5].dataset.findCurrent === 'true' &&
         writes.length === 2 && input.value === draftAtSearch, 'removal lost the next result or altered draft or clipboard');
+  const restore = get('find-restore');
+  check(restore.textContent === 'Restore 1' && !restore.hidden && !restore.disabled &&
+        restore.getBoundingClientRect().right <= panel.getBoundingClientRect().right &&
+        get('find-bar').scrollWidth <= get('find-bar').clientWidth + 1, 'missing or clipped bookmark restore');
+  check(alt('u') && restore.hidden && saved.textContent === 'Saved 2' &&
+        get('find-status').textContent === '2 / 2' && items.children[5].dataset.findCurrent === 'true' &&
+        document.activeElement === query, 'restore after batch removal lost the surviving result');
+  check(findKey('F3') && alt('b') && alt('b') && get('find-status').textContent === 'No bookmarks' &&
+        saved.textContent === 'Saved 0' && restore.textContent === 'Restore 1', 'removing the final bookmark lost restore');
+  restore.focus(); restore.click();
+  check(restore.hidden && document.activeElement === query && saved.textContent === 'Saved 1' &&
+        get('find-status').textContent === '1 / 1' && items.children[5].dataset.findCurrent === 'true' &&
+        writes.length === 2 && input.value === draftAtSearch, 'restore from empty results changed the clipboard or draft');
   check(alt('s') && saved.textContent === 'Saved 1' && !get('find-status').textContent,
         'turning off bookmark browsing left an active search');
   search('in:reply has:Review long reply body', 15200);
@@ -487,6 +500,9 @@ EXERCISE = r"""
     check(activeHit?.size === 1 && activeHit.values().next().value.toString() === 'needle',
           'filter-only search should highlight the required phrase');
   }
+  // Leave Restore available during the compact-layout hit test below.
+  check(alt('b') && alt('b') && !restore.hidden && saved.textContent === 'Saved 1',
+        'removing the current star should offer Restore');
   const tool = items.querySelector('[data-find-current] pre');
   const range = document.createRange(), start = tool.textContent.indexOf('needle');
   range.setStart(tool.firstChild, start);

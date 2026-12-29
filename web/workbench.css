@@ -2584,7 +2584,8 @@ select:not([multiple]) {
 .codex-ide-find input {min-width:8rem;flex:1}
 .codex-ide-find-options {display:flex;gap:3px;flex-wrap:wrap}
 #codex-ide-find-bookmark {min-width:30px;font:17px/1 system-ui;padding:3px}
-#codex-ide-find-saved {font-variant-numeric:tabular-nums;white-space:nowrap}
+#codex-ide-find-saved, #codex-ide-find-restore {font-variant-numeric:tabular-nums;white-space:nowrap}
+#codex-ide-find-restore:enabled {color:var(--accent);border-color:var(--accent-border)}
 .codex-ide-find-options button[aria-pressed=true] {background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .codex-ide-find-actions {flex-wrap:wrap}
 #codex-ide-find-scope {font-size:12px}

@@ -91,6 +91,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   // Store only stable identities. A streaming reply may switch to Markdown,
   // replacing its DOM and match index without changing its identity.
   const bookmarks = new Map();
+  // A single reversible removal, including a confirmed batch. As for
+  // bookmarks, hold only identities, never message text or detached nodes.
+  const removed = new Map(), restoreButton = get('find-restore');
+  let restoreRevision = 0, restorePress = null;
   let savedOnly = false;
   const bar = get('find-bar'), toggle = get('find-toggle');
   const win = document.defaultView;
@@ -110,12 +114,17 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     show(true);
     onNavigate();
   });
-  const input = bindFilterInput(query, find, () => { pressed = null; updateControls(); });
+  const input = bindFilterInput(query, find, () => {
+    pressed = null;
+    restoreRevision++;
+    updateControls();
+  });
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
     'Ctrl+G jumps by match or message number. Alt+C matches case. Alt+W matches whole words. ' +
-    'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+Y opens excerpt copying and batch bookmarks. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
+    'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+U restores the last removal. ' +
+    'Alt+Y opens excerpt copying and batch bookmarks. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -175,11 +184,16 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (saved.getAttribute('aria-pressed') !== String(savedOnly))
       saved.setAttribute('aria-pressed', String(savedOnly));
     setLabel(saved, 'Saved ' + bookmarks.size);
+    if (restoreButton.hidden !== !removed.size) restoreButton.hidden = !removed.size;
+    const unavailable = !removed.size || input.composing;
+    if (restoreButton.disabled !== unavailable) restoreButton.disabled = unavailable;
+    setLabel(restoreButton, removed.size ? 'Restore ' + removed.size : '');
     clear.disabled = !compiled && scope.value === 'all' && !matchCase && !wholeWord;
     if (sensitive.disabled !== input.composing) sensitive.disabled = word.disabled = input.composing;
   }
   function saveHit(hit) {
     const {row} = hit;
+    if (removed.delete(row.key)) restoreRevision++;
     bookmarks.set(row.key, {kind:row.kind, itemType:row.itemType});
     hit.saved = true;
   }
@@ -194,28 +208,51 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     }
     return added ? 'Added ' + added + ' · Saved ' + bookmarks.size : 'Already saved';
   }
+  function clearRemoved() {
+    removed.clear();
+    restoreRevision++;
+  }
+  function forget(key) {
+    removed.set(key, bookmarks.get(key));
+    bookmarks.delete(key);
+  }
+  function restoreBookmarks() {
+    if (restoreButton.disabled || bar.hidden || input.composing || !removed.size) return;
+    const count = removed.size;
+    for (const [key, identity] of removed) bookmarks.set(key, identity);
+    clearRemoved();
+    // A surviving selection keeps its exact occurrence. Restoring the
+    // last bookmark can also make an empty Saved search navigable again.
+    if (savedOnly) rescan();
+    else if (compiled) refresh(rows);
+    else updateControls();
+    optionsStatus.textContent = 'Restored ' + count + ' to Saved. ' + bookmarks.size + ' saved.';
+    query.focus({preventScroll:true});
+  }
   function removeBookmarks(parts) {
     if (!savedOnly || input.composing || !selected || !parts.every(part => hits[part.at]?.saved)) return;
     // If the current message goes away, land at the start of its next
     // surviving neighbor. Earlier removals can each span many occurrences.
+    clearRemoved();
     let fallback = hits[message].offset;
     for (const {at} of parts) {
       const {row} = hits[at];
       if (at < message) fallback -= row.matches.count;
-      bookmarks.delete(row.key);
+      forget(row.key);
     }
     rescan(fallback);
-    optionsStatus.textContent = 'Removed ' + parts.length + ' from Saved. ' + bookmarks.size + ' remaining.';
+    optionsStatus.textContent = 'Removed ' + parts.length + ' from Saved. ' + bookmarks.size + ' remaining. Alt+U to restore.';
     query.focus({preventScroll:true});
   }
   function toggleBookmark() {
     if (bookmark.disabled || !selected || input.composing) return;
     const hit = hits[message], {row} = hit;
     if (hit.saved) {
-      bookmarks.delete(row.key);
+      clearRemoved();
+      forget(row.key);
       hit.saved = false;
     } else saveHit(hit);
-    optionsStatus.textContent = (hit.saved ? 'Message bookmarked. ' : 'Bookmark removed. ') +
+    optionsStatus.textContent = (hit.saved ? 'Message bookmarked. ' : 'Bookmark removed. Alt+U to restore. ') +
       bookmarks.size + ' saved in this conversation.';
     if (savedOnly) {
       // Removing the selected message advances to the next one. Never skip
@@ -324,11 +361,14 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       // A pending Space release sends click(detail=0), just like assistive
       // activation. Retain the invalid press until that click is consumed.
       if (pressed && !sameIdentity(pressed.key, pressed)) pressed.retired = true;
-      const count = bookmarks.size;
-      for (const [key, identity] of bookmarks) {
-        if (!sameIdentity(key, identity)) bookmarks.delete(key);
+      const count = bookmarks.size, pending = removed.size;
+      for (const group of [bookmarks, removed]) {
+        for (const [key, identity] of group) {
+          if (!sameIdentity(key, identity)) group.delete(key);
+        }
       }
-      if (!compiled && count !== bookmarks.size) updateControls();
+      if (pending !== removed.size) restoreRevision++;
+      if (!compiled && (count !== bookmarks.size || pending !== removed.size)) updateControls();
     }
     rows = entries;
     if (!compiled) return;
@@ -379,6 +419,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     picker.close(false);
     excerpts.close(false);
     justJumped = savedOnly = false;
+    restoreRevision++;
     pressed = null;
     hideResults();
     release();
@@ -402,7 +443,10 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     }
   }
   function reset(restore = false, hide = true) {
-    if (!restore) bookmarks.clear();
+    if (!restore) {
+      bookmarks.clear();
+      removed.clear();
+    }
     if (hide) display(false);
     clearQuery();
     if (restore) restorePosition();
@@ -470,6 +514,11 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if ((event.target !== query && !results.isCurrent(event.target)) || event.ctrlKey || event.metaKey ||
           event.shiftKey) return false;
       const key = event.key.toLowerCase();
+      if (!bar.hidden && key === 'u' && removed.size) {
+        event.preventDefault();
+        if (!event.repeat) restoreBookmarks();
+        return true;
+      }
       if (!bar.hidden && key === 'y' && total) {
         event.preventDefault();
         if (!event.repeat) excerpts.open();
@@ -543,6 +592,18 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   bindCurrent(go, locate);
   bindCurrent(bookmark, toggleBookmark);
+  // A press may span eviction, a different removal or a thread switch.
+  restoreButton.addEventListener('pointerdown', () => { restorePress = restoreRevision; });
+  restoreButton.addEventListener('pointercancel', () => { restorePress = null; });
+  restoreButton.addEventListener('keydown', event => {
+    if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) restorePress = restoreRevision;
+  });
+  restoreButton.addEventListener('click', event => {
+    const prior = restorePress;
+    restorePress = null;
+    if (prior === null ? event?.detail > 0 : prior !== restoreRevision) return;
+    restoreBookmarks();
+  });
   saved.addEventListener('click', toggleSaved);
   previous.addEventListener('click', () => move(-1));
   next.addEventListener('click', () => move(1));

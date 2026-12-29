@@ -4795,3 +4795,106 @@ test('Window resize follows a visible jump mark and preserves a manual context s
  assert.equal(pane.scrollTop,0);
  j.press('Escape');assert(!listeners.has('resize'));
 });
+
+test('Restore after a cross-page removal retains the surviving occurrence, selection and draft without copying',t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:45},(_,i)=>message(i+1,'Hit Hit '+(i+1)));
+ const h=manageBookmarks(entries),{get,saved,field}=h,restore=get('find-restore');
+ get('excerpts-cancel').click();get('input').value='unchanged';assert(restore.hidden);
+ for(let i=0;i<3;i++)key(h,'Enter',field);
+ h.manage();h.toggle(0);h.later.click();h.toggle(3);h.later.click();h.toggle(4);
+ h.action.click();h.remove.click();
+ assert.equal(get('find-status').textContent,'2 / 84');assert.equal(saved.textContent,'Saved 42');
+ assert.equal(restore.textContent,'Restore 3');assert(!restore.hidden&&!restore.disabled);
+ field.setSelectionRange(1,3);
+ assert(key(h,'u',field,{altKey:true,repeat:true}));assert.equal(saved.textContent,'Saved 42');
+ assert(key(h,'U',field,{altKey:true}));assert.equal(saved.textContent,'Saved 45');
+ assert.equal(get('find-status').textContent,'4 / 90');assert(restore.hidden&&restore.disabled);
+ assert.equal(field.selectionStart,1);assert.equal(field.selectionEnd,3);
+ assert.equal(get('input').value,'unchanged');assert.deepEqual(writes,[]);
+ assert(!key(h,'u',field,{altKey:true}));
+});
+
+test('Restoring from empty Saved works with a blank query and tracks only the most recent removal',()=>{
+ const h=manageBookmarks([message(1,'Hit one'),message(2,'Hit two')]);
+ const {get,field,saved}=h,restore=get('find-restore');
+ get('excerpts-cancel').click();find(h,'');
+ for(let i=0;i<2;i++)assert(key(h,'b',field,{altKey:true}));
+ assert.equal(saved.textContent,'Saved 0');assert.equal(get('find-status').textContent,'No bookmarks');
+ assert.equal(restore.textContent,'Restore 1');restore.click();assert(restore.hidden&&field.focused);
+ assert.equal(saved.textContent,'Saved 1');assert.equal(get('find-status').textContent,'1 / 1');
+ assert.equal(field.value,'');assert(get('entries').children[1].dataset.findCurrent);
+ restore.click();assert.equal(saved.textContent,'Saved 1');
+});
+
+test('Restore survives closing Find but drops evicted, repurposed and already re-bookmarked identities',()=>{
+ const entries=Array.from({length:5},(_,i)=>message(i+1,'Hit '+i));
+ const h=manageBookmarks(entries),{get,saved}=h,restore=get('find-restore');
+ h.togglePage();h.action.click();h.remove.click();
+ assert.equal(restore.textContent,'Restore 5');
+ get('find-close').click();
+ h.render(2,[entries[0],message(2,'Hit revised','user'),{...entries[2],item_type:'plan'},message(5,'Hit changed')]);
+ assert.equal(restore.textContent,'Restore 2');
+ h.render(3,[entries[0],entries[1],entries[2],entries[3],message(5,'**Hit** streaming')]);
+ get('find-toggle').click();assert(!restore.hidden);
+ find(h,'Hit');get('find-bookmark').click();assert.equal(restore.textContent,'Restore 1');
+ find(h,'missing');assert.equal(get('find-status').textContent,'No matches');
+ restore.click();assert.equal(saved.textContent,'Saved 2');assert(restore.hidden);
+ assert.equal(get('find-status').textContent,'No matches');
+ get('find-clear').click();saved.click();assert.equal(get('find-status').textContent,'1 / 2');
+ key(h,'Enter',h.field);assert(get('entries').children[4].dataset.findCurrent);
+});
+
+test('Restore retires a held pointer or Space across a new removal, eviction, preedit and conversation switch',()=>{
+ const entries=[message(1,'Hit A'),message(2,'Hit B'),message(3,'Hit C')];
+ for(const action of ['removed','evicted','composing','switched']){
+  const h=manageBookmarks(entries),{get,saved,field}=h,restore=get('find-restore');
+  h.toggle(0);h.toggle(1);h.action.click();h.remove.click();
+  assert.equal(restore.textContent,'Restore 2');
+  if(action==='removed'){
+   restore.handlers.pointerdown();get('find-bookmark').click();restore.handlers.click({detail:1});
+   assert.equal(saved.textContent,'Saved 0');assert.equal(restore.textContent,'Restore 1');
+  }else{
+   restore.handlers.keydown({key:' '});
+   if(action==='evicted')h.render(2,entries.slice(1));
+   if(action==='switched')h.render(2,entries,{thread_id:'new'});
+   if(action==='composing'){
+    field.handlers.compositionstart();assert(restore.disabled);
+    assert(!key(h,'u',field,{altKey:true}));field.handlers.compositionend({data:'Hit'});
+   }
+   restore.handlers.keydown({key:' ',repeat:true});restore.handlers.click({detail:0});
+   if(action==='switched'){assert(restore.hidden);assert.equal(saved.textContent,'Saved 0');continue;}
+   assert.equal(saved.textContent,'Saved 1');
+  }
+  restore.click();assert(restore.hidden);
+  assert.equal(saved.textContent,'Saved '+({removed:1,evicted:2,composing:3}[action]));
+ }
+});
+
+test('A re-bookmark from Choose retires only its own restore entry, including across pages',()=>{
+ const h=manageBookmarks(Array.from({length:24},(_,i)=>message(i+1,'Hit '+i)));
+ const {get,saved}=h,restore=get('find-restore');
+ h.toggle(0);h.later.click();h.toggle(2);h.action.click();h.remove.click();
+ saved.click();h.manage();h.later.click();h.toggle(2);h.action.click();
+ assert.equal(saved.textContent,'Saved 23');assert.equal(restore.textContent,'Restore 1');
+ get('excerpts-cancel').click();
+ get('find-results-toggle').click();
+ const selected=get('find-list').children.find(b=>b.getAttribute('aria-current')==='true');
+ assert(!key(h,'u',get('input'),{altKey:true}));assert(!key(h,'u',selected,{ctrlKey:true,altKey:true}));
+ assert(key(h,'u',selected,{altKey:true}));assert.equal(saved.textContent,'Saved 24');
+ assert(restore.hidden);assert(get('find-list').children[0].textContent.startsWith('★ '));
+});
+
+test('Restore handles a full 100-item removal even when the excerpts exceed the clipboard limit',t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const term='雪'.repeat(512),h=manageBookmarks(Array.from({length:100},(_,i)=>message(i+1,term)),term);
+ for(let page=0;page<5;page++){
+  if(page)h.later.click();
+  h.togglePage();
+ }
+ assert(h.copy.disabled&&!h.preview.value);
+ h.action.click();h.remove.click();assert.equal(h.saved.textContent,'Saved 0');
+ const restore=h.get('find-restore');assert.equal(restore.textContent,'Restore 100');restore.click();
+ assert.equal(h.get('find-status').textContent,'1 / 100');assert.equal(h.saved.textContent,'Saved 100');
+ assert.deepEqual(writes,[]);
+});
