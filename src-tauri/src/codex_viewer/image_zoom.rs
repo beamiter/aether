@@ -48,8 +48,72 @@ fn step(current: f64, command: Zoom) -> Option<u16> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    Right,
+    Left,
+}
+
+impl Turn {
+    pub fn from_modifiers(mods: gdk::ModifierType) -> Self {
+        if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+            Self::Left
+        } else {
+            Self::Right
+        }
+    }
+
+    pub fn shortcut(key: gdk::keys::Key, mods: gdk::ModifierType) -> Option<Self> {
+        use gdk::keys::constants as key;
+        (matches!(key, key::r | key::R)
+            && (mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK))
+            .then(|| Self::from_modifiers(mods))
+    }
+
+    fn point(self, (x, y): (f64, f64)) -> (f64, f64) {
+        match self {
+            Self::Right => (1. - y, x),
+            Self::Left => (y, 1. - x),
+        }
+    }
+}
+
+// Quarter turns clockwise. Use exact axes so a 1:1 view stays pixel aligned.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Rotation(u8);
+
+impl Rotation {
+    fn turned(self, turn: Turn) -> Self {
+        let delta = match turn {
+            Turn::Right => 1,
+            Turn::Left => 3,
+        };
+        Self((self.0 + delta) % 4)
+    }
+
+    fn dimensions(self, width: i32, height: i32) -> (i32, i32) {
+        if self.0 % 2 == 1 {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
+    fn matrix(self, width: i32, height: i32) -> gtk::cairo::Matrix {
+        use gtk::cairo::Matrix;
+        let (w, h) = (f64::from(width), f64::from(height));
+        match self.0 {
+            1 => Matrix::new(0., 1., -1., 0., h, 0.),
+            2 => Matrix::new(-1., 0., 0., -1., w, h),
+            3 => Matrix::new(0., -1., 1., 0., 0., w),
+            _ => Matrix::identity(),
+        }
+    }
+}
+
 pub(super) struct Controls {
     pub bar: gtk::Box,
+    pub rotate: gtk::Button,
     pub smaller: gtk::Button,
     pub larger: gtk::Button,
     pub reset: gtk::Button,
@@ -60,6 +124,11 @@ impl Controls {
     pub fn new() -> Self {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.style_context().add_class("linked");
+        let rotate = action(
+            "object-rotate-right-symbolic",
+            "Rotate right (R) · Shift+click to rotate left (Shift+R)",
+        );
+        rotate.set_focus_on_click(false);
         let smaller = action("zoom-out-symbolic", "Zoom out (Ctrl+−)");
         let larger = action("zoom-in-symbolic", "Zoom in (Ctrl++)");
         let reset = gtk::Button::with_label("Fit");
@@ -70,6 +139,7 @@ impl Controls {
         }
         Self {
             bar,
+            rotate,
             smaller,
             larger,
             reset,
@@ -122,6 +192,7 @@ pub(super) struct Snapshot {
     pub area: gtk::DrawingArea,
     width: i32,
     height: i32,
+    rotation: Rc<Cell<Rotation>>,
     percent: Rc<Cell<Option<u16>>>,
     pending: Rc<Cell<Option<Anchor>>>,
 }
@@ -145,6 +216,15 @@ impl Anchor {
         Self {
             image,
             viewport: (0.5, 0.5),
+        }
+    }
+
+    fn place(self, x: &gtk::Adjustment, y: &gtk::Adjustment) {
+        for (axis, fraction, target) in [
+            (x, self.image.0, self.viewport.0),
+            (y, self.image.1, self.viewport.1),
+        ] {
+            axis.set_value(fraction * axis.upper() - target * axis.page_size());
         }
     }
 
@@ -201,16 +281,20 @@ impl Snapshot {
         let area = gtk::DrawingArea::new();
         let percent = Rc::new(Cell::new(None::<u16>));
         let zoom = percent.clone();
+        let rotation = Rc::new(Cell::new(Rotation::default()));
+        let angle = rotation.clone();
         area.connect_draw(move |area, cr| {
             let (w, h) = (area.allocated_width(), area.allocated_height());
+            let (rw, rh) = angle.get().dimensions(width, height);
             let scale = zoom
                 .get()
-                .map_or_else(|| fit(w, h, width, height), |p| f64::from(p) / 100.);
+                .map_or_else(|| fit(w, h, rw, rh), |p| f64::from(p) / 100.);
             cr.translate(
-                ((w as f64 - width as f64 * scale) / 2.).floor(),
-                ((h as f64 - height as f64 * scale) / 2.).floor(),
+                ((w as f64 - rw as f64 * scale) / 2.).floor(),
+                ((h as f64 - rh as f64 * scale) / 2.).floor(),
             );
             cr.scale(scale, scale);
+            cr.transform(angle.get().matrix(width, height));
             match &source {
                 Ok(surface) => {
                     let _ = cr.set_source_surface(surface, 0., 0.);
@@ -230,19 +314,15 @@ impl Snapshot {
             let Some(port) = area.parent().and_downcast::<gtk::Viewport>() else {
                 return;
             };
-            for (axis, fraction, target) in [
-                (port.hadjustment(), point.image.0, point.viewport.0),
-                (port.vadjustment(), point.image.1, point.viewport.1),
-            ] {
-                if let Some(axis) = axis {
-                    axis.set_value(fraction * axis.upper() - target * axis.page_size());
-                }
+            if let (Some(x), Some(y)) = (port.hadjustment(), port.vadjustment()) {
+                point.place(&x, &y);
             }
         });
         Self {
             area,
             width,
             height,
+            rotation,
             percent,
             pending,
         }
@@ -252,15 +332,38 @@ impl Snapshot {
         self.percent.get()
     }
 
+    fn dimensions(&self) -> (i32, i32) {
+        self.rotation.get().dimensions(self.width, self.height)
+    }
+
+    pub fn rotate(&self, turn: Turn, scroll: &gtk::ScrolledWindow) {
+        let before = self.area.size_request();
+        let pending = self.pending.take();
+        self.rotation.set(self.rotation.get().turned(turn));
+        self.set(self.percent());
+        if self.percent().is_none() {
+            return;
+        }
+        let mut point = pending.unwrap_or_else(|| Anchor::centered(viewport_center(scroll)));
+        point.image = turn.point(point.image);
+        if before == self.area.size_request() && pending.is_none() {
+            // A square image has no allocation change to trigger the callback.
+            point.place(&scroll.hadjustment(), &scroll.vadjustment());
+        } else {
+            self.pending.set(Some(point));
+        }
+    }
+
     pub fn set(&self, percent: Option<u16>) {
         self.percent.set(percent);
         let size = |n: i32| percent.map_or(-1, |p| (n * i32::from(p) + 99) / 100);
-        self.area
-            .set_size_request(size(self.width), size(self.height));
+        let (width, height) = self.dimensions();
+        self.area.set_size_request(size(width), size(height));
         self.area.queue_draw();
     }
 
     pub fn restore(&self, previous: &Self, center: Option<(f64, f64)>) {
+        self.rotation.set(previous.rotation.get());
         if let Some(percent) = previous.percent() {
             self.pending.set(center.map(|p| {
                 previous
@@ -278,6 +381,7 @@ impl Snapshot {
         } else {
             command
         };
+        let (width, height) = self.dimensions();
         let current = self.percent().map_or_else(
             || {
                 // A rapid Fit followed by + can arrive before the old,
@@ -289,8 +393,8 @@ impl Snapshot {
                 fit(
                     extent(scroll.hadjustment(), self.area.allocated_width()),
                     extent(scroll.vadjustment(), self.area.allocated_height()),
-                    self.width,
-                    self.height,
+                    width,
+                    height,
                 ) * 100.
             },
             f64::from,
@@ -309,8 +413,8 @@ impl Snapshot {
                         point,
                         (x.upper(), y.upper()),
                         (
-                            self.width as f64 * current / 100.,
-                            self.height as f64 * current / 100.,
+                            width as f64 * current / 100.,
+                            height as f64 * current / 100.,
                         ),
                         (x.value(), y.value()),
                         (x.page_size(), y.page_size()),
@@ -326,6 +430,53 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_quarter_turns_keep_pixel_and_anchor_coordinates_in_sync() {
+        for turn in [Turn::Right, Turn::Left] {
+            let mut rotation = Rotation::default();
+            let mut point = (0.25, 0.75);
+            for step in 1..=4 {
+                rotation = rotation.turned(turn);
+                point = turn.point(point);
+                let (w, h) = rotation.dimensions(800, 500);
+                assert_eq!(
+                    (w, h),
+                    if step % 2 == 1 {
+                        (500, 800)
+                    } else {
+                        (800, 500)
+                    }
+                );
+                let m = rotation.matrix(800, 500);
+                assert_eq!(
+                    m.transform_point(200., 375.),
+                    (point.0 * f64::from(w), point.1 * f64::from(h))
+                );
+                for (x, y) in [(0., 0.), (800., 0.), (0., 500.), (800., 500.)] {
+                    let (u, v) = m.transform_point(x, y);
+                    assert!(u == 0. || u == f64::from(w));
+                    assert!(v == 0. || v == f64::from(h));
+                }
+            }
+            assert_eq!(rotation, Rotation::default());
+            assert_eq!(point, (0.25, 0.75));
+        }
+    }
+
+    #[test]
+    fn rotation_shortcuts_leave_reload_and_other_chords_alone() {
+        use gdk::{keys::constants as key, ModifierType as Mods};
+        for k in [key::r, key::R] {
+            assert_eq!(Turn::shortcut(k, Mods::empty()), Some(Turn::Right));
+            assert_eq!(Turn::shortcut(k, Mods::SHIFT_MASK), Some(Turn::Left));
+            for other in [Mods::CONTROL_MASK, Mods::MOD1_MASK, Mods::SUPER_MASK] {
+                assert_eq!(Turn::shortcut(k, other), None);
+                assert_eq!(Turn::shortcut(k, other | Mods::SHIFT_MASK), None);
+            }
+        }
+        assert_eq!(Turn::shortcut(key::t, Mods::empty()), None);
+    }
 
     #[test]
     fn fit_is_bounded_and_steps_start_at_the_actual_fit_scale() {

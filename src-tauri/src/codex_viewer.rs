@@ -477,6 +477,7 @@ impl Reader {
         header.pack_end(&line.button, false, false, 0);
         header.pack_end(&numbers, false, false, 0);
         header.pack_end(&zoom.bar, false, false, 0);
+        header.pack_end(&zoom.rotate, false, false, 0);
         panel.pack_start(&header, false, false, 0);
 
         let status = gtk::Label::new(None);
@@ -619,6 +620,13 @@ impl Reader {
                 }
             }
         });
+        let weak = Rc::downgrade(&reader);
+        reader.zoom.rotate.connect_clicked(move |_| {
+            if let Some(reader) = weak.upgrade() {
+                let mods = gtk::current_event_state().unwrap_or_else(gdk::ModifierType::empty);
+                reader.rotate_image(image_zoom::Turn::from_modifiers(mods));
+            }
+        });
         for (button, zoom) in [
             (&reader.zoom.smaller, Zoom::Out),
             (&reader.zoom.larger, Zoom::In),
@@ -750,6 +758,12 @@ impl Reader {
             };
             let navigation = reader.navigation.get();
             if reader.zoom.bar.is_mapped() {
+                if !reader.page_input.has_focus() {
+                    if let Some(turn) = image_zoom::Turn::shortcut(event.keyval(), modifiers) {
+                        reader.rotate_image(turn);
+                        return glib::Propagation::Stop;
+                    }
+                }
                 if let Some(zoom) = image_zoom::shortcut(event.keyval(), modifiers) {
                     reader.zoom_image(zoom);
                     return glib::Propagation::Stop;
@@ -780,6 +794,7 @@ impl Reader {
         reader.find.hide();
         reader.mode.hide();
         reader.zoom.bar.hide();
+        reader.zoom.rotate.hide();
         reader.numbers.hide();
         reader.previous.hide();
         reader.next.hide();
@@ -1163,6 +1178,13 @@ impl Reader {
         });
     }
 
+    fn rotate_image(&self, turn: image_zoom::Turn) {
+        if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
+            pic.rotate(turn, &self.scroll);
+            self.zoom.update(pic.percent());
+        }
+    }
+
     fn zoom_image(&self, command: Zoom) {
         self.zoom_at(command, None);
     }
@@ -1198,6 +1220,7 @@ impl Reader {
         }));
         self.mode.show();
         self.zoom.bar.set_visible(image);
+        self.zoom.rotate.set_visible(image);
         match &view {
             View::Text(widget) => {
                 set_wrap(widget, self.mode.is_active());
@@ -1631,6 +1654,18 @@ mod tests {
         assert_eq!(pic.percent(), None);
         pic.apply(Zoom::DoubleClick, &scroll, None);
         assert_eq!(pic.percent(), Some(100));
+        pic.rotate(image_zoom::Turn::Right, &scroll);
+        assert_eq!(pic.area.size_request(), (4, 8));
+        let next = image_zoom::Snapshot::new(7, 9, vec![0; 7 * 9 * 4]);
+        next.restore(pic, None);
+        assert_eq!(next.area.size_request(), (9, 7));
+        next.rotate(image_zoom::Turn::Left, &scroll);
+        assert_eq!(next.area.size_request(), (7, 9));
+        next.apply(Zoom::Fit, &scroll, None);
+        next.rotate(image_zoom::Turn::Left, &scroll);
+        assert_eq!(next.area.size_request(), (-1, -1));
+        next.apply(Zoom::Actual, &scroll, None);
+        assert_eq!(next.area.size_request(), (9, 7));
     }
 
     #[test]
