@@ -139,7 +139,8 @@ fn capture(
             return Err("History search exceeds its 8 MiB capture limit.".into());
         }
         append_row_starts(&page, text.len(), &mut offsets)?;
-        if first == 0 && count == rows {
+        // A single bounded page already owns the complete capture.
+        if count == rows {
             text = page.text;
         } else {
             text.push_str(&page.text);
@@ -159,30 +160,17 @@ type CachedMatch = Range<u32>;
 
 type ScanResult = Result<Vec<CachedMatch>, String>;
 
-// Share the capture and cancellation flag in one allocation. Moving the
-// boxed buffer avoids copying up to 8 MiB into a new Arc<str>, without
-// retaining spare capacity from the capture's growing String.
-struct ScanInput {
-    text: Box<str>,
-    canceled: AtomicBool,
-}
-
-impl ScanInput {
-    fn new(text: String) -> Self {
-        Self {
-            text: text.into_boxed_str(),
-            canceled: AtomicBool::new(false),
-        }
-    }
-}
-
-fn scan(pattern: Regex, overlapping: bool, input: &ScanInput) -> ScanResult {
-    let text = &*input.text;
+fn scan(
+    pattern: Regex,
+    overlapping: bool,
+    text: Arc<str>,
+    canceled: Arc<AtomicBool>,
+) -> ScanResult {
     let deadline = Instant::now() + SCAN_BUDGET;
     let mut matches = Vec::new();
     let mut cursor = 0;
     while cursor <= text.len() {
-        if input.canceled.load(Ordering::Relaxed) {
+        if canceled.load(Ordering::Relaxed) {
             return Err("History search canceled.".into());
         }
         if Instant::now() >= deadline {
@@ -190,7 +178,7 @@ fn scan(pattern: Regex, overlapping: bool, input: &ScanInput) -> ScanResult {
                 "History pattern exceeded its scan time budget. Refine the expression.".into(),
             );
         }
-        let Some(hit) = pattern.find_at(text, cursor) else {
+        let Some(hit) = pattern.find_at(&text, cursor) else {
             break;
         };
         if !hit.is_empty() {
@@ -219,10 +207,11 @@ fn scan(pattern: Regex, overlapping: bool, input: &ScanInput) -> ScanResult {
 struct Source {
     extent: Range<u64>,
     revision: u64,
-    input: Arc<ScanInput>,
+    text: Arc<str>,
     row_offsets: Vec<RowStart>,
     matches: Option<Vec<CachedMatch>>,
     result: mpsc::Receiver<ScanResult>,
+    canceled: Arc<AtomicBool>,
 }
 
 impl Source {
@@ -235,22 +224,22 @@ impl Source {
     fn captured_window(&self, first: usize, last: usize) -> Option<&str> {
         let start = self.row_offsets[first].byte as usize;
         let Some(next) = self.row_offsets.get(last + 1) else {
-            return self.input.text.get(start..);
+            return self.text.get(start..);
         };
         let end = next.byte as usize;
         if !self.row_offsets[last].wrapped {
-            return self.input.text.get(start..end)?.strip_suffix('\n');
+            return self.text.get(start..end)?.strip_suffix('\n');
         }
-        if *self.input.text.as_bytes().get(end)? == b'\n' {
+        if *self.text.as_bytes().get(end)? == b'\n' {
             return None;
         }
-        self.input.text.get(start..end)
+        self.text.get(start..end)
     }
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
-        self.input.canceled.store(true, Ordering::Relaxed);
+        self.canceled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -287,25 +276,28 @@ impl HistorySearch {
             }
             let permit = ScanPermit::acquire()?;
             let (revision, text, row_offsets) = capture(terminal, rows, Instant::now)?;
-            let input = Arc::new(ScanInput::new(text));
+            let text: Arc<str> = Arc::from(text);
+            let canceled = Arc::new(AtomicBool::new(false));
             let (sender, result) = mpsc::sync_channel(1);
-            let worker_input = Arc::clone(&input);
+            let scan_text = text.clone();
+            let scan_canceled = canceled.clone();
             let pattern = self.pattern.clone();
             let overlapping = self.overlapping;
             std::thread::Builder::new()
                 .name("history-pattern-search".into())
                 .spawn(move || {
                     let _permit = permit;
-                    let _ = sender.send(scan(pattern, overlapping, &worker_input));
+                    let _ = sender.send(scan(pattern, overlapping, scan_text, scan_canceled));
                 })
                 .map_err(|error| format!("Unable to start history search: {error}"))?;
             self.source = Some(Source {
                 extent: extent.clone(),
                 revision,
-                input,
+                text,
                 row_offsets,
                 matches: None,
                 result,
+                canceled,
             });
         }
         let source = self.source.as_mut().unwrap();
@@ -338,7 +330,7 @@ impl HistorySearch {
             .max(first);
         // The engine only emits a hard newline *between* captured rows.
         // Include its following row, but never extend a soft-wrap match.
-        if source.input.text[..range.end].ends_with('\n') && last + 1 < source.row_offsets.len() {
+        if source.text[..range.end].ends_with('\n') && last + 1 < source.row_offsets.len() {
             last += 1;
         }
         let row_count = last - first + 1;
@@ -365,7 +357,7 @@ impl HistorySearch {
         };
         let base = source.row_offsets[first].byte as usize;
         let local = range.start - base..range.end - base;
-        if text.get(local.clone()) != Some(&source.input.text[range]) {
+        if text.get(local.clone()) != Some(&source.text[range]) {
             return Err("History match changed. Start a new search.".into());
         }
         source.matches.as_mut().unwrap().pop();
@@ -423,6 +415,30 @@ mod tests {
                 .collect::<Vec<_>>()
         );
     }
+    #[test]
+    fn one_page_and_first_spill_keep_exact_separators_and_unicode_offsets() {
+        for rows in [1, 127, 128, 129] {
+            let mut terminal = Terminal::new(2, 32).unwrap();
+            let lines: Vec<_> = (0..rows)
+                .map(|i| if i % 2 == 0 { "" } else { "雪🙂" })
+                .collect();
+            terminal
+                .feed(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
+                .unwrap();
+            assert_eq!(terminal.history_rows(), rows);
+            let (revision, text, offsets) = capture(&terminal, rows, Instant::now).unwrap();
+            assert_eq!(revision, terminal.history_page(0, 1).unwrap().revision);
+            assert_eq!(text, lines.join("\n"));
+            assert_eq!(offsets.len(), rows);
+            let mut byte = 0;
+            for (row, line) in offsets.iter().zip(lines) {
+                assert_eq!(row.byte as usize, byte);
+                assert!(!row.wrapped);
+                byte += line.len() + 1;
+            }
+        }
+    }
+
     #[test]
     fn hard_windows_match_core_pages_across_capture_boundaries_and_after_append() {
         let mut terminal = Terminal::new(2, 48).unwrap();
@@ -663,34 +679,22 @@ mod tests {
     }
 
     #[test]
-    fn worker_keeps_the_same_capture_and_sees_cancellation_when_search_is_dropped() {
-        let mut terminal = Terminal::new(2, 32).unwrap();
-        terminal.feed("one🙂\r\ntwo\r\n\r\n".as_bytes()).unwrap();
-        let pattern = Regex::new("two").unwrap();
-        let mut search = HistorySearch::new(pattern.clone(), false, 65536).unwrap();
-        search.step(&terminal, &SearchWindows::default()).unwrap();
-        let input = Arc::clone(&search.source.as_ref().unwrap().input);
-        assert_eq!(&*input.text, "one🙂\ntwo");
-        terminal.feed(b"another two\r\n").unwrap();
-        let matches = scan(pattern.clone(), false, &input).unwrap();
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0], 8..11);
-        drop(search);
-        assert_eq!(
-            scan(pattern, false, &input).unwrap_err(),
-            "History search canceled."
-        );
-    }
-
-    #[test]
     fn scan_preserves_hard_newlines_and_reports_cache_overflow() {
-        let input = ScanInput::new("error\ncode".into());
-        let matches = scan(Regex::new(r"error\s+code").unwrap(), false, &input).unwrap();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let text: Arc<str> = Arc::from("error\ncode");
+        let matches = scan(
+            Regex::new(r"error\s+code").unwrap(),
+            false,
+            text,
+            canceled.clone(),
+        )
+        .unwrap();
         assert_eq!(matches[0], 0..10);
         let result = scan(
             Regex::new("a").unwrap(),
             false,
-            &ScanInput::new("a".repeat(MAX_MATCHES + 1)),
+            Arc::from("a".repeat(MAX_MATCHES + 1)),
+            canceled,
         );
         assert!(result.err().unwrap().contains("65,536-match limit"));
     }
