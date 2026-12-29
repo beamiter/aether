@@ -167,6 +167,7 @@ impl SavedMatch {
     }
 }
 
+const HISTORY_CHANGED: &str = "History changed. Start a new search.";
 const MAX_NAVIGATION_BYTES: usize = 8 * 1024 * 1024;
 // Use only spare navigation space. Larger projections bypass the cache.
 const MAX_CACHED_PROJECTION_BYTES: usize = 256 * 1024;
@@ -219,6 +220,7 @@ enum SearchCursor {
     // The scanner consumed a hit we cannot retain. Never step past it
     // or report this truncated set as complete, even after a retry.
     Limited(&'static str),
+    Expired,
     Complete,
 }
 
@@ -490,6 +492,7 @@ impl HistorySearch {
             SearchCursor::Literal(search) => search.step(terminal)?,
             SearchCursor::Pattern(search) => search.step(terminal, &self.windows)?,
             SearchCursor::Limited(message) => return Err((*message).into()),
+            SearchCursor::Expired => return Err(HISTORY_CHANGED.into()),
             SearchCursor::Complete => return Ok(Target::End),
         };
         let found = match progress {
@@ -599,6 +602,32 @@ impl HistorySearch {
         Ok(Target::More { pending: false })
     }
 
+    /// Keep the query ID to reject stale restarts. Once a primary row is
+    /// lost, drop the scanner (canceling its worker) and all cached pages
+    /// even when the user never asks for another hit.
+    pub(crate) fn refresh_source(&mut self, terminal: &Terminal) -> bool {
+        if matches!(self.search, SearchCursor::Expired) {
+            return false;
+        }
+        let Some(source) = &self.source else {
+            return true;
+        };
+        let extent = terminal.history_extent();
+        if source.start == extent.start && extent.end >= source.end {
+            return true;
+        }
+        self.projection = None;
+        // The alternate screen hides primary history without evicting it.
+        if !terminal.alternate_screen_active() {
+            self.search = SearchCursor::Expired;
+            self.matches = Vec::new();
+            self.windows = SearchWindows::default();
+            self.retained_bytes = 0;
+            self.selected = None;
+        }
+        false
+    }
+
     pub(crate) fn navigate(
         &mut self,
         terminal: &Terminal,
@@ -627,12 +656,11 @@ impl HistorySearch {
         max_windows: usize,
     ) -> Result<HistorySearchResponse, String> {
         let id = self.id;
-        let extent = terminal.history_extent();
-        let source = self.source.get_or_insert_with(|| extent.clone());
-        if source.start != extent.start || extent.end < source.end {
-            self.projection = None;
-            return Err("History changed. Start a new search.".into());
+        if !self.refresh_source(terminal) {
+            return Err(HISTORY_CHANGED.into());
         }
+        let extent = terminal.history_extent();
+        self.source.get_or_insert_with(|| extent.clone());
         let target = self.target(terminal, extent.end, direction, max_windows)?;
         let complete = matches!(self.search, SearchCursor::Complete);
         let index = match target {
@@ -1016,6 +1044,74 @@ mod tests {
         assert!(search
             .navigate(&terminal, 1, None, SearchDirection::Newer, None)
             .is_err());
+    }
+
+    #[test]
+    fn primary_history_eviction_releases_search_buffers_but_alternate_screen_does_not() {
+        for regex in [false, true] {
+            for erase in [false, true] {
+                let mut terminal = Terminal::new(2, 32).unwrap();
+                terminal.feed(b"needle one\r\nneedle two\r\n\r\n").unwrap();
+                let owner = Attachment {
+                    session: "history".into(),
+                    epoch: 1,
+                    generation: 1,
+                };
+                let format = Some((owner, crate::protocol_v4::IMAGE_VERSION, true));
+                let mut search =
+                    HistorySearch::with_options(1, "needle".into(), true, regex).unwrap();
+                let HistorySearchResponse::Match {
+                    snapshot,
+                    start,
+                    end,
+                    ..
+                } = ready_with_projection(&mut search, &terminal, format.clone())
+                else {
+                    panic!("missing newest hit")
+                };
+                let revision = snapshot.revision.parse().unwrap();
+                let copy = |search: &HistorySearch, terminal: &Terminal| {
+                    search.copy_window(terminal, 1, 1, revision, start as u32, end as u32)
+                };
+                assert!(search.projection.is_some());
+                let saved = Arc::downgrade(&search.windows.pages[0].text);
+                terminal.feed(b"\x1b[?1049h").unwrap();
+                assert!(search.step(&terminal, 1, None).is_err());
+                assert!(copy(&search, &terminal).is_err());
+                assert!(saved.upgrade().is_some());
+                terminal.feed(b"\x1b[?1049l").unwrap();
+                assert_eq!(copy(&search, &terminal).unwrap(), "needle");
+                assert!(matches!(
+                    ready_with_projection(&mut search, &terminal, format),
+                    HistorySearchResponse::Match { position: 2, .. }
+                ));
+                if erase {
+                    terminal.feed(b"\x1b[3J").unwrap();
+                } else {
+                    terminal.set_history_row_limit(1);
+                }
+                for direction in [
+                    SearchDirection::Newer,
+                    SearchDirection::Older,
+                    SearchDirection::Oldest,
+                ] {
+                    assert_eq!(
+                        search
+                            .navigate(&terminal, 1, None, direction, None)
+                            .unwrap_err(),
+                        "History changed. Start a new search."
+                    );
+                }
+                assert!(copy(&search, &terminal).is_err());
+                assert!(saved.upgrade().is_none());
+                assert_eq!(search.matches.capacity(), 0);
+                assert_eq!(search.windows.pages.capacity(), 0);
+                assert!(search.windows.by_rows.is_empty());
+                assert_eq!(search.retained_bytes, 0);
+                assert!(search.selected.is_none());
+                assert!(search.projection.is_none());
+            }
+        }
     }
 
     #[test]

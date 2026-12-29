@@ -324,10 +324,11 @@ impl LiveBridge {
         if rows > MAX_PROJECTED_HISTORY_ROWS {
             return Err("Scrollback capacity exceeds the projected history limit.".into());
         }
-        self.session
-            .as_mut()
-            .ok_or("no session")?
-            .set_history_row_limit(rows);
+        let session = self.session.as_mut().ok_or("no session")?;
+        session.set_history_row_limit(rows);
+        if let Some(search) = &mut self.history_search {
+            search.refresh_source(session.terminal());
+        }
         Ok(())
     }
 
@@ -746,6 +747,9 @@ impl LiveBridge {
             }
         }
         if bytes != 0 {
+            if let Some(search) = &mut self.history_search {
+                search.refresh_source(session.terminal());
+            }
             // Remember readiness even if a different program takes over
             // and disables bracketed paste before the first key arrives.
             if self.first_editor_deadline.is_some() {
