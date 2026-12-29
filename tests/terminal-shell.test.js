@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installTerminalShell, paletteMatches} from '../web/terminal-shell.js';
 import {installShortcutSettings} from '../web/shortcut-settings.js';
+import {WALLPAPER_SCENES,wallpaperQuery} from '../web/wallpaper-scenes.js';
 
 function palette(actions, scopes = {}) {
   let composing = false;
@@ -1057,4 +1058,62 @@ test('palette ranks each eligible row once, preserving ties and live binding cha
   assert.equal(paletteMatches('logs',rows,keys)[0],rows[2]);
   assert.equal(paletteMatches('>view:1',rows,keys)[0],rows[1]);
   assert.deepEqual(paletteMatches('#view:1',rows,keys,{'#':()=>[]}),[]);
+});
+
+test('wallpaper scope lists only the catalog and matches English, Chinese and exact aliases without fuzzy fallthrough',()=>{
+ const scenes=WALLPAPER_SCENES.map(s=>({id:'wallpaper:'+s.id,label:`Wallpaper · ${s.name} · ${s.chinese}`}));
+ const controls=['toggle','motion','next','previous','show','hide'].map(id=>({id:'wallpaper:'+id,label:'Wallpaper '+id}));
+ const unrelated={id:'terminal:clear',label:'Wallpaper rainy unknown label'};
+ const actions=[unrelated,...controls,...scenes];
+ const match=q=>paletteMatches(q,actions,()=>[],{'#':()=>[{label:'Rain'}]}).map(a=>a.id);
+ assert.equal(scenes.length,12);
+ for(const q of ['wallpaper:','壁纸：','> WALLPAPER:   '])assert.deepEqual(match(q),scenes.map(s=>s.id),q);
+ for(const scene of WALLPAPER_SCENES){
+  for(const name of scene.names){
+   for(const q of [name,'wallpaper: '+name,'壁纸：'+name])assert.deepEqual(match(q),['wallpaper:'+scene.id],q);
+  }
+  assert.deepEqual(match(scene.name.toUpperCase()),['wallpaper:'+scene.id]);
+ }
+ assert.deepEqual(match('wallpaper:AuR'),['wallpaper:aura','wallpaper:aurora']);
+ assert.deepEqual(match('wallpaper:ora'),['wallpaper:aurora']);
+ assert.deepEqual(match('壁纸：花'),['wallpaper:sakura']);
+ assert.deepEqual(match('壁纸：海'),['wallpaper:ocean']);
+ for(const id of ['toggle','motion','next','previous','show','hide'])assert.deepEqual(match('WALLPAPER: '+id),['wallpaper:'+id]);
+ for(const q of ['wallpaper:unknown','壁纸：没有','wallpaper:rain nope','wallpaper:hide-all','wallpaper:aurora;clear'])assert.deepEqual(match(q),[],q);
+ assert.equal(wallpaperQuery('unrelated command'),null);
+ assert.equal(paletteMatches('#Rain',actions,()=>[],{'#':()=>[{label:'Rain'}]})[0].label,'Rain','tab scope remains literal');
+});
+
+test('named wallpaper activation keeps IME, cancel, availability and held-key ownership without starting any action on search',()=>{
+ let changes=[],enabled=true;
+ const actions=WALLPAPER_SCENES.map(s=>({id:'wallpaper:'+s.id,label:`Wallpaper · ${s.name} · ${s.chinese}`,
+  enabled:()=>enabled,run:()=>changes.push(s.id)}));
+ const ui=palette(actions);
+ ui.search('壁纸：极光');assert.equal(ui.buttons.length,1);assert.deepEqual(changes,[]);
+ ui.query.send('compositionstart');ui.enter();ui.buttons[0].click();assert.deepEqual(changes,[]);
+ ui.query.send('compositionend',{data:'极光'});
+ ui.setComposing(true);ui.enter();assert.deepEqual(changes,[]);ui.setComposing(false);
+ ui.dialog.send('keydown',{key:'Escape',target:ui.query});assert.deepEqual(changes,[]);
+ ui.doc.querySelector('#command-palette-open').click();ui.search('wallpaper:aurora');
+ enabled=false;ui.shell.refreshAvailability();ui.enter();assert.deepEqual(changes,[]);
+ enabled=true;ui.shell.refreshAvailability();ui.enter();assert.deepEqual(changes,['aurora']);
+ assert.equal(ui.press('Enter',{repeat:true}).defaultPrevented,true);
+ assert.deepEqual(changes,['aurora']);
+ assert(ui.shell.shortcuts().every(row=>row.keys.length===0||row.id==='ui:command_palette'));
+});
+
+test('current wallpaper detail updates while hidden and show/hide Chinese names stay distinct from toggle',()=>{
+ let selected='winter',visible=false,show=0,hide=0,toggle=0;
+ const action={id:'wallpaper:winter',label:'Wallpaper · Winter · 冬雪',
+  paletteDetail:()=>selected==='winter'?'Current · 当前'+(visible?'':' · Hidden / 已隐藏'):'',run(){}};
+ const ui=palette([action,{id:'wallpaper:show',label:'Show wallpaper',run(){show++;}},
+  {id:'wallpaper:hide',label:'Hide wallpaper',run(){hide++;}},
+  {id:'wallpaper:toggle',label:'Toggle workspace wallpaper',run(){toggle++;}}]);
+ ui.search('wallpaper:winter');
+ const hint=ui.buttons[0].children[0].children[0];
+ assert.match(hint.textContent,/Current.*Hidden/);
+ visible=true;ui.shell.refreshAvailability();assert.equal(hint.textContent,'Current · 当前');
+ selected='aurora';ui.shell.refreshAvailability();assert.equal(hint.hidden,true);
+ ui.search('显示壁纸');ui.enter();assert.equal(show,1);assert.equal(toggle,0);
+ ui.doc.querySelector('#command-palette-open').click();ui.search('隐藏壁纸');ui.enter();assert.equal(hide,1);assert.equal(toggle,0);
 });

@@ -2,6 +2,7 @@ import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {wallpaperQuery} from './wallpaper-scenes.js';
 
 // Use the same action objects and availability checks as keyboard shortcuts.
 // Only complete phrases can promote a command above a matching tab title.
@@ -35,7 +36,9 @@ const terminalAliases = new Map([
   ['font:zoom_out', '缩小字体', '减小字号', '字体缩小'],
   ['font:zoom_reset', '重置字体', '重置字号', '恢复字号'],
   ['edit:copy_directory', '复制当前目录', '复制工作目录', '复制目录'],
-  ['wallpaper:toggle', '切换壁纸', '切换工作区壁纸', '显示壁纸', '隐藏壁纸'],
+  ['wallpaper:toggle', '切换壁纸', '切换工作区壁纸'],
+  ['wallpaper:show', '显示壁纸'],
+  ['wallpaper:hide', '隐藏壁纸'],
   ['wallpaper:motion', '切换壁纸动画', '壁纸动画'],
   ['wallpaper:next', '下一张壁纸', '下一个壁纸'],
   ['wallpaper:previous', '上一张壁纸', '上一个壁纸'],
@@ -82,6 +85,10 @@ function paletteScore(label, lowerTerm, words, keys) {
   return 4;
 }
 
+function paletteDetail(action) {
+  return typeof action.paletteDetail === 'function' ? action.paletteDetail() : action.paletteDetail ?? '';
+}
+
 // Prefer exact words in labels and active bindings. Only fall back to a
 // subsequence when a normal search produced no results.
 export function paletteMatches(value, actions, keysFor, sources = {}) {
@@ -89,6 +96,8 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
   const prefix = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
   const term = raw.slice(prefix.length).trim();
   if (prefix && prefix !== '>' && prefix !== '#') return sources[prefix](term);
+  const scenes = prefix === '#' ? null : wallpaperQuery(term);
+  if (scenes !== null) return scenes.flatMap(id => actions.filter(action => action.id === id));
   const rows = prefix === '#' ? [] : [...actions];
   if (sources['#'] && (prefix === '#' || !prefix && term)) rows.push(...sources['#']());
   if (!term) return rows;
@@ -106,7 +115,7 @@ export function paletteMatches(value, actions, keysFor, sources = {}) {
     } else {
       const keys = keysFor(action);
       const label = action.label.toLowerCase();
-      const text = [label, action.paletteDetail ?? '', ...keys].join(' ').toLowerCase();
+      const text = [label, paletteDetail(action), ...keys].join(' ').toLowerCase();
       if (!words.every(word => text.includes(word))) continue;
       groups[1 + paletteScore(label, lowerTerm, words, keys)].push(action);
     }
@@ -219,15 +228,16 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   function updateAvailability({action, button, reason}, pass) {
     const unavailable = !!action.enabled && !action.enabled(pass);
+    const detail = paletteDetail(action);
     if (unavailable) {
       if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
       const message = action.unavailableReason?.() ?? 'Not available in this view.';
       if (reason.textContent !== message) reason.textContent = message;
     } else {
       if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
-      if (action.paletteDetail && reason.textContent !== action.paletteDetail) reason.textContent = action.paletteDetail;
+      if (detail && reason.textContent !== detail) reason.textContent = detail;
     }
-    const hideReason = !unavailable && !action.paletteDetail;
+    const hideReason = !unavailable && !detail;
     if (hideReason && reason.textContent) reason.textContent = '';
     if (reason.hidden !== hideReason) reason.hidden = hideReason;
     return !unavailable;

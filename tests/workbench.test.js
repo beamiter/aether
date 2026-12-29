@@ -797,6 +797,26 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
   paused.motionToggles[0].emit('change');
   assert.deepEqual(paused.writes.at(-1), ['aether.wallpaper-animation','0']);
   assert.equal(open('winter').motionToggles[0].checked, true);
+  const named = open('winter', '0', '0');
+  assert.deepEqual(named.controller.wallpaperState(),{theme:'winter',visible:false});
+  assert.equal(named.controller.selectWallpaper('not-a-scene'),null);
+  assert.deepEqual(named.writes,[]);
+  named.controller.setWallpaperVisible(true);
+  named.controller.setWallpaperVisible(true);
+  named.check('winter');
+  assert.equal(named.motionToggles[0].checked,false);
+  assert.deepEqual(named.writes,[['aether.workspace-wallpaper','1'],['aether.workspace-wallpaper','1']]);
+  assert.equal(named.controller.selectWallpaper('aurora'),'aurora');
+  named.check('aurora');
+  named.controller.setWallpaperVisible(false);
+  named.controller.setWallpaperVisible(false);
+  named.check('aurora',false);
+  assert.equal(named.motionToggles[0].checked,false);
+  assert.deepEqual(named.writes.slice(2),[['aether.welcome-theme','aurora'],['aether.workspace-wallpaper','1'],
+    ['aether.workspace-wallpaper','0'],['aether.workspace-wallpaper','0']]);
+  const restored = open('aurora','0','0');
+  assert.deepEqual(restored.controller.wallpaperState(),named.controller.wallpaperState());
+  assert.equal(restored.motionToggles[0].checked,false);
   const cycling = open('orbit','0');
   cycling.controller.cycleWallpaper(1);
   cycling.check('aura');

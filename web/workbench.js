@@ -187,6 +187,21 @@ export function installWelcomeThemes(document, {read, write}) {
     write(keepKey, wallpaper.hidden ? '0' : '1');
     return !wallpaper.hidden;
   };
+  setWallpaperPalette.wallpaperState = () => ({theme:selected, visible:!wallpaper.hidden});
+  setWallpaperPalette.setWallpaperVisible = visible => {
+    restore();
+    keep(visible === true);
+    write(keepKey, wallpaper.hidden ? '0' : '1');
+    return !wallpaper.hidden;
+  };
+  setWallpaperPalette.selectWallpaper = theme => {
+    // Unknown commands must not silently select the default scene.
+    if (!buttons.some(button => button.dataset.theme === theme)) return null;
+    select(theme, true);
+    keep(true);
+    write(keepKey, '1');
+    return theme;
+  };
   setWallpaperPalette.toggleWallpaperMotion = () => {
     setMotion(!motion);
     write(motionKey, motion ? '1' : '0');
@@ -524,6 +539,9 @@ export function installWorkbench(document, options) {
       dock.restore(allowed && !!invoke && read('aether.agent-workspace') !== '0');
     }, showTool, closeCenter, toggleChat, setWallpaperPalette,
     toggleWallpaper:()=>setWallpaperPalette?.toggleWallpaper(),
+    wallpaperState:()=>setWallpaperPalette?.wallpaperState(),
+    setWallpaperVisible:visible=>setWallpaperPalette?.setWallpaperVisible(visible),
+    selectWallpaper:theme=>setWallpaperPalette?.selectWallpaper(theme),
     toggleWallpaperMotion:()=>setWallpaperPalette?.toggleWallpaperMotion(),
     cycleWallpaper:step=>setWallpaperPalette?.cycleWallpaper(step), layout:layout.layout,
     setAlternateScreen:layout.setAlternateScreen,

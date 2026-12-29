@@ -78,6 +78,20 @@ Daylight's local clock still updates once per minute while the window is active.
 At dawn and dusk, the reflections of the sun and moon fade in and out
 on opposite sides of the lake.
 
+In the command palette (`Ctrl+Shift+P`), type `wallpaper:` or `壁纸：` to
+list all 12 scenes with their English and Chinese names, theme symbols and
+current choice. Type a name after the prefix to filter, such as `wallpaper:aur`
+or `壁纸：极光`. Parts inside names work too, such as `wallpaper:ora` or
+`壁纸：花`. Exact names also work on their own, including `RAIN`, `雨夜`
+and `雨幕`. Choosing a scene saves it and shows the workspace wallpaper while
+retaining the animation preference. Escape leaves the previous choice intact.
+An unknown name inside the wallpaper scope has no executable result.
+
+Use `wallpaper:show` / **Show wallpaper** (`显示壁纸`) or `wallpaper:hide` /
+**Hide wallpaper** (`隐藏壁纸`) to set visibility explicitly. Repeating either
+action preserves its state, scene and motion preference. The current scene
+remains marked in the palette even while hidden.
+
 The command palette also offers **Copy current directory**, **Toggle workspace
 wallpaper**, **Next wallpaper** and **Previous wallpaper**, even when the welcome
 screen is skipped. The wallpaper commands save the choice, and cycling enables

@@ -1,4 +1,5 @@
 import {noteWallpaperActivity} from './wallpaper.js';
+import {WALLPAPER_SCENES} from './wallpaper-scenes.js';
 import {directoryCopyAction} from './directory-copy.js';
 import {installCodexScroll} from './codex-scroll.js';
 import {createArtifactHitTest} from './codex-artifact-links.js';
@@ -5567,6 +5568,24 @@ const actions=[
   directoryCopy,
   {id:'wallpaper:toggle',label:'Toggle workspace wallpaper',
     run:()=>{status.textContent=workbench.toggleWallpaper()?'Workspace wallpaper enabled.':'Workspace wallpaper hidden.';}},
+  {id:'wallpaper:show',label:'Show wallpaper',
+    run:()=>{workbench.setWallpaperVisible(true);status.textContent='Workspace wallpaper enabled.';}},
+  {id:'wallpaper:hide',label:'Hide wallpaper',
+    run:()=>{workbench.setWallpaperVisible(false);status.textContent='Workspace wallpaper hidden.';}},
+  ...WALLPAPER_SCENES.map(scene=>{
+    const icon=document.querySelector(`.welcome-themes button[data-theme="${scene.id}"] svg`)?.cloneNode(true);
+    icon?.classList.add('ui-icon');
+    return {id:'wallpaper:'+scene.id,label:`Wallpaper · ${scene.name} · ${scene.chinese}`,
+      paletteIcon:icon,
+      paletteDetail:()=>{
+        const state=workbench.wallpaperState();
+        return state?.theme===scene.id?'Current wallpaper · 当前'+(state.visible?'':' · Hidden / 已隐藏'):'';
+      },
+      run:()=>{
+        if(workbench.selectWallpaper(scene.id))status.textContent=`Wallpaper: ${scene.name} · ${scene.chinese}`;
+      },
+    };
+  }),
   {id:'wallpaper:motion',label:'Toggle wallpaper animation',
     run:()=>{status.textContent=workbench.toggleWallpaperMotion()?'Wallpaper animation enabled.':'Wallpaper animation paused.';}},
   {id:'wallpaper:next',label:'Next wallpaper',

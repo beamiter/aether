@@ -147,10 +147,24 @@ ui:toggle_agent_workspace
 ui:toggle_sidebar
 ui:toggle_tabs
 vim9:open
+wallpaper:aura
+wallpaper:aurora
+wallpaper:christmas
+wallpaper:daylight
+wallpaper:dunes
+wallpaper:fireflies
+wallpaper:hide
+wallpaper:meteors
 wallpaper:motion
 wallpaper:next next_wallpaper
+wallpaper:ocean
+wallpaper:orbit
 wallpaper:previous previous_wallpaper
+wallpaper:rain
+wallpaper:sakura
+wallpaper:show
 wallpaper:toggle toggle_workspace_wallpaper
+wallpaper:winter
 workflow:open workflows_palette open_workflows
 workspace:api toggle_ai_panel open_ai_panel
 workspace:api_new
