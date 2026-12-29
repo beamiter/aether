@@ -1161,6 +1161,42 @@ function atlasModel(){
   return {...surface(true),textureInk:()=>textureInk,loseTexture(){texture.g.isContextLost=()=>true;}};
 }
 
+test('owned opaque small edits replace old ink without a preliminary clear',()=>{
+ const options={ownedOpaqueContext:true};
+ const base=smallPaintFrame({cols:28,rows:9,cursor_visible:false});
+ function edit(lines,two=false){
+  const rows=base.rows.slice(0,lines).map((row,index)=>{
+   const cells=row.slice();
+   cells[1]={...row[1],text:' ',background:'#332211'};
+   if(two){
+    cells[19]={...row[19],text:'界',width:2};
+    cells[20]={...row[20],text:' ',width:0,background:'#335577'};
+   }
+   return {index,cells};
+  });
+  return deltaFrom(base,{rows});
+ }
+ function check(next,scale,opts,paper){
+  const view=atlasModel(),reference=atlasModel();
+  if(paper)for(const h of [view,reference])setTerminalPaper(h.canvas,paper);
+  paint(view.canvas,base,scale,undefined,opts);
+  const clear=view.g.clearRect;
+  let clears=0;
+  view.g.clearRect=(...args)=>{clears++;clear(...args);};
+  paint(view.canvas,next,scale,undefined,opts);
+  paint(reference.canvas,next,scale);
+  assert.deepEqual(view.words(),reference.words(),'incremental pixels agree with a full draw');
+  return clears;
+ }
+ for(const scale of [1,2]){
+  for(const count of [1,3,7])assert.equal(check(edit(count),scale,options),0);
+  const split=edit(2,true);
+  assert.equal(check(split,scale,options),0);
+  assert.equal(check(split,scale,undefined),4,'shared canvas keeps each clear');
+  assert.equal(check(split,scale,options,'#112233'),4,'small wallpaper edits still clear old glyphs');
+ }
+});
+
 test('viewport translations clip either edge and replace the exposed dirty spans',()=>{
  const owner={session:'scroll',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',

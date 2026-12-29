@@ -1181,11 +1181,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const slots = batched || canvasAtlas ? plan.slots : null;
   const rasterized = mergeBackgrounds && !slots && paintTruecolor.withCoverage(canvas,g,frame,damage,scale,paper);
   // Only our explicitly owned context guarantees no outside clip. Integer
-  // background spans then replace or clear every damaged pixel in one pass.
-  const covered = !rasterized && !batched && options?.ownedOpaqueContext === true && !full && !copy &&
-    damage.length >= 8 && mergeBackgrounds && g.globalAlpha === 1 &&
-    g.globalCompositeOperation === 'source-over' && (!g.filter || g.filter === 'none') &&
-    !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY &&
+  // background spans then replace every damaged pixel, even for a tiny edit.
+  const backgroundBands = !rasterized && !batched && options?.ownedOpaqueContext === true && mergeBackgrounds &&
+    g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
+    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
+  // Keep the small-update clear for animated frames and for wallpaper,
+  // where clearing each transparent gap can cost more than one span.
+  const manySpans = damage.length >= 8;
+  const covered = backgroundBands && !full && !copy && (manySpans || (paper === undefined && !playback)) &&
     damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
   // Raster bands already replace every pixel. Shared Canvas callers keep
   // their arbitrary-clip-compatible clear even with neutral blend properties.
@@ -1208,19 +1211,15 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   }
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
-  const backgroundBands = !rasterized && !batched && options?.ownedOpaqueContext === true && mergeBackgrounds &&
-    g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
-    (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
   if (!rasterized && !batched)
     paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered,backgroundBands);
   if (!(rasterized && rasterized.completeInk)) {
     // Styled ink restores this actual outer alpha after each glyph. Atlas
     // textures keep their independent explicit alpha setup.
     const baseAlphaReady = !batched && g.globalAlpha === 1;
-    const stripBlits = canvasAtlas && (plan.warm || plan.tiles.length > 1) && options?.ownedOpaqueContext === true &&
-      mergeBackgrounds && baseAlphaReady && g.globalCompositeOperation === 'source-over' &&
-      (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
-    const useInkSpans = covered && !slots && !frame.selection;
+    const stripBlits = canvasAtlas && (plan.warm || plan.tiles.length > 1) && backgroundBands;
+    const boundedSpaces = covered && manySpans;
+    const useInkSpans = boundedSpaces && !slots && !frame.selection;
     for (const {y,first,last} of damage) {
       const row = frame.rows[y];
       if (useInkSpans && row[first]?.text === ' ' && paintPlainUnderlineSpan(g,row,first,last,y)) continue;
@@ -1260,7 +1259,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
             g.drawImage(source,left,top,width*columnsToDraw,height,x*cw,y*ch,cw*columnsToDraw,ch);
             x += columnsToDraw-1;
           } else if (!rasterized || !canRasterizeInk(row[x])) {
-            paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,covered,foregroundReady);
+            paintCellInk(g,row[x],x*cw,y*ch,true,baseAlphaReady,boundedSpaces,foregroundReady);
           }
         }
       } finally {
