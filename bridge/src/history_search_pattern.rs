@@ -205,7 +205,9 @@ fn scan(
 }
 
 struct Source {
+    // Validate against the original snapshot even after dropping outer rows.
     extent: Range<u64>,
+    first_row: u64,
     revision: u64,
     text: Arc<str>,
     row_offsets: Vec<RowStart>,
@@ -215,6 +217,53 @@ struct Source {
 }
 
 impl Source {
+    // A long log can have several hits in a tiny cluster. Once the worker
+    // has found all ranges, retain only the logical lines enclosing them.
+    // Bound both the copy and the work to rebase ranges on the RPC thread.
+    fn compact(&mut self, matches: &mut [CachedMatch]) {
+        const BUDGET: usize = 64 * 1024;
+        let bytes = |text: usize, rows: &[RowStart]| text + std::mem::size_of_val(rows);
+        let original = bytes(self.text.len(), &self.row_offsets);
+        if matches.len() < 2 || original <= BUDGET || std::mem::size_of_val(matches) > BUDGET {
+            return;
+        }
+        // Starts are ordered. Ranges may overlap. Include the row after a
+        // matched hard newline and never slice through a soft wrap.
+        let start = matches[0].start;
+        let end = matches.iter().map(|m| m.end).max().unwrap();
+        let mut first = self.row_offsets.partition_point(|row| row.byte <= start) - 1;
+        while first > 0 && self.row_offsets[first - 1].wrapped {
+            first -= 1;
+        }
+        let mut after = self.row_offsets.partition_point(|row| row.byte <= end);
+        while after < self.row_offsets.len() && self.row_offsets[after - 1].wrapped {
+            after += 1;
+        }
+        let rows = &self.row_offsets[first..after];
+        let base = rows[0].byte;
+        let limit = self
+            .row_offsets
+            .get(after)
+            .map_or(self.text.len(), |row| row.byte as usize - 1);
+        let kept = bytes(limit - base as usize, rows);
+        if kept > BUDGET || original - kept < BUDGET {
+            return;
+        }
+        self.text = Arc::from(&self.text[base as usize..limit]);
+        self.row_offsets = rows
+            .iter()
+            .map(|row| RowStart {
+                byte: row.byte - base,
+                wrapped: row.wrapped,
+            })
+            .collect();
+        self.first_row += first as u64;
+        for hit in matches {
+            hit.start -= base;
+            hit.end -= base;
+        }
+    }
+
     // Row starts are the core's copy boundaries *after* trimming. A hard
     // break contributes one separator outside this window. A soft break
     // contributes none, but its trailing padding may have been trimmed by
@@ -306,6 +355,7 @@ impl HistorySearch {
                 .map_err(|error| format!("Unable to start history search: {error}"))?;
             self.source = Some(Source {
                 extent: extent.clone(),
+                first_row: extent.start,
                 revision,
                 text,
                 row_offsets,
@@ -327,7 +377,10 @@ impl HistorySearch {
                 }
             };
             match result {
-                Ok(matches) => source.matches = Some(matches),
+                Ok(mut matches) => {
+                    source.compact(&mut matches);
+                    source.matches = Some(matches);
+                }
                 Err(error) => {
                     // The worker sends exactly one result. Preserve its refusal
                     // for this query, but release the capture and row index.
@@ -363,9 +416,8 @@ impl HistorySearch {
                 "History match exceeds its 128-row display limit. Refine the expression.".into(),
             );
         }
-        let newer_rows = (extent.end - source.extent.end) as usize;
-        let offset = source.row_offsets.len() - last - 1 + newer_rows;
-        let key = (source.extent.start + first as u64, row_count);
+        let offset = (extent.end - source.first_row) as usize - last - 1;
+        let key = (source.first_row + first as u64, row_count);
         let text = if let Some(id) = windows.index(key) {
             Arc::clone(&windows.pages[id as usize].text)
         } else if let Some(window) = source.captured_window(first, last) {
@@ -388,7 +440,7 @@ impl HistorySearch {
         Ok(HistorySearchProgress::Match(HistoryMatch {
             revision: source.revision,
             offset,
-            total_rows: source.row_offsets.len() + newer_rows,
+            total_rows: (extent.end - extent.start) as usize,
             row_count,
             text,
             range: local,
@@ -592,6 +644,63 @@ mod tests {
     }
 
     #[test]
+    fn clustered_matches_release_unrelated_lines_and_keep_absolute_coordinates() {
+        let pattern = Regex::new(r"needle\n").unwrap();
+        for prefix in [0, 1200, 2400] {
+            let mut terminal = Terminal::new(2, 32).unwrap();
+            terminal.set_history_row_limit(4096);
+            let filler = b"ordinary output record\r\n";
+            terminal.feed(&filler.repeat(prefix)).unwrap();
+            terminal
+                .feed("🙂 needle\r\nfirst\r\nsecond needle\r\nlast\r\n".as_bytes())
+                .unwrap();
+            terminal.feed(&filler.repeat(2400 - prefix)).unwrap();
+            terminal.feed(b"\r\n").unwrap();
+            assert_eq!(terminal.history_rows(), 2404);
+            let mut search = HistorySearch::new(pattern.clone(), false, 65536).unwrap();
+            for (row, expected) in [
+                (prefix + 2, "second needle\nlast"),
+                (prefix, "🙂 needle\nfirst"),
+            ] {
+                let HistorySearchProgress::Match(hit) = ready(&mut search, &terminal) else {
+                    panic!("missing clustered result")
+                };
+                assert_eq!(&*hit.text, expected);
+                assert_eq!(&hit.text[hit.range], "needle\n");
+                assert_eq!(hit.total_rows, terminal.history_rows());
+                assert_eq!(hit.offset, terminal.history_rows() - row - 2);
+                let source = search.source.as_ref().unwrap();
+                assert_eq!(source.row_offsets.len(), 4);
+                assert_eq!(&*source.text, "🙂 needle\nfirst\nsecond needle\nlast");
+                terminal.feed(b"appended needle\r\n").unwrap();
+            }
+            assert!(matches!(
+                ready(&mut search, &terminal),
+                HistorySearchProgress::End
+            ));
+        }
+    }
+
+    #[test]
+    fn clustered_soft_wrap_keeps_its_complete_logical_line_and_expiry_guard() {
+        let mut terminal = Terminal::new(2, 8).unwrap();
+        terminal.set_history_row_limit(10000);
+        terminal.feed(&b"plain\r\n".repeat(6000)).unwrap();
+        terminal.feed(b"12345678abc abc\r\n\r\n").unwrap();
+        let mut search = HistorySearch::new(Regex::new("abc").unwrap(), false, 65536).unwrap();
+        let HistorySearchProgress::Match(hit) = ready(&mut search, &terminal) else {
+            panic!("missing wrapped result")
+        };
+        assert_eq!(&*hit.text, "abc abc");
+        assert_eq!(hit.range, 4..7);
+        let source = search.source.as_ref().unwrap();
+        assert_eq!(source.row_offsets.len(), 2);
+        assert_eq!(&*source.text, "12345678abc abc");
+        terminal.set_history_row_limit(6001);
+        assert!(search.step(&terminal, &SearchWindows::default()).is_err());
+    }
+
+    #[test]
     fn regex_capture_reaches_older_than1024_rows_with_core_bounded_pages() {
         let mut terminal = Terminal::new(2, 32).unwrap();
         terminal.set_history_row_limit(4096);
@@ -723,6 +832,7 @@ mod tests {
             let retained = Arc::downgrade(&text);
             search.source = Some(Source {
                 extent: terminal.history_extent(),
+                first_row: terminal.history_extent().start,
                 revision,
                 text,
                 row_offsets,
