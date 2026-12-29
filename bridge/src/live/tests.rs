@@ -1909,6 +1909,50 @@ fn lifecycle_epoch_and_one_flight() {
     close_shell_fixture(&mut bridge, next);
 }
 #[test]
+fn shrinking_a_quiet_terminal_releases_search_pages_only_on_history_eviction() {
+    let argv = [
+        "/bin/sh",
+        "-c",
+        "printf '%s\\n' needle second third fourth fifth; read -r line",
+    ]
+    .map(std::ffi::OsString::from);
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_prepared_editor(4, 40, &argv, std::path::Path::new("/"), &[])
+        .unwrap();
+    bridge.set_history_row_limit(3).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while bridge.session.as_ref().unwrap().terminal().history_rows() < 2 {
+        assert!(bridge.pump_attached_io(epoch).unwrap());
+        assert!(Instant::now() < deadline, "history did not arrive");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let request = HistorySearchRequest {
+        id: 1,
+        query: "needle".into(),
+        restart: true,
+        match_case: true,
+        regex: false,
+        whole_word: false,
+        direction: crate::history_search::SearchDirection::Older,
+        reuse_page: None,
+    };
+    let hit = bridge
+        .search_history(epoch, request, SnapshotFormat::ChannelImages)
+        .unwrap();
+    assert!(matches!(hit, HistorySearchResponse::Match { .. }));
+    let page = bridge.history_search.as_ref().unwrap().first_page_weak();
+
+    // Each shrink archives one more row. No poll or navigation may be
+    // needed to release the page when the second shrink displaces needle.
+    bridge.resize(epoch, 3, 40).unwrap();
+    assert!(page.upgrade().is_some());
+    bridge.resize(epoch, 2, 40).unwrap();
+    assert!(page.upgrade().is_none());
+    close_shell_fixture(&mut bridge, epoch);
+}
+
+#[test]
 fn local_history_compact_offsets_are_opt_in_for_pagination_and_each_search_request() {
     use std::ffi::OsString;
     let argv = ["/bin/sh", "-c", "printf '%s\r\n' 'needle needle abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz' tail tail tail"].map(OsString::from);

@@ -1996,6 +1996,11 @@ impl LiveBridge {
         // Same-grid pixel changes are ordered by the renderer's measurement updates.
         let pixels = pixels.filter(|_| changed).map(ViewportPixels::native);
         session.resize_with_window_pixels(rows, cols, pixels)?;
+        // Shrinking the grid can evict primary history even if the child
+        // never writes again after the resize.
+        if let Some(search) = &mut self.history_search {
+            search.refresh_source(session.terminal());
+        }
         if changed {
             self.mouse.retire();
             let now = Instant::now();

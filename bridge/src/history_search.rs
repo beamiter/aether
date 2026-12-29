@@ -284,6 +284,11 @@ fn compile_pattern(request: &HistorySearchRequest) -> Result<regex::Regex, Strin
 
 impl HistorySearch {
     #[cfg(test)]
+    pub(crate) fn first_page_weak(&self) -> std::sync::Weak<str> {
+        Arc::downgrade(&self.windows.pages[0].text)
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(id: u32, query: String) -> Result<Self, String> {
         Self::with_options(id, query, true, false)
     }
