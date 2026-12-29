@@ -768,6 +768,7 @@ function renderLocationLabel(text,editor){
   row.className='editor-location';
   brand.textContent='JVide ';
   marker.className='editor-marker';
+  if(editor.mark==='+'||editor.mark==='*'||editor.mark==='SH*')marker.dataset.unsaved=editor.mark;
   row.append(brand);row.append(marker);
   if(editor.shell){
     marker.dataset.shell=editor.mark;

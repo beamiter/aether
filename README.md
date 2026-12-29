@@ -2407,6 +2407,9 @@ desktop window switcher also show that label, for example
 `Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
 the left to keep the status marker and filename ending visible. As space
 gets tight, the toolbar drops the JVide prefix or shows Git as an icon.
+An underline in the theme accent color highlights unsaved changes on
+`[+]`, `[*]` and `[SH*]`. Narrow toolbars can show just `+` or `*` beside
+the filename ending.
 Hover over the filename to see the full public title, the meaning of its
 marker and the shell directory. Screen readers get the filename and status
 in words. Very narrow toolbars hide the label to keep controls accessible.

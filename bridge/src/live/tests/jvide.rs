@@ -17,6 +17,48 @@ fn wait_title(bridge: &mut LiveBridge, epoch: u32, expected: &str) {
     }
 }
 
+// Click the painted control on the requested panel. A title can arrive
+// before the status row, and a wide glyph still occupies two wire cells.
+fn click_bar(bridge: &mut LiveBridge, epoch: u32, panel: &str, position: &str, button: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let glyph = button.trim_start_matches('[').chars().next().unwrap();
+    let mut target = None;
+    let (row, col, view) = loop {
+        if let Some(frame) = bridge.poll(epoch).unwrap() {
+            bridge.acknowledge(epoch, frame.revision).unwrap();
+            target = frame.rows.iter().enumerate().find_map(|(row, cells)| {
+                let text: String = cells
+                    .iter()
+                    .filter(|cell| cell.width != 0)
+                    .map(|cell| cell.text.as_str())
+                    .collect();
+                if !text.contains(panel) || !text.contains(position) || !text.contains(button) {
+                    return None;
+                }
+                let col = cells.iter().position(|cell| cell.text.starts_with(glyph))?;
+                Some((row, col))
+            });
+        }
+        if let (Some((row, col)), Some(view)) = (target, bridge.mouse_view(epoch).unwrap()) {
+            break (row, col, serde_json::to_value(view).unwrap());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing clickable {panel} {position} {button}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    for kind in ["press", "release"] {
+        let report = serde_json::from_value(serde_json::json!({
+            "layout": view["layout"], "revision": view["revision"],
+            "generation": view["generation"], "row": row, "col": col,
+            "kind": kind, "button": "left", "alt": false, "ctrl": false,
+        }))
+        .unwrap();
+        assert!(bridge.mouse(epoch, report).unwrap(), "{kind} on {button}");
+    }
+}
+
 #[test]
 fn desktop_title_offer_and_stack_round_trip_on_both_shell_paths() {
     for custom in [false, true] {
@@ -143,7 +185,7 @@ fn desktop_jvide_focus_edit_save_and_return() {
     std::fs::write(home.path().join("test.txt"), "one\n").unwrap();
     std::fs::write(
         home.path().join(".vimrc.before"),
-        "set t_u7= t_RV= t_RF= t_RB=\n",
+        "set t_u7= t_RV= t_RF= t_RB= mousetime=0\n",
     )
     .unwrap();
     let env = [
@@ -196,14 +238,13 @@ fn desktop_jvide_focus_edit_save_and_return() {
     bridge
         .write(
             epoch,
-            b":call writefile([&background], 'background.txt')\r:write\r",
+            b":call writefile([&background, exists('##KeyInputPre')], 'vim.txt')\r:write\r",
         )
         .unwrap();
     wait_title(&mut bridge, epoch, "JVide · test.txt");
-    assert_eq!(
-        std::fs::read_to_string(home.path().join("background.txt")).unwrap(),
-        "light\n"
-    );
+    let probe = std::fs::read_to_string(home.path().join("vim.txt")).unwrap();
+    let (background, key_input) = probe.trim_end().split_once('\n').unwrap();
+    assert_eq!(background, "light");
     assert_eq!(
         std::fs::read_to_string(home.path().join("test.txt")).unwrap(),
         "changed outside!\n"
@@ -222,9 +263,21 @@ fn desktop_jvide_focus_edit_save_and_return() {
         &mut bridge,
         epoch,
         b"printf '%s\\n' 'test.txt:1:2: error: first' 'preview.txt:1:1: warning: next' \
-          | \"$JVIDE_ROOT/utils/jvide\" --diagnostics -\n",
+          | VIMRC_SKIP_PLUGINS=0 \"$JVIDE_ROOT/utils/jvide\" --diagnostics -\n",
     );
     wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
+    // Older Vim 9.1 builds without KeyInputPre retain the keyboard guide.
+    if key_input == "1" {
+        click_bar(&mut bridge, epoch, "终端诊断", "1/2", "›");
+        wait_title(&mut bridge, epoch, "JVide [W] · preview.txt");
+        click_bar(&mut bridge, epoch, "终端诊断", "2/2", "‹");
+        wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
+        click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[日志]");
+        wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
+        click_bar(&mut bridge, epoch, "构建日志", "1/2", "›");
+        click_bar(&mut bridge, epoch, "构建日志", "2/2", "[返回]");
+        wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
+    }
     write_owned_line(&mut bridge, epoch, b":JVideBuildLog\r");
     wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
     bridge.write(epoch, b"\x17j").unwrap();

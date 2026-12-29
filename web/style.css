@@ -1759,6 +1759,9 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #terminal-location .editor-location {display: flex; white-space: pre; color: var(--ui-text);}
 #terminal-location .editor-location > :not(.editor-file) {flex: none; color: var(--accent);}
 #terminal-location .editor-marker {font-weight: 700;}
+#terminal-location .editor-marker[data-shell="SH"] {color: var(--ui-text);}
+/* A second cue for unsaved edits without taking space from the filename. */
+#terminal-location .editor-marker[data-unsaved] {box-shadow: inset 0 -2px currentColor;}
 #terminal-location .editor-marker[data-diagnostic="E"] {color: var(--failure);}
 #terminal-location .editor-marker[data-diagnostic="W"] {color: var(--warning);}
 /* Keep the marker and suffix together as Git, panes and tools resize the slot. */
@@ -1776,6 +1779,11 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   }
 }
 @container editor (width < 11ch) {
+  #terminal-location .editor-marker[data-unsaved]:not([data-shell]) {font-size: 0;}
+  #terminal-location .editor-marker[data-unsaved]:not([data-shell])::before {
+    content: attr(data-unsaved) " ";
+    font-size: .9rem;
+  }
   #terminal-location .editor-marker[data-diagnostic] {font-size: 0;}
   #terminal-location .editor-marker[data-diagnostic]::before {
     content: attr(data-diagnostic) " ";
