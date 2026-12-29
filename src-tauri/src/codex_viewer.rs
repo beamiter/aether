@@ -14,6 +14,8 @@ use std::{
 };
 use tauri::Manager;
 
+mod line_numbers;
+
 const PANEL: &str = "aether-codex-document";
 
 pub(crate) fn present<R: tauri::Runtime>(
@@ -85,6 +87,7 @@ struct Reader {
     open_error: gtk::Label,
     pending_open: RefCell<Option<codex_document::OpenRequest>>,
     mode: gtk::ToggleButton,
+    numbers: gtk::ToggleButton,
     content: RefCell<Option<View>>,
     status: gtk::Label,
     navigation: Cell<Navigation>,
@@ -100,6 +103,7 @@ enum Command {
     Last,
     Jump,
     GoToLine,
+    ToggleNumbers,
     NextMatch,
     PreviousMatch,
     ToggleCase,
@@ -138,6 +142,7 @@ fn shortcut(
         (key::b | key::B, gdk::ModifierType::CONTROL_MASK) if bar == Bar::Find => {
             Some(Command::ToggleWord)
         }
+        (key::l | key::L, gdk::ModifierType::CONTROL_MASK) => Some(Command::ToggleNumbers),
         (key::g | key::G, gdk::ModifierType::CONTROL_MASK) => Some(Command::GoToLine),
         (key::f | key::F, gdk::ModifierType::CONTROL_MASK) => Some(Command::Find),
         (key::o | key::O, gdk::ModifierType::CONTROL_MASK) => Some(Command::Open),
@@ -455,11 +460,17 @@ impl Reader {
         let refresh = action("view-refresh-symbolic", "Reload file (Ctrl+R)");
         let find = action("edit-find-symbolic", "Find on this page (Ctrl+F)");
         let line = LineJump::new();
+        let numbers = gtk::ToggleButton::with_label("Lines");
+        numbers.set_tooltip_text(Some(
+            "Line numbers (Ctrl+L) · Click a number to select a line · Shift+click to extend",
+        ));
+        numbers.set_focus_on_click(false);
         header.pack_start(&name, true, true, 0);
         header.pack_end(&dismiss, false, false, 0);
         header.pack_end(&refresh, false, false, 0);
         header.pack_end(&find, false, false, 0);
         header.pack_end(&line.button, false, false, 0);
+        header.pack_end(&numbers, false, false, 0);
         panel.pack_start(&header, false, false, 0);
 
         let status = gtk::Label::new(None);
@@ -573,11 +584,20 @@ impl Reader {
             open_error,
             pending_open: RefCell::new(None),
             mode,
+            numbers,
             content: RefCell::new(None),
             status,
             navigation: Cell::default(),
             page_edited: Cell::new(false),
             submit_on_load: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.numbers.connect_toggled(move |button| {
+            if let Some(reader) = weak.upgrade() {
+                if let Some(View::Text(view)) = reader.content.borrow().as_ref() {
+                    line_numbers::set_visible(view, button.is_active());
+                }
+            }
         });
         let weak = Rc::downgrade(&reader);
         reader.mode.connect_toggled(move |button| {
@@ -729,6 +749,7 @@ impl Reader {
         reader.find_row.hide();
         reader.find.hide();
         reader.mode.hide();
+        reader.numbers.hide();
         reader.previous.hide();
         reader.next.hide();
         reader.page_input.hide();
@@ -773,6 +794,9 @@ impl Reader {
     fn command(self: &Rc<Self>, command: Command) {
         let navigation = self.navigation.get();
         match command {
+            Command::ToggleNumbers if self.numbers.is_mapped() => {
+                self.numbers.set_active(!self.numbers.is_active());
+            }
             Command::GoToLine if navigation.target.is_none() => {
                 if let Some(buffer) = self.text_buffer() {
                     if self.find_row.is_visible() {
@@ -1127,13 +1151,17 @@ impl Reader {
         self.mode.show();
         view.configure(self.mode.is_active());
         match &view {
-            View::Text(widget) => self.scroll.add(widget),
+            View::Text(widget) => {
+                line_numbers::set_visible(widget, self.numbers.is_active());
+                self.scroll.add(widget);
+            }
             View::Image(area, ..) => self.scroll.add(area),
         }
         self.content.replace(Some(view));
         self.scroll.show_all();
         self.scroll.vadjustment().set_value(0.);
         self.scroll.hadjustment().set_value(0.);
+        self.numbers.set_visible(!image);
         self.line.button.set_visible(!image);
         self.find.set_visible(!image);
         self.search.replace(PageSearch::default());
@@ -1166,6 +1194,7 @@ impl View {
                     buffer.set_text(&text);
                     buffer.place_cursor(&buffer.start_iter());
                 }
+                line_numbers::install(&view);
                 Self::Text(view)
             }
             Content::Image {
@@ -1475,6 +1504,7 @@ mod tests {
             (key::KP_End, alt, Command::Last),
             (key::o, ctrl, Command::Open),
             (key::f, ctrl, Command::Find),
+            (key::l, ctrl, Command::ToggleNumbers),
             (key::g, ctrl, Command::GoToLine),
             (key::R, ctrl, Command::Reload),
             (key::Escape, Mods::empty(), Command::Close),
@@ -1491,6 +1521,7 @@ mod tests {
             key::o,
             key::j,
             key::g,
+            key::l,
         ] {
             assert_eq!(shortcut(key, Mods::empty(), true, Bar::Closed), None);
             assert_eq!(shortcut(key, Mods::SHIFT_MASK, true, Bar::Closed), None);
@@ -1547,6 +1578,11 @@ mod tests {
             assert_eq!(buffer.cursor_position(), offset);
             line.show(&buffer);
         }
+        line_numbers::check_selection(&buffer);
+        line_numbers::set_visible(view, true);
+        assert!(view.border_window_size(gtk::TextWindowType::Left) > 0);
+        line_numbers::set_visible(view, false);
+        assert_eq!(view.border_window_size(gtk::TextWindowType::Left), 0);
         let image = View::new(Content::Image {
             width: 8,
             height: 4,
