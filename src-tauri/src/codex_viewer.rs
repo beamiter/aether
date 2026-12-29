@@ -1666,6 +1666,13 @@ mod tests {
         assert_eq!(next.area.size_request(), (-1, -1));
         next.apply(Zoom::Actual, &scroll, None);
         assert_eq!(next.area.size_request(), (9, 7));
+
+        let square = image_zoom::Snapshot::new(8, 8, vec![0; 8 * 8 * 4]);
+        square.set(Some(100));
+        square.drag.begin(&square.area, (2., 3.));
+        square.rotate(image_zoom::Turn::Right, &scroll);
+        assert_eq!(square.area.size_request(), (8, 8));
+        assert!(!square.drag.finish(&square.area));
     }
 
     #[test]

@@ -15,6 +15,26 @@ fn cursor(area: &gtk::DrawingArea, icon: &str) {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Drag {
+    origin: Cell<Option<(f64, f64)>>,
+}
+
+impl Drag {
+    pub fn begin(&self, area: &gtk::DrawingArea, origin: (f64, f64)) {
+        self.origin.set(Some(origin));
+        cursor(area, "grabbing");
+    }
+
+    pub fn finish(&self, area: &gtk::DrawingArea) -> bool {
+        if self.origin.take().is_none() {
+            return false;
+        }
+        cursor(area, "grab");
+        true
+    }
+}
+
 pub(super) fn bind(reader: &Rc<Reader>, pic: &Snapshot) {
     use gdk::{EventMask, EventType, ModifierType};
     let area = &pic.area;
@@ -27,7 +47,7 @@ pub(super) fn bind(reader: &Rc<Reader>, pic: &Snapshot) {
     );
     // Root coordinates stay fixed as the drawing area moves underneath the
     // pointer. GTK's implicit grab keeps motion flowing outside the image.
-    let drag = Rc::new(Cell::new(None::<(f64, f64)>));
+    let drag = pic.drag.clone();
     let weak = Rc::downgrade(reader);
     let start = drag.clone();
     area.connect_button_press_event(move |area, event| {
@@ -41,15 +61,17 @@ pub(super) fn bind(reader: &Rc<Reader>, pic: &Snapshot) {
         }
         reader.scroll.grab_focus();
         if event.event_type() == EventType::DoubleButtonPress {
-            start.set(None);
+            start.finish(area);
             reader.zoom_at(Zoom::DoubleClick, Some(event.position()));
         } else if event.event_type() == EventType::ButtonPress && scrollable(&reader.scroll) {
             let (x, y) = event.root();
-            start.set(Some((
-                x + reader.scroll.hadjustment().value(),
-                y + reader.scroll.vadjustment().value(),
-            )));
-            cursor(area, "grabbing");
+            start.begin(
+                area,
+                (
+                    x + reader.scroll.hadjustment().value(),
+                    y + reader.scroll.vadjustment().value(),
+                ),
+            );
         }
         Propagation::Stop
     });
@@ -57,7 +79,7 @@ pub(super) fn bind(reader: &Rc<Reader>, pic: &Snapshot) {
     let weak = Rc::downgrade(reader);
     let motion = drag.clone();
     area.connect_motion_notify_event(move |_, event| {
-        let (Some((x, y)), Some(reader)) = (motion.get(), weak.upgrade()) else {
+        let (Some((x, y)), Some(reader)) = (motion.origin.get(), weak.upgrade()) else {
             return Propagation::Proceed;
         };
         let (px, py) = event.root();
@@ -68,22 +90,19 @@ pub(super) fn bind(reader: &Rc<Reader>, pic: &Snapshot) {
 
     let end = drag.clone();
     area.connect_button_release_event(move |area, event| {
-        if event.button() == 1 && end.take().is_some() {
-            cursor(area, "grab");
+        if event.button() == 1 && end.finish(area) {
             return Propagation::Stop;
         }
         Propagation::Proceed
     });
     let cancel = drag.clone();
     area.connect_grab_broken_event(move |area, _| {
-        if cancel.take().is_some() {
-            cursor(area, "grab");
-        }
+        cancel.finish(area);
         Propagation::Proceed
     });
     let weak = Rc::downgrade(reader);
     area.connect_size_allocate(move |area, _| {
-        drag.set(None);
+        drag.origin.set(None);
         if let Some(reader) = weak.upgrade() {
             cursor(
                 area,

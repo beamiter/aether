@@ -190,6 +190,7 @@ impl Controls {
 
 pub(super) struct Snapshot {
     pub area: gtk::DrawingArea,
+    pub drag: Rc<super::image_pointer::Drag>,
     width: i32,
     height: i32,
     rotation: Rc<Cell<Rotation>>,
@@ -320,6 +321,7 @@ impl Snapshot {
         });
         Self {
             area,
+            drag: Rc::default(),
             width,
             height,
             rotation,
@@ -355,6 +357,9 @@ impl Snapshot {
     }
 
     pub fn set(&self, percent: Option<u16>) {
+        // Any transform invalidates the drag origin, even if the canvas
+        // keeps its size (for example, rotating a square snapshot).
+        self.drag.finish(&self.area);
         self.percent.set(percent);
         let size = |n: i32| percent.map_or(-1, |p| (n * i32::from(p) + 99) / 100);
         let (width, height) = self.dimensions();
