@@ -5059,7 +5059,7 @@ globalThis.addEventListener?.('resize',()=>{
 document.addEventListener('aether-shell-editor',event=>{
   const {session,opened,error,preview}=event.detail;
   if(typeof preview==='string'){
-    previewNotice.show(session,preview);
+    previewNotice.show(event.detail);
     return;
   }
   const source=session===owner?.session&&sshSession===null&&!changingTab;

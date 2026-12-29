@@ -32,6 +32,40 @@ pub(crate) enum Notice {
         session: String,
         preview: &'static str,
     },
+    #[cfg(target_os = "linux")]
+    PreviewWait {
+        #[serde(flatten)]
+        owner: crate::Attachment,
+        wait_id: u32,
+        preview: &'static str,
+    },
+}
+
+// The wait belongs to one native receipt, including its cancellation paths.
+// A later error or unrelated notification must survive its cleanup.
+#[cfg(target_os = "linux")]
+pub(crate) struct PreviewWait {
+    stream: Channel<Notice>,
+    owner: crate::Attachment,
+    id: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl PreviewWait {
+    fn send(&self, preview: &'static str) {
+        let _ = self.stream.send(Notice::PreviewWait {
+            owner: self.owner.clone(),
+            wait_id: self.id,
+            preview,
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PreviewWait {
+    fn drop(&mut self) {
+        self.send("");
+    }
 }
 
 #[derive(Default)]
@@ -161,6 +195,19 @@ impl TerminalHost {
     pub(crate) fn preview_notice(&self, session: String, preview: &'static str) {
         let _ = self.stream.send(Notice::Preview { session, preview });
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn preview_wait(&self, owner: &crate::Attachment) -> PreviewWait {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let wait = PreviewWait {
+            stream: self.stream.clone(),
+            owner: owner.clone(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+        };
+        wait.send("Waiting for Codex to confirm the file path…");
+        wait
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -237,6 +284,37 @@ mod tests {
             serde_json::to_value(notice).unwrap(),
             serde_json::json!({"session":"tab","preview":"Code copied."}),
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn dropping_a_preview_wait_clears_only_that_receipt() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let host = TerminalHost {
+            workbench: std::sync::Weak::new(),
+            stream: Channel::new(move |body| {
+                tx.send(body).unwrap();
+                Ok(())
+            }),
+        };
+        let owner = crate::Attachment {
+            session: "tab".into(),
+            epoch: 4,
+            generation: 7,
+        };
+        let wait = host.preview_wait(&owner);
+        let id = wait.id;
+        drop(wait);
+        for text in ["Waiting for Codex to confirm the file path…", ""] {
+            let tauri::ipc::InvokeResponseBody::Json(body) = rx.try_recv().unwrap() else {
+                panic!("expected JSON");
+            };
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"session":"tab","epoch":4,"generation":7,"wait_id":id,"preview":text}),
+            );
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

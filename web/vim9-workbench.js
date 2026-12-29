@@ -51,20 +51,31 @@ export function vimInputLayers(input, preedit) {
 // Feedback for native Codex shortcuts belongs to the originating attachment.
 // Keep it out of the status bar so long help text wraps without resizing the PTY.
 export function createPreviewNotice(node, getOwner) {
-  let source = null, timer = null;
+  let source = null, timer = null, waiting = null;
   function clear() {
     clearTimeout(timer);
-    source = timer = null;
+    source = timer = waiting = null;
     node.textContent = '';
   }
   return {
-    show(session, message) {
+    show({session, preview: message, wait_id: id = null, epoch, generation}) {
       const owner = getOwner();
-      if (!owner || owner.session !== session || typeof message !== 'string' || !message) return;
+      if (!owner || owner.session !== session || typeof message !== 'string') return;
+      if (id !== null) {
+        if (owner.epoch !== epoch || owner.generation !== generation) return;
+        if (!message) {
+          if (source === owner && waiting === id) clear();
+          return;
+        }
+        // Do not displace a result or restart its existing expiry timer.
+        if (source && waiting === null) return;
+      }
+      if (!message) return;
       clearTimeout(timer);
       source = owner;
+      waiting = id;
       node.textContent = message;
-      timer = setTimeout(clear, Math.min(12000, Math.max(2400, message.length * 80)));
+      timer = setTimeout(clear, id !== null ? 12000 : Math.min(12000, Math.max(2400, message.length * 80)));
     },
     updateOwner() {
       if (source && source !== getOwner()) clear();

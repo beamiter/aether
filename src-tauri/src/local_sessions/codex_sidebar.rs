@@ -208,6 +208,10 @@ fn with_shortcut_frame<T>(
     }
 }
 
+fn wait_notice_due(action: Action, elapsed: Duration) -> bool {
+    crate::codex_document::native_open(action) && elapsed >= Duration::from_millis(600)
+}
+
 pub(crate) async fn try_open_count<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     sessions: &Arc<Mutex<LocalSessions>>,
@@ -325,14 +329,23 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
         let mut restoring = false;
         let mut staged = None;
         let mut consumed = 1;
+        let started = Instant::now();
+        let mut notice = None;
         while !preview.expired() {
             std::thread::sleep(Duration::from_millis(10));
+            let mut announce = false;
             let result = with_active_window(&sessions, &mut blurs, |local| {
+                let due = notice.is_none()
+                    && wait_notice_due(action, started.elapsed())
+                    && local.check_folder_source(Some(&owner)).is_ok();
                 local.input_pty(&owner, |owned, epoch| {
                     let bridge = &mut owned.bridge;
                     let Some((frame, pid)) = bridge.focused_alternate_frame() else {
                         return Ok(Poll::Waiting);
                     };
+                    // Only a live poll/restore on a complete frame may announce
+                    // a wait. A missing frame alone cannot verify the job.
+                    announce = due;
                     let Some(text) = screen(&frame) else {
                         return Ok(Poll::Cancel);
                     };
@@ -388,7 +401,12 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                 })
             });
             match result {
-                Ok(Poll::Waiting) => continue,
+                Ok(Poll::Waiting) => {
+                    if announce && !preview.expired() {
+                        notice = Some(host.preview_wait(&owner));
+                    }
+                    continue;
+                }
                 // Core routes source files to Vim and media to the desktop.
                 // Only the original Open gesture opts into the native panel.
                 Ok(Poll::Restore(Some(Target::System(path) | Target::Vim(path, _))))
@@ -549,6 +567,29 @@ mod burst_tests {
 mod tests {
     use super::*;
     use jterm_engine::terminal::Terminal;
+
+    #[test]
+    fn wait_feedback_is_delayed_and_only_for_native_open_gestures() {
+        let delay = Duration::from_millis(600);
+        assert!(!wait_notice_due(Action::Open, Duration::from_millis(599)));
+        assert!(wait_notice_due(Action::Open, delay));
+        assert!(wait_notice_due(
+            Action::Click {
+                row: 0,
+                col: 3,
+                double: true
+            },
+            delay,
+        ));
+        for action in [
+            Action::Add,
+            Action::Edit,
+            Action::Folder,
+            Action::EditSelection,
+        ] {
+            assert!(!wait_notice_due(action, delay));
+        }
+    }
 
     #[test]
     fn native_blur_blocks_a_preview_step_before_the_queued_focus_report() {

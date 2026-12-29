@@ -406,6 +406,40 @@ test('native Codex feedback is transient and scoped to the active terminal',asyn
  assert.equal(notice.textContent,'');
 });
 
+test('Codex path waits clear only their own active attachment and preserve other feedback',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let epoch=0;
+ const h=harness(async name=>name==='open_shell'?++epoch:null);
+ const session='1'.padStart(32,'0');
+ const notice=h.el('#codex-preview-notice');
+ await h.click('#open');await tick();
+ const waiting={session,epoch:1,generation:1,wait_id:1,preview:'Waiting for Codex…'};
+ h.shellNotice({...waiting,generation:2});
+ h.shellNotice({...waiting,epoch:2});
+ assert.equal(notice.textContent,'');
+ h.shellNotice(waiting);
+ assert.equal(notice.textContent,waiting.preview);
+ h.shellNotice({...waiting,preview:''});
+ assert.equal(notice.textContent,'');
+ h.shellNotice(waiting);
+ h.shellNotice({...waiting,wait_id:2});
+ h.shellNotice({...waiting,preview:''});
+ assert.equal(notice.textContent,waiting.preview);
+ h.shellNotice({session,preview:'Path verification failed.'});
+ h.shellNotice({...waiting,wait_id:2,preview:''});
+ t.mock.timers.tick(2100);
+ h.shellNotice({...waiting,wait_id:3});
+ assert.equal(notice.textContent,'Path verification failed.');
+ t.mock.timers.tick(300);
+ assert.equal(notice.textContent,'');
+ h.shellNotice(waiting);
+ await h.click('#close');
+ await h.click('#open');await tick();
+ assert.equal(notice.textContent,'');
+ h.shellNotice(waiting);
+ assert.equal(notice.textContent,'');
+});
+
 test('history Escape returns to the opening pane except during composition or after owner changes',async()=>{
  let epoch=0;
  const h=harness(async(name)=>name==='open_shell'?++epoch:null);
