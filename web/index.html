@@ -1187,7 +1187,12 @@
         <div class="command-record-tools">
           <input id="command-record-filter" type="search" maxlength="256" aria-label="Filter full command text" placeholder="Filter full command text" autocomplete="off" spellcheck="false">
           <button id="command-record-filter-clear" type="button" hidden>Clear filter</button>
+          <label id="command-record-match-label" hidden>
+            <input id="command-record-matches" type="checkbox" aria-controls="command-record-export-options" aria-describedby="command-record-count">
+            Select matches
+          </label>
           <span id="command-record-count" role="status"></span>
+          <button id="command-record-uncheck-retired" type="button" hidden>Uncheck unavailable</button>
         </div>
         <button id="command-record-batch-review" type="button" disabled>Review selected commands</button>
         <div id="command-record-export-options"></div>

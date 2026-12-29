@@ -955,6 +955,82 @@ test('record filter finds a long literal suffix without hiding selections or exp
   assert.equal(first.children[0],a);assert.equal(a.dataset.revision,newer.revision);
 });
 
+test('Select matches respects the timeline, maintains mixed state and leaves other revisions checked',async()=>{
+  const {get,document}=commandBlockDom();
+  const records=[5,4,3,2].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64),
+    exit:n===3?0:1,command:n===4?'pwd':'test [abc]'}));
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:records}),returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const filter=get('#block-filter'),input=get('#command-record-filter'),all=get('#command-record-matches');
+  const labels=get('#command-record-export-options').children;
+  const checked=()=>labels.filter(label=>label.children[0].checked).map(label=>label.children[0].dataset.revision[0]);
+  const toggle=(box,value)=>{box.checked=value;box.events.change();};
+  assert(get('#command-record-match-label').hidden&&all.disabled);
+  filter.value='failed';filter.events.change();
+  toggle(labels[1].children[0],true);
+  input.value='[ABC]';input.events.input();
+  assert(!get('#command-record-match-label').hidden&&!all.disabled&&!all.checked&&!all.indeterminate);
+  toggle(labels[3].children[0],true);
+  assert(all.indeterminate&&!all.checked);
+  toggle(all,true);
+  assert.deepEqual(checked(),['5','4','2']);assert(all.checked&&!all.indeterminate);
+  assert.equal(get('#command-record-count').textContent,'2 matches · 3 selected · 1 selected outside results');
+  toggle(all,false);
+  assert.deepEqual(checked(),['4']);assert(!all.indeterminate&&!all.checked);
+  input.events.compositionstart();assert(all.disabled);
+  input.value='未提交';toggle(all,true);
+  assert.deepEqual(checked(),['4']);
+  input.events.compositionend({data:'未提交'});assert(all.disabled);
+  input.value='pwd';input.events.input();assert(all.checked&&!all.disabled);
+  get('#command-record-filter-clear').click();
+  assert(get('#command-record-match-label').hidden&&all.disabled);
+  assert.deepEqual(checked(),['4']);
+});
+
+test('filtered selection is atomic at the retention limit and only explicit cleanup drops unavailable choices',async()=>{
+  const {get,document}=commandBlockDom();
+  const make=n=>({...block,sequence:String(n),revision:String(n).padStart(64,'0'),command:'test '+n});
+  let records=[make(2),make(1)],finish;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:records}),returnToTerminal(){},
+    exportRecords:(_owner,chosen)=>new Promise(resolve=>{
+      assert.deepEqual(chosen.map(record=>record.sequence),records.map(record=>record.sequence));
+      finish=()=>resolve({count:64,path:'batch.md'});
+    }),
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  const input=get('#command-record-filter'),all=get('#command-record-matches');
+  const stale=get('#command-record-uncheck-retired'),save=get('#command-record-export-markdown');
+  const options=get('#command-record-export-options');
+  const selected=()=>options.children.filter(label=>label.children[0].checked).length;
+  const select=()=>{all.checked=true;all.events.change();};
+  input.value='test';input.events.input();select();
+  assert.equal(selected(),2);assert(stale.hidden);
+  records=Array.from({length:64},(_,index)=>make(66-index));
+  await get('#command-block-refresh').click();
+  assert(save.disabled&&!stale.hidden&&!all.checked&&!all.indeterminate);
+  const first=options.children[2].children[0];
+  first.checked=true;first.events.change();
+  assert(all.indeterminate);
+  select();
+  assert.equal(selected(),3);assert(!all.checked&&all.indeterminate);
+  assert.match(get('#command-record-export-status').textContent,/64 commands/);
+  stale.click();
+  assert(stale.hidden&&!save.disabled);
+  assert.equal(selected(),1);assert.equal(options.children[0].children[0],first);
+  select();assert.equal(selected(),64);
+  const exporting=save.click();
+  assert(all.disabled);
+  all.checked=false;all.events.change();
+  assert(all.checked&&selected()===64);
+  finish();await exporting;
+  assert(!all.disabled&&all.checked);
+  all.checked=false;all.events.change();
+  assert.equal(selected(),0);assert(save.disabled);
+});
+
 test('a CRLF query result stays visible after eviction and unchecking the last record focuses Refresh',async()=>{
   const {get,document,focused}=commandBlockDom();
   Object.defineProperty(document,'activeElement',{get:focused});
@@ -1163,7 +1239,12 @@ test('navigation follows exact visible records, wraps bookmarks and extends sele
   const checked=()=>get('#command-record-export-options').children.map(label=>label.children[0].checked);
   assert.deepEqual(checked(),[true,true,true,false]);
   control('select-all').click();assert.deepEqual(checked(),[true,true,true,true]);
-  control('next-bookmark').click();blocks.navigateCommandBlocks('toggle-bookmark');await tick();
+  const query=get('#command-record-filter'),matches=get('#command-record-matches');
+  query.value='record';query.events.input();
+  control('next-bookmark').click();blocks.navigateCommandBlocks('toggle-bookmark');
+  assert(matches.disabled);
+  await tick();
+  assert(!matches.disabled&&matches.checked,'finishing the bookmark write restores filtered selection');
   assert.deepEqual(writes,[[owner,{sequence:'7',revision:records[0].revision},false]]);
   control('next-bookmark').click();assert.equal(current(),card(4));
   control('next-bookmark').click();assert.equal(current(),card(4),'singleton bookmark remains selected');

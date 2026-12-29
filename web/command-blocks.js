@@ -321,7 +321,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   let desiredSequence=null,displayedSequence,attemptedSequence;
   let choices=new Map(),frozen=null,reviewOperation=null;
   let recordExport=null,recordOptions=[],pendingCommandAction=null;
-  const recordFilter=installRecordFilter(document,()=>recordOptions);
+  const recordFilter=installRecordFilter(document,()=>recordOptions,{
+    canChange:canBrowseBlocks,change:changeRecordSelection,
+  });
   let visibility=null;
   let navigationRows=[],rangeStart=null;
   const navigationAnchors=new Map();
@@ -1238,6 +1240,36 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     refreshFailureControls();
   }
 
+  // Change only the requested revisions. A filtered batch may include
+  // earlier selections outside the results, even after retention eviction.
+  function changeRecordSelection(rows,checked){
+    const additions=checked?rows.filter(row=>!selectedRecords.has(row.record.revision)).length:0;
+    if(selectedRecords.size+additions>MAX_BLOCKS){
+      recordsStatus.textContent=`Select up to ${MAX_BLOCKS} commands. Uncheck unavailable records first.`;
+      for(const row of rows)row.checkbox.checked=selectedRecords.has(row.record.revision);
+      recordFilter.refresh();
+      return;
+    }
+    const uncheckingRetired=!checked&&rows.some(row=>!row.available);
+    for(const {record,checkbox,label,available} of rows){
+      if(checked)selectedRecords.set(record.revision,record);
+      else selectedRecords.delete(record.revision);
+      checkbox.checked=checked;
+      if(!available)label.remove();
+    }
+    if(uncheckingRetired){
+      recordOptions=recordOptions.filter(row=>row.available||row.checkbox.checked);
+      recordsPanel.hidden=recordOptions.length===0;
+    }
+    batch?.invalidate?.();
+    recordsStatus.textContent='';
+    updateRecordControls();
+    if(uncheckingRetired){
+      if(recordsPanel.hidden)refresh.focus();
+      else recordFilter.focusResult(false);
+    }
+  }
+
   function showRecordOptions(blocks){
     recordsPanel.hidden=!blocks.length&&!selectedRecords.size;
     const byRevision=new Set(blocks.map(block=>block.revision));
@@ -1258,25 +1290,14 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       checkbox.checked=selectedRecords.has(record.revision);
       const label=element('label');
       label.append(checkbox,text);
+      const row={record,available,checkbox,label,text};
       checkbox.addEventListener('change',()=>{
-        if(getOwner()!==attachment||panel.hidden||recordExport||!recordOptions.some(row=>row.checkbox===checkbox))return;
+        if(getOwner()!==attachment||panel.hidden||recordExport||!recordOptions.includes(row))return;
         const focused=document.activeElement===checkbox;
-        if(checkbox.checked&&available&&selectedRecords.size<MAX_BLOCKS)selectedRecords.set(record.revision,record);
-        else selectedRecords.delete(record.revision);
-        checkbox.checked=selectedRecords.has(record.revision);
-        batch?.invalidate?.();
-        recordsStatus.textContent='';
-        if(!available&&!checkbox.checked){
-          label.remove();recordOptions=recordOptions.filter(option=>option.checkbox!==checkbox);
-          recordsPanel.hidden=recordOptions.length===0;
-        }
-        updateRecordControls();
-        if(focused&&(label.hidden||!available)){
-          if(recordsPanel.hidden)refresh.focus();
-          else recordFilter.focusResult(false);
-        }
+        changeRecordSelection([row],available&&checkbox.checked);
+        if(focused&&available&&label.hidden)recordFilter.focusResult(false);
       });
-      return {record,available,checkbox,label,text};
+      return row;
     });
     reconcileOptions(recordsOptions,recordOptions.map(option=>option.label));
     updateRecordControls();
@@ -1526,7 +1547,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     bookmarkOperation=operation;
     refresh.disabled=true;
     if(!fromSearch)search.invalidateForRefresh();
-    updateVisibilityControls();
+    updateRecordControls();
     try{
       await bookmark(attachment,{sequence,revision},bookmarked);
       if(bookmarkOperation!==operation||getOwner()!==attachment)return false;
@@ -1544,7 +1565,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       if(bookmarkOperation===operation){
         bookmarkOperation=null;
         refresh.disabled=false;
-        updateVisibilityControls();
+        updateRecordControls();
         if(pendingCommandAction)void refreshList();
         else refreshChat();
         if(!fromSearch&&!request)void search.refresh();

@@ -22,37 +22,52 @@ function describe(document, option, pattern) {
   return !!match;
 }
 
-// The record picker narrows the existing transcript filter. It never
-// changes a batch or conceals a checked (including retired) revision.
-export function installRecordFilter(document, options) {
+// Typing narrows the transcript filter without changing the batch.
+// Checked revisions, including retired ones, stay visible.
+export function installRecordFilter(document, options, {canChange, change}) {
   const input = document.querySelector('#command-record-filter');
   const clear = document.querySelector('#command-record-filter-clear');
   const status = document.querySelector('#command-record-count');
+  const matchLabel = document.querySelector('#command-record-match-label');
+  const selectMatches = document.querySelector('#command-record-matches');
+  const uncheckRetired = document.querySelector('#command-record-uncheck-retired');
   let query = '', pattern = null;
+  const hit = row => row.available && !row.excluded && (!query || row.matches);
+  const retired = row => !row.available && row.checkbox.checked;
 
   function refresh() {
-    let hits = 0, checked = 0, outside = 0;
+    let hits = 0, checked = 0, outside = 0, unavailable = 0;
     for (const row of options()) {
       if (row.query !== query) {
         row.matches = describe(document, row, pattern);
         row.query = query;
       }
-      const hit = !row.excluded && row.available && (!query || row.matches);
-      row.label.hidden = !hit && !row.checkbox.checked;
-      if (hit) hits++;
+      const matches = hit(row);
+      row.label.hidden = !matches && !row.checkbox.checked;
+      if (matches) hits++;
       if (row.checkbox.checked) {
         checked++;
-        if (!hit) outside++;
+        if (!matches) outside++;
+        if (retired(row)) unavailable++;
       }
     }
     clear.hidden = !query;
+    const busy = field.composing || !canChange();
+    matchLabel.hidden = !query;
+    selectMatches.disabled = busy || !query || !hits;
+    selectMatches.checked = hits > 0 && checked - outside === hits;
+    selectMatches.indeterminate = checked > outside && !selectMatches.checked;
+    uncheckRetired.hidden = !unavailable;
+    uncheckRetired.disabled = busy || !unavailable;
+    const action = 'Uncheck unavailable (' + unavailable + ')';
+    if (unavailable && uncheckRetired.textContent !== action) uncheckRetired.textContent = action;
     const count = hits + (query ? (hits === 1 ? ' match' : ' matches') : (hits === 1 ? ' command' : ' commands'));
     const summary = count + ' · ' + checked + ' selected' + (outside ? ' · ' + outside + ' selected outside results' : '');
     if (status.textContent !== summary) status.textContent = summary;
   }
   function focusResult(allowChecked = true) {
     const rows = options().filter(row => !row.label.hidden && !row.checkbox.disabled);
-    const target = rows.find(row => row.available && (!query || row.matches)) ?? (allowChecked && rows[0]);
+    const target = rows.find(hit) ?? (allowChecked && rows[0]);
     (target?.checkbox ?? input).focus();
   }
   function update() {
@@ -60,7 +75,14 @@ export function installRecordFilter(document, options) {
     pattern = query ? compileLiteral(query, {global:false}).pattern : null;
     refresh();
   }
-  const field = bindFilterInput(input, update);
+  const field = bindFilterInput(input, update, refresh);
+  selectMatches.addEventListener('change', () => {
+    if (field.composing || !query || input.value.trim() !== query || !canChange()) return refresh();
+    change(options().filter(hit), selectMatches.checked);
+  });
+  uncheckRetired.addEventListener('click', () => {
+    if (!field.composing && canChange()) change(options().filter(retired), false);
+  });
   function reset() {
     field.reset();
     input.value = '';

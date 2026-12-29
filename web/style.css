@@ -494,6 +494,8 @@ dialog .buttons {
 #command-record-export summary {cursor: pointer; font-weight: 600;}
 .command-record-tools {display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 8px;}
 #command-record-filter {min-width: 0; width: 100%; flex: 1 1 13rem;}
+#command-record-match-label:not([hidden]) {display: inline-flex; gap: 6px; align-items: center; cursor: pointer;}
+#command-record-match-label[hidden] {display: none;}
 #command-record-count {font-size: .92rem; color: var(--muted); overflow-wrap: anywhere;}
 #command-record-export-options label:not([hidden]) {display: flex; gap: 6px; align-items: baseline;}
 #command-record-export-options label[hidden] {display: none;}

@@ -3340,7 +3340,11 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
         return prior?.closest('label:not([hidden])')?.querySelector('mark')?.textContent==='BLOCK_ONE; false' &&
             selected?.checked && !!selected.closest('label:not([hidden])');
     """, [option(before_revision), option(after_revision)]), "filter lost the long command or checked record")
-    driver.click(option(before_revision))
+    driver.click("#command-record-matches")
+    assert driver.execute("""
+        return document.querySelector('#command-record-matches').checked &&
+            document.querySelector(arguments[0]).checked && document.querySelector(arguments[1]).checked;
+    """, [option(before_revision), option(after_revision)]), "matching the long command changed another choice"
     driver.click("#command-record-filter-clear")
     assert driver.execute("""
         const checked=Array.from(document.querySelectorAll('#command-record-export-options input:checked'));
@@ -3379,6 +3383,26 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
             document.querySelector('#command-record-export-json').disabled;
     """), "retired command survived as an exportable selection"
 
+    driver.click("#command-record-export > summary")
+    driver.type("#command-record-filter", "review_replacement_6")
+    driver.click("#command-record-matches")
+    assert driver.execute("""
+        return document.querySelectorAll('#command-record-export-options input:checked').length===7 &&
+            document.querySelector('#command-record-export-json').disabled;
+    """), "selecting five new matches silently discarded the two retired choices"
+    driver.click("#command-record-uncheck-retired")
+    assert driver.execute("""
+        const labels=Array.from(document.querySelectorAll('#command-record-export-options input:checked'),
+            input=>input.parentElement.textContent);
+        return labels.length===5 && labels.every(label=>/REVIEW_REPLACEMENT_6[0-3]?$/.test(label)) &&
+            !document.querySelector('#command-record-export-json').disabled;
+    """), "unchecking retired commands lost retained matches"
+    driver.click("#command-record-matches")
+    assert not driver.execute("return !!document.querySelector('#command-record-export-options input:checked');")
+    driver.click("#command-record-filter-clear")
+    driver.click("#command-record-export > summary")
+    assert current() == frozen, "changing the selection modified the frozen comparison"
+
     for extension, button in (("md", "markdown"), ("json", "json")):
         driver.click("#command-review-" + button)
         name = f"aether-output-{frozen['id']}.{extension}"
@@ -3414,6 +3438,7 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
             assert content.count("PTY bytes `[") == 2
         assert "REVIEW_REPLACEMENT" not in content
     print(json.dumps({"native_output_review_exact_owned_records": True,
+                      "native_filtered_selection_preserves_other_choices_and_unchecks_retired": True,
                       "native_output_review_stays_frozen_after_retention_eviction": True,
                       "native_output_review_preserves_pty_ranges_markers_and_geometry": True,
                       "native_output_review_downloads_markdown_and_json": True,
