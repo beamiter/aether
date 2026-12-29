@@ -189,6 +189,14 @@ mod tests {
             "JVide"
         );
         assert_eq!(
+            display_title("JVide [RO] · client.pem", None, home),
+            "JVide"
+        );
+        assert_eq!(
+            display_title("JVide [RO] · 结算.py", None, home),
+            "JVide [RO] · 结算.py"
+        );
+        assert_eq!(
             display_title("JVide · 结算.py", Some("/repo"), home),
             "JVide · 结算.py"
         );

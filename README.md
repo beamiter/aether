@@ -2403,7 +2403,7 @@ The active tab shows the local filename and a `[+]` for pending edits.
 While JVide owns the alternate screen, the terminal toolbar and the
 desktop window switcher also show that label, for example
 `Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
-the left to keep the edit marker and filename ending visible. Hover over
+the left to keep the status marker and filename ending visible. Hover over
 the label to see the full public title and shell directory. Very narrow
 toolbars hide the label. Switching tabs or leaving the editor clears the
 window label. A manual tab or group name and **Hide title details**
@@ -2417,16 +2417,18 @@ editor terminal, the new local shell clears inherited markers for the outer PTY.
 JVide can then follow the new window's title and colors. SSH sessions,
 explicit child settings and commands keep their own environment.
 
-With a recent JVide, `[+]` marks edits in the current file. If you switch
-to a clean file, `[*]` means another local file still has unsaved changes.
-The title only names the current file. To hide the second marker, add
-`let g:jvide_terminal_title_others = 0` to `~/.vimrc.before`.
+JVide shows only the current filename and one status marker. `[+]` means
+this file has unsaved edits. When the current file is clean, `[*]` signals
+unsaved edits in another public local file. If neither marker applies,
+`JVide [RO] · main.rs` means Vim has set `readonly` or `nomodifiable`.
+In `~/.vimrc.before`, use `let g:jvide_terminal_title_readonly = 0` to hide
+`[RO]` or `let g:jvide_terminal_title_others = 0` to hide `[*]`.
 
 Aether checks automatic JVide titles before displaying them. For a dotfile,
 a credential such as `id_ed25519` or a key such as `client.pem`, the label
 shows only `JVide`. A path, hidden formatting character or filename longer
 than 48 Unicode characters in the received title also hides the name and
-edit marker. This filter leaves other programs' titles and manual names alone.
+status marker. This filter leaves other programs' titles and manual names alone.
 
 At shell startup Aether sets `JTERM_JVIDE_BACKGROUND` to `light` or `dark`
 from the pane's effective background, using the terminal's own color scheme

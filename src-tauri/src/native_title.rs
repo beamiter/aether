@@ -62,6 +62,7 @@ mod tests {
             "Aether · JVide · 结算.py",
             "Aether · JVide [+] · 结算.py",
             "Aether · JVide [*] · 结算.py",
+            "Aether · JVide [RO] · 结算.py",
         ] {
             assert_eq!(window_title(accepted), accepted);
         }
@@ -72,6 +73,9 @@ mod tests {
             "Aether · JVide · .env",
             "Aether · JVide [+] · id_ed25519",
             "Aether · JVide [*] · credentials",
+            "Aether · JVide [RO] · client.key",
+            "Aether · JVide [RO] · dir/name",
+            "Aether · JVide [RO] · a\u{200b}.rs",
             "Aether · JVide · work.PEM",
             "Aether · JVide · login\u{202e}txt",
             "Aether · JVide · hello\u{200b}World",

@@ -208,7 +208,28 @@ fn desktop_jvide_focus_edit_save_and_return() {
         std::fs::read_to_string(home.path().join("test.txt")).unwrap(),
         "changed outside!\n"
     );
+    bridge.write(epoch, b":setlocal readonly\r").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [RO] · test.txt");
+    bridge.write(epoch, b":setlocal noreadonly\r").unwrap();
+    wait_title(&mut bridge, epoch, "JVide · test.txt");
     bridge.write(epoch, b":quit\r").unwrap();
+    wait_title(&mut bridge, epoch, "project");
+
+    // A pipe supplies the build log. The same PTY must still accept Vim
+    // keys, hide the log title and restore the shell on the second exit.
+    std::fs::write(home.path().join("preview.txt"), "preview\n").unwrap();
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b"printf '%s\\n' 'test.txt:1:2: error: first' 'preview.txt:1:1: warning: next' \
+          | \"$JVIDE_ROOT/utils/jvide\" --diagnostics -\n",
+    );
+    wait_title(&mut bridge, epoch, "JVide · test.txt");
+    write_owned_line(&mut bridge, epoch, b":JVideBuildLog\r");
+    wait_title(&mut bridge, epoch, "JVide");
+    write_owned_line(&mut bridge, epoch, b"2G\r");
+    wait_title(&mut bridge, epoch, "JVide · preview.txt");
+    write_owned_line(&mut bridge, epoch, b":qa\r");
     wait_title(&mut bridge, epoch, "project");
     bridge.close(epoch).unwrap();
 }

@@ -721,7 +721,11 @@ function localEditorTitle(){
   if(!group||group.id!==displayedPaneGroup||group.selected!==epoch||privateGroup(group)||
       group.metadata.title||localTabMetadata.get(epoch)?.title)return '';
   const title=localTabTitles.get(epoch);
-  return title&&/^JVide(?: (?:\[[+*]\] )?· (?!\.)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})?$/u.test(title)?title:'';
+  if(!title||title==='JVide')return title||'';
+  const match=/^JVide (?:\[(?:[+*]|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})$/u.exec(title);
+  const file=match?.[1].trim();
+  if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return '';
+  return title;
 }
 let alternateScreen=false;
 function renderLocationLabel(text,editor){

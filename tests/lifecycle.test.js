@@ -1042,6 +1042,10 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(rendered.children[1].children[0].textContent,'检查.py');
  assert.equal(doc.title,'Aether · JVide [*] · 检查.py');
  const longName='结算'.repeat(18)+'-عربي.tsx';
+ report('JVide [RO] · '+longName);
+ assert.equal(rendered.children[0].textContent,'JVide [RO] · ');
+ assert.equal(rendered.children[1].children[0].textContent,longName);
+ assert.equal(doc.title,'Aether · JVide [RO] · '+longName);
  report('JVide [+] · '+longName);
  assert.equal(rendered.children[0].textContent,'JVide [+] · ');
  assert.equal(rendered.children[1].children[0].textContent,longName);
@@ -1066,7 +1070,8 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(doc.title,'Aether');
  await h.click('#workspace-group-private-title');
  assert.equal(doc.title,'Aether · JVide · changed.py');
- for(const invalid of ['other','JVide · .env','JVide [*] · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49)]){
+ for(const invalid of ['other','JVide · .env','JVide [*] · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49),
+  'JVide [ro] · name','JVide [RO] · .env','JVide [RO] · credentials','JVide [RO] · cert.PEM ','JVide [RO] · dir/name','JVide [RO] · bad\u200bname']){
   report(invalid);
   assert.equal(doc.title,'Aether');
   assert.equal(label.textContent,'Local · /work');
