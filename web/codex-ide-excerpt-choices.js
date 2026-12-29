@@ -25,7 +25,8 @@ export function partAt(data, at) {
 
 export function samePart(data, part) {
   const hit = data.hits[part.at];
-  return hit?.row.matches === part.matches && hit.question === part.question &&
+  return hit?.row.matches === part.matches && confirmed(hit.row) === !!part.title &&
+    hit.question === part.question &&
     occurrence(data, part.at) === part.ordinal;
 }
 
@@ -36,15 +37,17 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   const earlier = get('excerpts-earlier'), later = get('excerpts-later'), clear = get('excerpts-clear');
   const only = get('excerpts-only'), batch = get('excerpts-batch'), select = get('excerpts-select');
   const removeHint = get('excerpts-remove');
-  const extendHint = get('excerpts-extend');
+  const extendHint = get('excerpts-extend'), choose = get('excerpts-choose');
   let chosen = new Map(), span = null;
   let page = [], count = 0, start = 0, resume = 0, review = null;
+  let pausedAt = null;
 
   function ordered() {
     return [...chosen.values()].sort((a, b) => a.at - b.at);
   }
   function controls() {
-    clear.disabled = only.disabled = !chosen.size;
+    clear.disabled = only.disabled = picker.hidden || !chosen.size;
+    setLabel(choose, pausedAt === null ? 'Choose' : 'Choose (' + chosen.size + ')');
     only.setAttribute('aria-pressed', String(!!review));
     batch.hidden = !!review;
     removeHint.hidden = !review;
@@ -133,6 +136,8 @@ export function installExcerptChoices(document, get, source, {limit, change, war
         warn('Limit reached. Uncheck a message to select another.');
         return;
       } else chosen.set(part.at, part);
+      // Some browsers toggle a checkbox from a label without focusing it.
+      if (!review) activate(input);
       span = input.checked && !review ? {anchor:part.at, before:chosen} : null;
       publish(start + page.indexOf(row));
     });
@@ -153,7 +158,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     const current = page[at - start];
     const target = current?.input.disabled ? page.find(row => !row.input.disabled) : current;
     activate(target?.input);
-    (target?.input ?? get('excerpts-choose')).focus();
+    (target?.input ?? choose).focus();
   }
   function move(step) {
     if (picker.hidden || (step < 0 ? earlier : later).disabled) return;
@@ -191,7 +196,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     chosen.clear();
     for (const row of page) row.input.checked = false;
     publish();
-    get('excerpts-choose').focus({preventScroll:true});
+    choose.focus({preventScroll:true});
   });
   list.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey ||
@@ -218,24 +223,46 @@ export function installExcerptChoices(document, get, source, {limit, change, war
         i + (key === 'ArrowDown' ? 1 : -1)]?.focus();
     }
   });
+  function hide() {
+    picker.hidden = true;
+    page = [];
+    controls();
+    list.replaceChildren();
+    setLabel(range, '');
+  }
+  function close() {
+    pausedAt = null;
+    span = null;
+    chosen.clear();
+    review = null;
+    hide();
+  }
   return {
     open(data) {
+      const at = pausedAt ?? data.message;
+      pausedAt = null;
       picker.hidden = false;
       count = data.hits.length;
-      showPage(data.message);
+      showPage(at);
+      return ordered();
     },
-    close() {
-      picker.hidden = true;
-      span = null;
-      chosen.clear();
-      review = null;
-      page = [];
-      controls();
-      list.replaceChildren();
-      setLabel(range, '');
+    // Retire the DOM while comparing scopes. In Selected only, this
+    // position belongs to the filtered list, not the original results.
+    pause() {
+      if (!chosen.size) return close();
+      pausedAt = start + Math.max(0, page.findIndex(row => row.input.tabIndex === 0));
+      hide();
     },
+    close,
     unchanged(data) {
-      return count === data.hits.length && page.every(row => samePart(data, row.part));
+      if (picker.hidden && !chosen.size) return true;
+      if (count !== data.hits.length) return false;
+      // The active preview checks its own parts. Suspended choices
+      // must still refer to the same confirmed messages and matches.
+      if (picker.hidden) {
+        for (const part of chosen.values()) if (!samePart(data, part)) return false;
+      }
+      return page.every(row => samePart(data, row.part));
     }
   };
 }

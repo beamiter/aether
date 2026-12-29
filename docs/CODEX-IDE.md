@@ -205,8 +205,15 @@ use Page Up or Page Down to change pages.
   Uncheck a message to remove it from the preview. Toggle **Selected only**
   again to return to the page you left. Removing the last message also
   returns you to that page.
-- **Clear all** unchecks every page. Switching the copy scope or closing
-  the dialog also clears the selection.
+- **Clear all** unchecks every page. Closing the dialog or changing
+  conversations also clears the selection.
+
+To compare selections, switch from **Choose** to **Current**, **This page**
+or **All results**. The number on **Choose** shows how many messages you
+checked. **Copy preview** copies only the visible scope's preview.
+Return to **Choose** to resume at your previous row and preview position,
+including in **Selected only**. You can continue a Shift selection from
+the same starting message.
 
 For a set you want to revisit, use Alt+B to bookmark messages in Find
 and enable **Saved** before opening the preview.
@@ -225,8 +232,8 @@ system copy command. Esc returns to Find without changing the draft.
 
 The preview accepts up to 100 messages and 64 KiB of UTF-8 text.
 Uncheck messages or narrow the search to stay within those limits.
-If the result count, a visible choice or a selected message changes
-while choosing, the dialog clears all selections, including other pages.
+If the result count, a visible choice or a selected message changes,
+the dialog clears your checks, even while you compare other previews.
 Choose **Refresh preview** and select the messages again.
 
 ## Find a project conversation

@@ -4107,7 +4107,7 @@ test('Choosing nonadjacent results follows transcript order and never exposes pe
  h.clear.click();assert(copy.disabled&&h.clear.disabled&&!preview.value&&!boxes()[3].checked);
  later.click();assert(!boxes()[5].checked);toggle(3);
  get('excerpts-current').click();assert.equal(preview.value,'Reply\n> Hit 1');assert(!list.children.length);
- get('excerpts-choose').click();assert(!preview.value&&copy.disabled&&h.clear.disabled);
+ get('excerpts-choose').click();assert.equal(preview.value,'Reply\n> Hit 24');assert(boxes()[3].checked&&!copy.disabled);
 });
 test('A chooser revalidates off-page selections, retires stale presses and drops rows on workspace change',async t=>{
  const writes=[];clipboard(t,async text=>writes.push(text));
@@ -4294,4 +4294,111 @@ test('A range exceeding 100 is rejected intact and a changed hidden endpoint inv
  assert(!h.refresh.hidden&&h.copy.disabled&&!h.preview.value);
  h.refresh.click();extendKey(h,3,'ArrowDown');
  assert.equal(h.preview.value,'Reply\n> Hit 4\n\nReply\n> Hit 5');
+});
+
+test('Choose survives preview comparisons without including its messages in other scopes or keeping old inputs live',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:45},(_,i)=>message(i+1,'Hit '+(i+1)));
+ entries[3]={...message(4,'Hit secret','status'),item_type:'unconfirmedInput'};
+ const h=chooseExcerpts(entries),{get,copy,preview,boxes}=h;
+ const choose=get('excerpts-choose');
+ h.toggle(2);h.later.click();h.later.click();h.toggle(2);boxes()[2].handlers.focus();
+ const expected=preview.value,retired=boxes()[2];
+ preview.scrollTop=64;
+ copy.handlers.pointerdown();
+ get('excerpts-current').click();
+ assert.equal(choose.textContent,'Choose (2)');
+ assert(!h.list.children.length&&h.only.disabled&&h.clear.disabled);
+ assert.equal(preview.value,'Reply\n> Hit 1');
+ retired.checked=false;retired.handlers.change();h.clear.click();h.only.click();
+ await copy.handlers.click({detail:1});assert.deepEqual(writes,[]);
+ await copy.click();assert.deepEqual(writes,['Reply\n> Hit 1']);
+ get('excerpts-page').click();assert(!preview.value.includes('Hit 43')&&!preview.value.includes('secret'));
+ get('excerpts-all').click();assert.equal(preview.value.split('\n\n').length,44);
+ assert(!preview.value.includes('secret'));
+ copy.handlers.keydown({key:' '});choose.click();
+ assert.equal(choose.textContent,'Choose');
+ assert.equal(preview.value,expected);assert.equal(preview.scrollTop,64);
+ assert.equal(get('excerpts-range').textContent,'41–45 of 45');
+ assert.notEqual(boxes()[2],retired);assert(boxes()[2].focused&&boxes()[2].checked);
+ await copy.handlers.click({detail:0});assert.equal(writes.length,1);
+ await copy.click();assert.equal(writes[1],expected);
+});
+
+test('A suspended Selected only page resumes in its own coordinates and keeps the original result page',()=>{
+ const h=chooseExcerpts(Array.from({length:64},(_,i)=>message(i+1,'Hit '+(i+1))));
+ const {get,boxes,only,preview}=h;
+ h.togglePage();h.later.click();h.later.click();h.later.click();h.toggle(3);boxes()[3].handlers.focus();
+ only.click();h.later.click();
+ const prior=preview.value;
+ get('excerpts-page').click();
+ assert.equal(get('excerpts-choose').textContent,'Choose (21)');
+ get('excerpts-choose').click();
+ assert.equal(only.getAttribute('aria-pressed'),'true');
+ assert.equal(get('excerpts-range').textContent,'21–21 of 21 selected');
+ assert.equal(preview.value,prior);assert(boxes()[0].checked&&boxes()[0].focused);
+ h.toggle(0);
+ assert.equal(get('excerpts-range').textContent,'1–20 of 20 selected');
+ only.click();
+ assert.equal(get('excerpts-range').textContent,'61–64 of 64');
+ assert(boxes()[3].focused&&!boxes()[3].checked);
+ h.clear.click();get('excerpts-current').click();get('excerpts-choose').click();
+ assert(!preview.value&&h.copy.disabled&&h.clear.disabled);
+});
+
+test('A hidden choice invalidates stale copy even in a different scope and never survives closing or thread changes',async t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:104},(_,i)=>message(i+1,'Hit '+(i+1)));
+ const h=chooseExcerpts(entries),{get,copy,preview,refresh}=h;
+ const choose=get('excerpts-choose'),current=get('excerpts-current');
+ h.later.click();h.toggle(3);current.click();
+ h.render(2,[...entries.slice(0,90),message(91,'Hit updated'),...entries.slice(91)]);
+ assert(refresh.hidden&&!copy.disabled);assert.equal(choose.textContent,'Choose (1)');
+ copy.handlers.keydown({key:' '});
+ const changed=[...entries.slice(0,23),message(24,'Hit updated'),...entries.slice(24)];
+ h.render(3,changed);
+ assert(!refresh.hidden&&copy.disabled&&!preview.value);assert.equal(choose.textContent,'Choose');
+ refresh.click();await copy.handlers.click({detail:0});assert.deepEqual(writes,[]);
+ choose.click();assert(!preview.value&&!h.boxes().some(b=>b.checked));
+ h.toggle(0);current.click();get('excerpts-cancel').click();
+ assert.equal(choose.textContent,'Choose');h.open();choose.click();assert(!preview.value);
+ h.toggle(1);get('excerpts-all').click();assert.match(h.summary(),/Over 100/);
+ h.render(4,changed,{thread_id:'another'});
+ assert(!h.dialog.open&&copy.disabled&&!preview.value&&!h.list.children.length);
+ assert.equal(choose.textContent,'Choose');
+});
+
+test('Switching scopes preserves the range anchor and byte and count limits, even in overflow previews',()=>{
+ const h=chooseExcerpts(Array.from({length:102},(_,i)=>message(i+1,'Hit '+(i+1))));
+ h.toggle(0);for(let i=0;i<4;i++)h.later.click();
+ extendClick(h,19);const expected=h.preview.value;
+ h.get('excerpts-all').click();assert(h.copy.disabled);assert.match(h.summary(),/Over 100/);
+ assert.equal(h.get('excerpts-choose').textContent,'Choose (100)');
+ h.get('excerpts-choose').click();assert.equal(h.preview.value,expected);
+ extendKey(h,19,'ArrowDown');assert.match(h.feedback(),/Range unchanged/);
+ extendClick(h,16);assert.equal(h.preview.value.split('\n\n').length,97);
+ const term='雪'.repeat(512),wide=chooseExcerpts(Array.from({length:43},(_,i)=>message(i+1,term)),term);
+ wide.togglePage();wide.later.click();wide.togglePage();wide.later.click();wide.togglePage();
+ wide.get('excerpts-current').click();assert(!wide.copy.disabled);
+ wide.get('excerpts-choose').click();assert(wide.copy.disabled&&!wide.preview.value);
+ assert.match(wide.summary(),/64 KiB/);wide.toggle(0);
+ assert(!wide.copy.disabled);assert.equal(wide.preview.value.split('\n\n').length,42);
+});
+
+test('Suspended choices never restore unconfirmed text or stale clipboard feedback after a scope round trip',async t=>{
+ const pending=[];clipboard(t,text=>new Promise(done=>pending.push({text,done})));
+ const entries=[message(1,'Hit one'),message(2,'Hit two','status')];
+ const h=chooseExcerpts(entries),{get,preview,copy}=h;
+ h.toggle(1);
+ const prior=copy.click();
+ assert.equal(pending[0].text,'Notice\n> Hit two');
+ get('excerpts-current').click();get('excerpts-choose').click();
+ pending[0].done();await prior;
+ assert.equal(h.feedback(),'');assert.equal(preview.value,pending[0].text);
+ get('excerpts-current').click();
+ h.render(2,[entries[0],{...entries[1],item_type:'unconfirmedInput'}]);
+ assert(!h.refresh.hidden&&copy.disabled&&!preview.value);
+ get('excerpts-choose').click();
+ assert(h.boxes()[1].disabled&&!h.list.textContent.includes('Hit two'));
+ assert(!preview.value&&h.clear.disabled&&copy.disabled);
 });

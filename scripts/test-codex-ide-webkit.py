@@ -259,8 +259,29 @@ EXERCISE = r"""
         clipboardText.value.startsWith('#60 · Reply') && clipboardText.value.includes('#80 · Reply · 189/190') &&
         clipboardText.value.split('\n\n').length === 21 && writes.length === 1,
         'Shift+click failed to shrink the range or wrote to the clipboard');
+  const chooseAgain = get('excerpts-choose'), savedRange = clipboardText.value;
+  const oldEndpoint = boxes()[19];
+  clipboardText.scrollTop = 80;
+  const excerptReadingTop = clipboardText.scrollTop;
+  get('excerpts-current').click();
+  check(!boxes().length && chooseAgain.textContent === 'Choose (21)' &&
+        clipboardText.value.startsWith('#80 · Reply · 189/190') && !clipboardText.value.includes('#60 · Reply'),
+        'switching to Current kept the wrong preview or lost the saved count');
+  oldEndpoint.click();
+  get('excerpts-page').click();
+  check(clipboardText.value.startsWith('#61 · Reply') && chooseAgain.textContent === 'Choose (21)',
+        'the search page followed the chooser or a retired input changed the selection');
+  get('excerpts-all').click();
+  check(clipboardText.value.startsWith('#1 · Reply') && writes.length === 1 &&
+        excerpts.scrollWidth <= excerpts.clientWidth + 1 && excerpts.scrollHeight <= excerpts.clientHeight + 1 &&
+        chooseAgain.getBoundingClientRect().right <= innerWidth, 'clipped or stale All results');
+  chooseAgain.click();
+  check(chooseAgain.textContent === 'Choose' && clipboardText.value === savedRange &&
+        Math.abs(clipboardText.scrollTop - excerptReadingTop) < 1 && document.activeElement === boxes()[19] &&
+        boxes()[19] !== oldEndpoint && boxes()[19].checked && excerptKey('ArrowDown',true) &&
+        clipboardText.value.startsWith('#61 · Reply') && clipboardText.value.split('\n\n').length === 20 &&
+        document.activeElement === boxes()[0], 'return lost the focused row, scroll position or range anchor');
   get('excerpts-clear').click();
-  get('excerpts-later').click();
   boxes()[19].focus();
   boxes()[19].click();
   check(excerptKey('PageUp') && document.activeElement === boxes()[0] && excerptKey('ArrowDown') &&
@@ -287,6 +308,12 @@ EXERCISE = r"""
         choices.querySelector('small').textContent.startsWith('#42') && boxes().length === 20 &&
         excerptKey('PageDown') && boxes().length === 1 &&
         choices.querySelector('small').textContent.startsWith('#80'), 'filtered selection paging lost a message');
+  const selectedPreview = clipboardText.value;
+  get('excerpts-current').click();
+  chooseAgain.click();
+  check(selectedOnly.getAttribute('aria-pressed') === 'true' && boxes().length === 1 &&
+        document.activeElement === boxes()[0] && clipboardText.value === selectedPreview && writes.length === 2,
+        'comparing with Current lost the Selected only page or copied automatically');
   boxes()[0].click();
   check(boxes().length === 20 && document.activeElement === boxes()[19] && get('excerpts-later').disabled &&
         !clipboardText.value.includes('#80 · Reply') && excerpts.scrollWidth <= excerpts.clientWidth + 1 &&

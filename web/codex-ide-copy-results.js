@@ -13,6 +13,7 @@ export function installResultCopy(document, get, source) {
   const choices = installExcerptChoices(document, get, source, {
     limit:MAX_RESULTS, change:updatePreview, warn:text => feedback(text, true),
   });
+  let chosenTop = 0;
   let mode = current, snapshot = null, pressed = null, revision = 0, copying = false;
 
   function range({hits, message}) {
@@ -39,14 +40,17 @@ export function installResultCopy(document, get, source) {
   }
   function render(button) {
     if (!dialog.open || toggle.disabled) return;
-    if (button === choose && mode === choose && snapshot) return;
-    choices.close();
+    if (mode === choose && snapshot) {
+      if (button === choose) return;
+      chosenTop = snapshot.parts.length ? preview.scrollTop : 0;
+      choices.pause();
+    }
     mode = button;
     for (const option of scopes) option.setAttribute('aria-pressed', String(mode === option));
     const data = source();
     if (mode === choose) {
-      choices.open(data);
-      updatePreview([]);
+      updatePreview(choices.open(data));
+      preview.scrollTop = chosenTop;
       return;
     }
     const [start, end] = range(data);
@@ -83,13 +87,12 @@ export function installResultCopy(document, get, source) {
     copy.disabled = false;
     copy.setAttribute('aria-disabled', 'false');
   }
-  // Only the preview and the visible choices need identity checks.
+  // Verify both the displayed preview and any retained manual choices.
   // A stable snapshot never re-reads transcript text.
   function unchanged() {
     const data = source();
-    if (mode === choose) {
-      if (!choices.unchanged(data)) return false;
-    } else {
+    if (!choices.unchanged(data)) return false;
+    if (mode !== choose) {
       const [start, end] = range(data);
       if (snapshot.overflow) return snapshot.overflow === end - start;
       if (snapshot.parts[0]?.at !== start || snapshot.parts.length !== end - start) return false;
@@ -97,6 +100,7 @@ export function installResultCopy(document, get, source) {
     return snapshot.parts.every(part => samePart(data, part));
   }
   function clear() {
+    chosenTop = 0;
     choices.close();
     resetPreview();
   }
@@ -111,6 +115,7 @@ export function installResultCopy(document, get, source) {
   function open() {
     if (toggle.disabled || get('panel').hidden || dialog.open || get('match-dialog').open ||
         get('review').open || get('discard').open) return;
+    choices.close();
     dialog.showModal();
     render(current);
     current.focus({preventScroll:true});
