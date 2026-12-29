@@ -276,19 +276,23 @@ fn utf16_source(bytes: &[u8], truncated: bool) -> Option<String> {
         [0xfe, 0xff] => u16::from_be_bytes,
         _ => return None,
     };
-    if bytes.len() % 2 != 0 {
+    let (mut pairs, []) = bytes[2..].as_chunks::<2>() else {
         return None;
+    };
+    // The preview byte limit can fall between a surrogate pair. Only
+    // the final high surrogate in a partial read may be left undecoded.
+    if truncated && matches!(pairs.last().copied().map(convert), Some(0xd800..=0xdbff)) {
+        pairs = &pairs[..pairs.len() - 1];
     }
-    let mut units: Vec<_> = bytes[2..]
-        .chunks_exact(2)
-        .map(|b| convert([b[0], b[1]]))
-        .collect();
-    if truncated && matches!(units.last(), Some(0xd800..=0xdbff)) {
-        units.pop();
+    let mut text = String::with_capacity(pairs.len());
+    for value in char::decode_utf16(pairs.iter().copied().map(convert)) {
+        let ch = value.ok()?;
+        if ch == '\0' {
+            return None;
+        }
+        text.push(ch);
     }
-    String::from_utf16(&units)
-        .ok()
-        .filter(|s| !s.contains('\0'))
+    Some(text)
 }
 
 fn source(file: File, size: u64) -> io::Result<Document> {
@@ -520,6 +524,32 @@ mod tests {
             "sandbox:/mnt/data/a.desktop",
         ] {
             assert!(artifact(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn utf16_preview_preserves_pairs_and_only_tolerates_a_cut_at_the_read_limit() {
+        for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes = |units: &[u16]| {
+                std::iter::once(0xfeff)
+                    .chain(units.iter().copied())
+                    .flat_map(encode)
+                    .collect::<Vec<_>>()
+            };
+            let full = bytes(&[0x4e2d, 0xd83d, 0xde80]);
+            assert_eq!(utf16_source(&full, false).as_deref(), Some("中🚀"));
+            assert_eq!(utf16_source(&full, true).as_deref(), Some("中🚀"));
+            assert_eq!(utf16_source(&full[..6], true).as_deref(), Some("中"));
+            assert!(utf16_source(&full[..6], false).is_none());
+            for invalid in [
+                &full[..7],
+                &bytes(&[0xd83d, 0x41]),
+                &bytes(&[0xde80]),
+                &bytes(&[0x41, 0, 0x42]),
+            ] {
+                assert!(utf16_source(invalid, true).is_none());
+                assert!(utf16_source(invalid, false).is_none());
+            }
         }
     }
 
