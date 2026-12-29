@@ -2075,6 +2075,9 @@ To remove several bookmarks, open **Manage…** in the **Saved** results
 or press Alt+Y. In **Choose**, check the messages across pages and select
 **Unsave…**. Review the count and choose **Remove**, or press Esc to keep
 the bookmarks. Your messages, draft and clipboard stay unchanged.
+Choose **Restore** or press `Alt+U` in Find to undo the last single or
+batch removal. The count includes only messages still loaded in this
+conversation that you have not already bookmarked again.
 
 Switch to **Current**, **This page** or **All results** to compare previews.
 **Choose (N)** shows how many messages you kept. Select it to return to
@@ -2181,7 +2184,8 @@ GTK 预览，原会话保持打开。在图片或 PDF 页按 `Ctrl++`、`Ctrl+-`
 可按档缩放预览快照（5% 至 400%）。按 `Ctrl+1` 查看 **1:1** 快照，
 点击百分比或按 `Ctrl+0` 恢复适应窗口。双击图片可放大查看，按住左键拖动可以平移，
 再次双击恢复适应窗口。按住 Ctrl 滚动滚轮时，预览尽量保留鼠标指向的位置。
-翻到下一张图时保留倍率。在文本页用 **Wrap** 切换自动换行。
+按 `R` 向右旋转 90°，按 `Shift+R` 向左旋转 90°。翻到下一张图时保留倍率和角度，
+原文件保持不变。在文本页用 **Wrap** 切换自动换行。
 聚焦预览后，可以用箭头按钮或 `Alt+PageUp`、`Alt+PageDown` 翻页，用 `Alt+Home`、
 `Alt+End` 跳到首页或末页。页数显示后，连续翻页会从最新目标页继续计数。
 首次读取时也可以按 `Ctrl+J`，输入页码后按回车，预览会在取得页数后校验并跳转。
@@ -2210,7 +2214,8 @@ Ctrl and the mouse wheel to zoom the preview snapshot from 5% to 400%.
 Press `Ctrl+1` for **1:1** snapshot pixels. Click the percentage or press
 `Ctrl+0` to fit the panel. Double-click an area to zoom in, drag to pan
 and double-click again to fit. Ctrl and the mouse wheel zoom around
-the pointer. The next image keeps your zoom level.
+the pointer. Press `R` to rotate right by 90° or `Shift+R` to rotate
+left. The next image keeps your zoom and rotation. The file stays unchanged.
 On text pages, use **Wrap** to wrap long lines.
 With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
 to change pages. Press `Alt+Home` or `Alt+End` for the first or last page.
