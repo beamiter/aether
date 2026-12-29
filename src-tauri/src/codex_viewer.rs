@@ -4,7 +4,7 @@ use crate::{
     codex_document::{self, Content, Document},
     Attachment, LocalSessions,
 };
-use gtk::{gdk, gdk_pixbuf, glib, prelude::*};
+use gtk::{gdk, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -14,7 +14,9 @@ use std::{
 };
 use tauri::Manager;
 
+mod image_zoom;
 mod line_numbers;
+use image_zoom::Zoom;
 
 const PANEL: &str = "aether-codex-document";
 
@@ -87,6 +89,7 @@ struct Reader {
     open_error: gtk::Label,
     pending_open: RefCell<Option<codex_document::OpenRequest>>,
     mode: gtk::ToggleButton,
+    zoom: image_zoom::Controls,
     numbers: gtk::ToggleButton,
     content: RefCell<Option<View>>,
     status: gtk::Label,
@@ -460,6 +463,7 @@ impl Reader {
         let refresh = action("view-refresh-symbolic", "Reload file (Ctrl+R)");
         let find = action("edit-find-symbolic", "Find on this page (Ctrl+F)");
         let line = LineJump::new();
+        let zoom = image_zoom::Controls::new();
         let numbers = gtk::ToggleButton::with_label("Lines");
         numbers.set_tooltip_text(Some(
             "Line numbers (Ctrl+L) · Click a number to select a line · Shift+click to extend",
@@ -471,6 +475,7 @@ impl Reader {
         header.pack_end(&find, false, false, 0);
         header.pack_end(&line.button, false, false, 0);
         header.pack_end(&numbers, false, false, 0);
+        header.pack_end(&zoom.bar, false, false, 0);
         panel.pack_start(&header, false, false, 0);
 
         let status = gtk::Label::new(None);
@@ -584,6 +589,7 @@ impl Reader {
             open_error,
             pending_open: RefCell::new(None),
             mode,
+            zoom,
             numbers,
             content: RefCell::new(None),
             status,
@@ -602,10 +608,42 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.mode.connect_toggled(move |button| {
             if let Some(reader) = weak.upgrade() {
-                if let Some(view) = &*reader.content.borrow() {
-                    view.configure(button.is_active());
+                let active = button.is_active();
+                match reader.content.borrow().as_ref() {
+                    Some(View::Image(pic)) if active != (pic.percent() == Some(100)) => {
+                        reader.zoom_image(if active { Zoom::Actual } else { Zoom::Fit });
+                    }
+                    Some(View::Text(view)) => set_wrap(view, active),
+                    _ => {}
                 }
             }
+        });
+        for (button, zoom) in [
+            (&reader.zoom.smaller, Zoom::Out),
+            (&reader.zoom.larger, Zoom::In),
+            (&reader.zoom.reset, Zoom::Fit),
+        ] {
+            let weak = Rc::downgrade(&reader);
+            button.connect_clicked(move |_| {
+                if let Some(reader) = weak.upgrade() {
+                    reader.zoom_image(zoom);
+                }
+            });
+        }
+        let weak = Rc::downgrade(&reader);
+        reader.scroll.connect_scroll_event(move |_, event| {
+            let mods = event.state() & gtk::accelerator_get_default_mod_mask();
+            if mods == gdk::ModifierType::CONTROL_MASK {
+                if let Some(reader) = weak.upgrade() {
+                    if reader.zoom.bar.is_mapped() {
+                        if let Some(command) = reader.zoom.wheel(event) {
+                            reader.zoom_image(command);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            glib::Propagation::Proceed
         });
         for (button, command) in [
             (&reader.line.button, Command::GoToLine),
@@ -725,6 +763,12 @@ impl Reader {
                 return glib::Propagation::Proceed;
             };
             let navigation = reader.navigation.get();
+            if reader.zoom.bar.is_mapped() {
+                if let Some(zoom) = image_zoom::shortcut(event.keyval(), modifiers) {
+                    reader.zoom_image(zoom);
+                    return glib::Propagation::Stop;
+                }
+            }
             let can_jump = reader.page_input.is_mapped() || navigation.awaiting_count();
             let bar = if reader.find_row.is_visible() {
                 Bar::Find
@@ -749,6 +793,7 @@ impl Reader {
         reader.find_row.hide();
         reader.find.hide();
         reader.mode.hide();
+        reader.zoom.bar.hide();
         reader.numbers.hide();
         reader.previous.hide();
         reader.next.hide();
@@ -1105,6 +1150,7 @@ impl Reader {
                     }
                 };
                 let mut state = reader.navigation.get();
+                let same_page = state.shown == index;
                 let completion = state.complete(requested, index, document.pages);
                 reader.navigation.set(state);
                 match completion {
@@ -1113,7 +1159,7 @@ impl Reader {
                         continue;
                     }
                     Completion::Keep => reader.status.set_text(&previous_status),
-                    Completion::Display => reader.render(document),
+                    Completion::Display => reader.render(document, same_page),
                 }
                 break;
             }
@@ -1131,7 +1177,16 @@ impl Reader {
         });
     }
 
-    fn render(&self, doc: Document) {
+    fn zoom_image(&self, command: Zoom) {
+        if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
+            pic.apply(command, &self.scroll);
+            self.zoom.update(pic.percent());
+            self.mode.set_active(pic.percent() == Some(100));
+        }
+    }
+
+    fn render(&self, doc: Document, same_page: bool) {
+        let center = same_page.then(|| image_zoom::viewport_center(&self.scroll));
         if let Some(child) = self.scroll.child() {
             self.scroll.remove(&child);
         }
@@ -1139,23 +1194,33 @@ impl Reader {
         let view = View::new(doc.content);
         let old = self.content.take();
         let image = matches!(view, View::Image(..));
-        if old.is_none_or(|old| matches!(old, View::Image(..)) != image) {
+        if old
+            .as_ref()
+            .is_none_or(|old| matches!(old, View::Image(..)) != image)
+        {
             self.mode.set_active(false);
         }
         self.mode.set_label(if image { "1:1" } else { "Wrap" });
         self.mode.set_tooltip_text(Some(if image {
-            "Toggle snapshot pixels / fit to panel"
+            "Snapshot pixels (Ctrl+1) / fit to panel (Ctrl+0)"
         } else {
             "Wrap long lines"
         }));
         self.mode.show();
-        view.configure(self.mode.is_active());
+        self.zoom.bar.set_visible(image);
         match &view {
             View::Text(widget) => {
+                set_wrap(widget, self.mode.is_active());
                 line_numbers::set_visible(widget, self.numbers.is_active());
                 self.scroll.add(widget);
             }
-            View::Image(area, ..) => self.scroll.add(area),
+            View::Image(pic) => {
+                if let Some(View::Image(previous)) = old {
+                    pic.restore(&previous, center);
+                }
+                self.zoom.update(pic.percent());
+                self.scroll.add(&pic.area);
+            }
         }
         self.content.replace(Some(view));
         self.scroll.show_all();
@@ -1178,7 +1243,7 @@ impl Reader {
 
 enum View {
     Text(gtk::TextView),
-    Image(gtk::DrawingArea, i32, i32),
+    Image(image_zoom::Snapshot),
 }
 
 impl View {
@@ -1201,54 +1266,17 @@ impl View {
                 width,
                 height,
                 rgba,
-            } => {
-                let (width, height) = (width as i32, height as i32);
-                let pixels = gdk_pixbuf::Pixbuf::from_mut_slice(
-                    rgba,
-                    gdk_pixbuf::Colorspace::Rgb,
-                    true,
-                    8,
-                    width,
-                    height,
-                    4 * width,
-                );
-                let area = gtk::DrawingArea::new();
-                area.connect_draw(move |area, cr| {
-                    let (w, h) = (
-                        area.allocated_width() as f64,
-                        area.allocated_height() as f64,
-                    );
-                    let scale = (w / width as f64).min(h / height as f64).min(1.);
-                    cr.translate(
-                        (w - width as f64 * scale) / 2.,
-                        (h - height as f64 * scale) / 2.,
-                    );
-                    cr.scale(scale, scale);
-                    cr.set_source_pixbuf(&pixels, 0., 0.);
-                    let _ = cr.paint();
-                    glib::Propagation::Stop
-                });
-                Self::Image(area, width, height)
-            }
+            } => Self::Image(image_zoom::Snapshot::new(width as i32, height as i32, rgba)),
         }
     }
+}
 
-    fn configure(&self, enabled: bool) {
-        match self {
-            Self::Text(view) => view.set_wrap_mode(if enabled {
-                gtk::WrapMode::WordChar
-            } else {
-                gtk::WrapMode::None
-            }),
-            Self::Image(area, width, height) => {
-                if enabled {
-                    area.set_size_request(*width, *height);
-                } else {
-                    area.set_size_request(-1, -1);
-                }
-            }
-        }
-    }
+fn set_wrap(view: &gtk::TextView, enabled: bool) {
+    view.set_wrap_mode(if enabled {
+        gtk::WrapMode::WordChar
+    } else {
+        gtk::WrapMode::None
+    });
 }
 
 #[cfg(test)]
@@ -1548,7 +1576,7 @@ mod tests {
             "<b>plain text</b>"
         );
         assert!(!view.is_editable());
-        text.configure(true);
+        set_wrap(view, true);
         assert_eq!(view.wrap_mode(), gtk::WrapMode::WordChar);
         buffer.set_text("甲🚞e\u{301}\r\n\n尾\n");
         let line = LineJump::new();
@@ -1588,13 +1616,26 @@ mod tests {
             height: 4,
             rgba: vec![255; 128],
         });
-        let View::Image(area, ..) = &image else {
-            panic!()
-        };
-        image.configure(true);
-        assert_eq!(area.size_request(), (8, 4));
-        image.configure(false);
-        assert_eq!(area.size_request(), (-1, -1));
+        let View::Image(pic) = &image else { panic!() };
+        pic.set(Some(100));
+        assert_eq!(pic.area.size_request(), (8, 4));
+        pic.set(Some(125));
+        assert_eq!(pic.area.size_request(), (10, 5));
+        pic.set(Some(5));
+        assert_eq!(pic.area.size_request(), (1, 1));
+        pic.set(None);
+        assert_eq!(pic.area.size_request(), (-1, -1));
+
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.hadjustment().set_page_size(4.);
+        scroll.vadjustment().set_page_size(4.);
+        pic.apply(Zoom::Actual, &scroll);
+        pic.apply(Zoom::Fit, &scroll);
+        pic.apply(Zoom::In, &scroll);
+        assert_eq!(pic.percent(), Some(67));
+        pic.apply(Zoom::Fit, &scroll);
+        pic.apply(Zoom::Out, &scroll);
+        assert_eq!(pic.percent(), Some(33));
     }
 
     #[test]
