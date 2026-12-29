@@ -85,6 +85,7 @@ struct Reader {
     content: RefCell<Option<View>>,
     status: gtk::Label,
     navigation: Cell<Navigation>,
+    page_edited: Cell<bool>,
     submit_on_load: Cell<bool>,
 }
 
@@ -147,6 +148,16 @@ impl Navigation {
 
     fn destination(self) -> usize {
         self.target.unwrap_or(self.shown)
+    }
+
+    // Ctrl+J focuses and selects the current number without editing it.
+    // Keep that selection in sync if a reload falls back to the first page.
+    fn entry_replacement(self, current: &str, editing: bool) -> Option<String> {
+        if editing {
+            return None;
+        }
+        let number = (self.destination() + 1).to_string();
+        (current != number).then_some(number)
     }
 
     fn turn(self, command: Command) -> Option<usize> {
@@ -367,6 +378,7 @@ impl Reader {
             content: RefCell::new(None),
             status,
             navigation: Cell::default(),
+            page_edited: Cell::new(false),
             submit_on_load: Cell::new(false),
         });
         let weak = Rc::downgrade(&reader);
@@ -436,6 +448,7 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.page_input.connect_changed(move |entry| {
             if let Some(reader) = weak.upgrade() {
+                reader.page_edited.set(entry.has_focus());
                 reader.submit_on_load.set(false);
             }
             entry.style_context().remove_class("error");
@@ -461,6 +474,7 @@ impl Reader {
             if let Some(reader) = weak.upgrade() {
                 reader.submit_on_load.set(false);
                 entry.set_text(&(reader.navigation.get().destination() + 1).to_string());
+                reader.page_edited.set(false);
             }
             glib::Propagation::Proceed
         });
@@ -724,9 +738,15 @@ impl Reader {
         }
         self.page_input.set_visible(multi);
         self.page_count.set_visible(multi);
-        if !self.page_input.has_focus() {
-            self.page_input
-                .set_text(&(state.destination() + 1).to_string());
+        let focused = self.page_input.has_focus();
+        if let Some(number) =
+            state.entry_replacement(&self.page_input.text(), focused && self.page_edited.get())
+        {
+            self.page_input.set_text(&number);
+            self.page_edited.set(false);
+            if focused {
+                self.page_input.select_region(0, -1);
+            }
         }
         self.page_count.set_text(&format!("/ {}", state.pages));
         self.previous.set_visible(multi);
@@ -949,6 +969,18 @@ mod tests {
         for input in ["", "0", "5", "-1", "1.5", "1a", "18446744073709551616"] {
             assert_eq!(page_index(input, 4), None, "{input}");
         }
+    }
+
+    #[test]
+    fn reload_replaces_an_untouched_jump_selection_but_preserves_a_draft() {
+        let mut nav = Navigation::default();
+        nav.complete(8, 8, 9);
+        assert!(nav.request(8));
+        assert_eq!(nav.entry_replacement("9", false), None);
+        assert_eq!(nav.complete(8, 0, 2), Completion::Display);
+        assert_eq!(nav.entry_replacement("9", false).as_deref(), Some("1"));
+        assert_eq!(nav.entry_replacement("2", true), None);
+        assert_eq!(nav.entry_replacement("9", true), None);
     }
 
     #[test]
