@@ -2415,7 +2415,8 @@ window label. A manual tab or group name and **Hide title details**
 take priority. An explicit `--title` keeps the native window title fixed.
 Safe mode, remote sessions, the native IDE and explicit commands do not
 offer this integration. Title text is for display only. It never selects
-a directory or starts a process.
+a directory or starts a process. To disable all JVide title updates,
+set `let g:jvide_terminal_title = 0` in `~/.vimrc.before` and restart Vim.
 
 When you start `aether --terminal` from tmux, screen, Zellij or an
 editor terminal, the new local shell clears inherited markers for the outer PTY.
@@ -2437,6 +2438,9 @@ that shell. Press `F8` to return to the same list row. From the editor,
 use `Space vj` to resume the shell behind the quickfix list, `Space vg`
 to refresh its results or `Space vx` to clear them. For the current
 window's location list, use `Space vJ`, `Space vG` or `Space vX`.
+Clearing a list keeps earlier entries in Vim's history. Use `:QFHistory`
+or `:LLHistory` to revisit them. Refresh reads the shell's scrollback,
+which can still contain earlier errors.
 
 While editing a file, JVide shows just its name and one status marker. `[+]` means
 this file has unsaved edits. When the current file is clean, `[*]` signals
