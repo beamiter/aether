@@ -4871,6 +4871,25 @@ test('Restore retires a held pointer or Space across a new removal, eviction, pr
  }
 });
 
+test('A held star never reverses a shortcut on this hit but survives restores on other hits',()=>{
+ const h=transcriptHarness(),{get,api}=h,field=get('find'),star=get('find-bookmark');
+ api.render(view({entries:[message(1,'Hit A'),message(2,'Hit B')]}));
+ get('find-toggle').click();find(h,'Hit');
+ const saved=()=>get('find-saved').textContent;
+ const shortcut=value=>assert(key(h,value,field,{altKey:true}));
+ shortcut('b');shortcut('b');assert.equal(saved(),'Saved 0');
+ star.handlers.pointerdown();
+ assert(key(h,'f',star,{ctrlKey:true}));shortcut('u');
+ star.handlers.click({detail:1});
+ assert.equal(saved(),'Saved 1');assert(get('find-restore').hidden);
+ star.handlers.keydown({key:' '});shortcut('b');
+ star.handlers.keydown({key:' ',repeat:true});star.handlers.click({detail:0});
+ assert.equal(saved(),'Saved 0');assert.equal(get('find-restore').textContent,'Restore 1');
+ key(h,'Enter',field);star.handlers.pointerdown();shortcut('u');
+ star.handlers.click({detail:1});assert.equal(saved(),'Saved 2');
+ star.click();assert.equal(saved(),'Saved 1');
+});
+
 test('A re-bookmark from Choose retires only its own restore entry, including across pages',()=>{
  const h=manageBookmarks(Array.from({length:24},(_,i)=>message(i+1,'Hit '+i)));
  const {get,saved}=h,restore=get('find-restore');

@@ -572,7 +572,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     function arm() {
       if (!selected) return;
       const {key, kind, itemType} = selected.row;
-      pressed = {button, key, kind, itemType, ordinal:selected.ordinal, compiled, scope:scope.value};
+      pressed = {button, key, kind, itemType, ordinal:selected.ordinal, compiled, scope:scope.value,
+        saved:bookmarks.has(key)};
     }
     button.addEventListener('pointerdown', arm);
     button.addEventListener('pointercancel', () => { pressed = null; });
@@ -587,6 +588,9 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if (!target && event?.detail > 0) return;
       if (target && (target.retired || target.button !== button || target.key !== selected?.row.key ||
           target.ordinal !== selected?.ordinal || target.compiled !== compiled || target.scope !== scope.value)) return;
+      // A shortcut can save or restore the same hit while the star is held.
+      // Do not turn a pending save into a removal (or vice versa).
+      if (target && button === bookmark && target.saved !== bookmarks.has(target.key)) return;
       action();
     });
   }
