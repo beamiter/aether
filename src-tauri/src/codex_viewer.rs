@@ -84,8 +84,8 @@ struct Reader {
     mode: gtk::ToggleButton,
     content: RefCell<Option<View>>,
     status: gtk::Label,
-    page: Cell<usize>,
-    pages: Cell<usize>,
+    navigation: Cell<Navigation>,
+    submit_on_load: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +121,68 @@ fn shortcut(
         (key::Home | key::KP_Home, gdk::ModifierType::MOD1_MASK) => Some(Command::First),
         (key::End | key::KP_End, gdk::ModifierType::MOD1_MASK) => Some(Command::Last),
         _ => None,
+    }
+}
+
+// One read at a time. Each gesture moves the destination, even when the
+// displayed snapshot is still several pages behind.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Navigation {
+    shown: usize,
+    pages: usize,
+    target: Option<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Completion {
+    Display,
+    Keep,
+    Read(usize),
+}
+
+impl Navigation {
+    fn awaiting_count(self) -> bool {
+        self.pages == 0 && self.target.is_some()
+    }
+
+    fn destination(self) -> usize {
+        self.target.unwrap_or(self.shown)
+    }
+
+    fn turn(self, command: Command) -> Option<usize> {
+        let from = self.destination();
+        match command {
+            Command::Previous if from > 0 => Some(from - 1),
+            Command::Next if from + 1 < self.pages => Some(from + 1),
+            Command::First if from > 0 => Some(0),
+            Command::Last if from + 1 < self.pages => Some(self.pages - 1),
+            _ => None,
+        }
+    }
+
+    fn request(&mut self, page: usize) -> bool {
+        self.target.replace(page).is_none()
+    }
+
+    fn cancel(&mut self) {
+        self.target = None;
+    }
+
+    fn complete(&mut self, requested: usize, index: usize, pages: usize) -> Completion {
+        let target = self.destination();
+        // A reload or an automatic return to page 1 can change the whole
+        // sequence. Never apply a target calculated against a different count.
+        if pages == self.pages && requested == index && target != index && target < pages {
+            if target != self.shown {
+                return Completion::Read(target);
+            }
+            self.target = None;
+            return Completion::Keep;
+        }
+        self.shown = index;
+        self.pages = pages;
+        self.target = None;
+        Completion::Display
     }
 }
 
@@ -304,8 +366,8 @@ impl Reader {
             mode,
             content: RefCell::new(None),
             status,
-            page: Cell::new(0),
-            pages: Cell::new(0),
+            navigation: Cell::default(),
+            submit_on_load: Cell::new(false),
         });
         let weak = Rc::downgrade(&reader);
         reader.mode.connect_toggled(move |button| {
@@ -371,13 +433,21 @@ impl Reader {
                 }
                 glib::Propagation::Proceed
             });
-        reader.page_input.connect_changed(|entry| {
+        let weak = Rc::downgrade(&reader);
+        reader.page_input.connect_changed(move |entry| {
+            if let Some(reader) = weak.upgrade() {
+                reader.submit_on_load.set(false);
+            }
             entry.style_context().remove_class("error");
         });
         let weak = Rc::downgrade(&reader);
         reader.page_input.connect_activate(move |entry| {
             if let Some(reader) = weak.upgrade() {
-                if let Some(page) = page_index(&entry.text(), reader.pages.get()) {
+                let navigation = reader.navigation.get();
+                if navigation.awaiting_count() {
+                    // Revalidate this exact edit once we know the page count.
+                    reader.submit_on_load.set(true);
+                } else if let Some(page) = page_index(&entry.text(), navigation.pages) {
                     reader.load(page);
                 } else {
                     entry.style_context().add_class("error");
@@ -389,7 +459,8 @@ impl Reader {
         let weak = Rc::downgrade(&reader);
         reader.page_input.connect_focus_out_event(move |entry, _| {
             if let Some(reader) = weak.upgrade() {
-                entry.set_text(&(reader.page.get() + 1).to_string());
+                reader.submit_on_load.set(false);
+                entry.set_text(&(reader.navigation.get().destination() + 1).to_string());
             }
             glib::Propagation::Proceed
         });
@@ -401,7 +472,8 @@ impl Reader {
             let Some(reader) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            let can_jump = reader.page_input.is_mapped() && reader.page_input.is_sensitive();
+            let navigation = reader.navigation.get();
+            let can_jump = reader.page_input.is_mapped() || navigation.awaiting_count();
             if let Some(command) = shortcut(
                 event.keyval(),
                 modifiers,
@@ -463,8 +535,7 @@ impl Reader {
     }
 
     fn command(self: &Rc<Self>, command: Command) {
-        let page = self.page.get();
-        let pages = self.pages.get();
+        let navigation = self.navigation.get();
         match command {
             Command::HideFind => self.hide_find(),
             Command::Close => self.close(true),
@@ -494,16 +565,22 @@ impl Reader {
                     }
                 });
             }
-            Command::Reload => self.load(page),
+            Command::Reload if navigation.target.is_none() => self.load(navigation.shown),
             Command::Jump => {
+                self.submit_on_load.set(false);
+                if navigation.pages == 0 {
+                    self.page_count.set_text("/ …");
+                    self.page_count.show();
+                    self.page_input.show();
+                }
                 self.page_input.grab_focus();
                 self.page_input.select_region(0, -1);
             }
-            Command::Previous if page > 0 => self.load(page - 1),
-            Command::Next if page + 1 < pages => self.load(page + 1),
-            Command::First if page > 0 => self.load(0),
-            Command::Last if page + 1 < pages => self.load(pages - 1),
-            _ => {}
+            _ => {
+                if let Some(page) = navigation.turn(command) {
+                    self.load(page);
+                }
+            }
         }
     }
 
@@ -622,6 +699,8 @@ impl Reader {
     }
 
     fn close(&self, restore_focus: bool) {
+        self.navigation.set(Navigation::default());
+        self.submit_on_load.set(false);
         if let Some(parent) = self.sheet.parent().and_downcast::<gtk::Overlay>() {
             parent.remove(&self.sheet);
             if restore_focus {
@@ -636,63 +715,107 @@ impl Reader {
         }
     }
 
-    fn load(self: &Rc<Self>, page: usize) {
-        if !self.refresh.is_sensitive() {
-            return;
+    fn update_navigation(&self) {
+        let state = self.navigation.get();
+        let multi = state.pages > 1;
+        self.refresh.set_sensitive(state.target.is_none());
+        if !multi && self.page_input.has_focus() {
+            self.dismiss.grab_focus();
         }
-        // Keep Escape inside the reader while navigation controls are disabled.
+        self.page_input.set_visible(multi);
+        self.page_count.set_visible(multi);
+        if !self.page_input.has_focus() {
+            self.page_input
+                .set_text(&(state.destination() + 1).to_string());
+        }
+        self.page_count.set_text(&format!("/ {}", state.pages));
+        self.previous.set_visible(multi);
+        self.next.set_visible(multi);
+        self.previous.set_sensitive(state.destination() > 0);
+        self.next
+            .set_sensitive(state.destination() + 1 < state.pages);
+    }
+
+    fn load(self: &Rc<Self>, page: usize) {
+        let mut state = self.navigation.get();
+        let start = state.request(page);
+        self.navigation.set(state);
+        // Move focus only in response to a gesture, never when a background
+        // read completes after the user has returned to the terminal.
         if self.find_row.is_visible() {
             self.query.grab_focus();
         } else {
             self.dismiss.grab_focus();
         }
-        self.page_input.set_sensitive(false);
-        self.previous.set_sensitive(false);
-        self.next.set_sensitive(false);
-        self.refresh.set_sensitive(false);
-        self.status.set_text("Loading preview…");
+        self.update_navigation();
+        let previous_status = self.status.text();
+        if state.pages > 1 {
+            self.status.set_text(&format!("Loading page {}…", page + 1));
+        } else {
+            self.status.set_text("Loading preview…");
+        }
+        if !start {
+            return;
+        }
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let Some(reader) = weak.upgrade() else { return };
-            if reader.current().await {
+            let mut requested = page;
+            while reader.current().await {
                 let path = reader.path.clone();
                 let result = tauri::async_runtime::spawn_blocking(move || {
-                    codex_document::load_current(&path, page)
+                    codex_document::load_current(&path, requested)
                 })
                 .await
                 .unwrap_or_else(|_| Err("Preview worker unavailable.".into()));
-                if reader.current().await {
-                    match result {
-                        Ok((index, document)) => reader.render(document, index),
-                        Err(error) if reader.content.borrow().is_some() => reader
-                            .status
-                            .set_text(&format!("{error}\nShowing last preview.")),
-                        Err(error) => reader.status.set_text(&error),
-                    }
+                if !reader.current().await {
+                    break;
                 }
+                let (index, document) = match result {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        if reader.content.borrow().is_some() {
+                            reader
+                                .status
+                                .set_text(&format!("{error}\nShowing last preview."));
+                        } else {
+                            reader.status.set_text(&error);
+                        }
+                        break;
+                    }
+                };
+                let mut state = reader.navigation.get();
+                let completion = state.complete(requested, index, document.pages);
+                reader.navigation.set(state);
+                match completion {
+                    Completion::Read(target) => {
+                        requested = target;
+                        continue;
+                    }
+                    Completion::Keep => reader.status.set_text(&previous_status),
+                    Completion::Display => reader.render(document),
+                }
+                break;
             }
-            reader.refresh.set_sensitive(true);
-            reader.page_input.set_sensitive(true);
-            reader.previous.set_sensitive(reader.page.get() > 0);
-            reader
-                .next
-                .set_sensitive(reader.page.get() + 1 < reader.pages.get());
+            // Failure or retirement also discards any unserved target.
+            let mut state = reader.navigation.get();
+            state.cancel();
+            reader.navigation.set(state);
+            reader.update_navigation();
+            if reader.submit_on_load.replace(false)
+                && reader.page_input.has_focus()
+                && state.pages > 1
+            {
+                reader.page_input.emit_activate();
+            }
         });
     }
 
-    fn render(&self, doc: Document, page: usize) {
+    fn render(&self, doc: Document) {
         if let Some(child) = self.scroll.child() {
             self.scroll.remove(&child);
         }
         self.status.set_text(&doc.label);
-        self.page_input.set_text(&(page + 1).to_string());
-        self.page_count.set_text(&format!("/ {}", doc.pages));
-        self.page_input.set_visible(doc.pages > 1);
-        self.page_count.set_visible(doc.pages > 1);
-        self.page.set(page);
-        self.pages.set(doc.pages);
-        self.previous.set_visible(doc.pages > 1);
-        self.next.set_visible(doc.pages > 1);
         let view = View::new(doc.content);
         let old = self.content.take();
         let image = matches!(view, View::Image(..));
@@ -826,6 +949,64 @@ mod tests {
         for input in ["", "0", "5", "-1", "1.5", "1a", "18446744073709551616"] {
             assert_eq!(page_index(input, 4), None, "{input}");
         }
+    }
+
+    #[test]
+    fn burst_reads_only_the_first_request_and_the_latest_destination() {
+        let mut nav = Navigation::default();
+        assert!(!nav.awaiting_count());
+        assert!(nav.request(0));
+        assert!(nav.awaiting_count());
+        assert_eq!(nav.complete(0, 0, 9), Completion::Display);
+        assert!(!nav.awaiting_count());
+        assert!(nav.request(nav.turn(Command::Next).unwrap()));
+        for command in [
+            Command::Next,
+            Command::Next,
+            Command::Next,
+            Command::Previous,
+        ] {
+            assert!(!nav.request(nav.turn(command).unwrap()));
+        }
+        assert_eq!(nav.complete(1, 1, 9), Completion::Read(3));
+        assert_eq!(nav.shown, 0);
+        assert_eq!(nav.complete(3, 3, 9), Completion::Display);
+        assert_eq!(nav.shown, 3);
+        assert_eq!(nav.target, None);
+    }
+
+    #[test]
+    fn jumps_rebase_pending_moves_and_reversal_keeps_the_current_snapshot() {
+        let mut nav = Navigation::default();
+        nav.complete(0, 0, 9);
+        assert!(nav.request(nav.turn(Command::Last).unwrap()));
+        assert_eq!(nav.turn(Command::Next), None);
+        assert!(!nav.request(page_index("3", nav.pages).unwrap()));
+        assert_eq!(nav.turn(Command::Previous), Some(1));
+        assert!(!nav.request(nav.turn(Command::First).unwrap()));
+        assert_eq!(nav.turn(Command::Previous), None);
+        assert_eq!(nav.complete(8, 8, 9), Completion::Keep);
+        assert_eq!(nav.target, None);
+        assert_eq!(nav.shown, 0);
+    }
+
+    #[test]
+    fn failure_and_page_count_changes_discard_pending_moves() {
+        let mut nav = Navigation::default();
+        nav.complete(0, 0, 9);
+        assert!(nav.request(1));
+        assert!(!nav.request(5));
+        nav.cancel();
+        assert_eq!(nav.turn(Command::Next), Some(1));
+        assert!(nav.request(1));
+        assert!(!nav.request(8));
+        assert_eq!(nav.complete(1, 1, 3), Completion::Display);
+        assert_eq!(nav.destination(), 1);
+        assert!(nav.request(2));
+        assert!(!nav.request(1));
+        assert_eq!(nav.complete(2, 0, 1), Completion::Display);
+        assert_eq!(nav.destination(), 0);
+        assert_eq!(nav.turn(Command::Last), None);
     }
 
     #[test]
