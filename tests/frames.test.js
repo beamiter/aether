@@ -1607,7 +1607,11 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
   const canvas={width:0,height:0,style:{},getContext:()=>g};
   const g={globalAlpha:alpha,globalCompositeOperation:'source-over',filter:'none',shadowBlur:0,shadowOffsetX:0,shadowOffsetY:0,
    setTransform(value){scale=value;},
-   clearRect(x,y,w,h){if(pixels.length!==canvas.width*canvas.height)pixels=new Uint32Array(canvas.width*canvas.height);for(let row=y;row<y+h;row++)pixels.fill(0,row*canvas.width+x,row*canvas.width+x+w);},
+   clearRect(x,y,w,h){
+    if(pixels.length!==canvas.width*canvas.height)pixels=new Uint32Array(canvas.width*canvas.height);
+    const left=x*scale,right=(x+w)*scale;
+    for(let row=y*scale;row<(y+h)*scale;row++)pixels.fill(0,row*canvas.width+left,row*canvas.width+right);
+   },
    fillRect(x,y,w,h){fills.push([x,y,w,h]);const color=parseInt(this.fillStyle.slice(1),16);
     for(let row=y*scale;row<(y+h)*scale;row++)for(let column=x*scale;column<(x+w)*scale;column++){
      const at=row*canvas.width+column,previous=pixels[at];let result=0;
@@ -1644,16 +1648,22 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
   if(kind==='gap')assert.deepEqual(b.fills,[[120,0,192,120],[120,144,192,432]]);
   if(kind==='mixed')assert.deepEqual(b.fills.slice(1,4),a.fills.slice(5,8),'mixed row retains its individual colors');
  }
- const wallpaper=model(),reference=model(),mixed=updated('mixed');
- const options={ownedOpaqueContext:true};
- for(const view of [wallpaper,reference])setTerminalPaper(view.canvas,'#445566');
- paint(reference.canvas,mixed,1);
- paint(wallpaper.canvas,base,1,undefined,options);
- const clear=wallpaper.g.clearRect,clears=[];
- wallpaper.g.clearRect=(...bounds)=>{clears.push(bounds);clear(...bounds);};
- paint(wallpaper.canvas,mixed,1,undefined,options);
- assert.deepEqual(clears,[[120,0,192,120],[120,120,72,24],[204,120,108,24],[120,144,192,432]]);
- assert.deepEqual(wallpaper.pixels(),reference.pixels(),'wallpaper clears stop on each side of the accent');
+ const mixed=updated('mixed'),options={ownedOpaqueContext:true};
+ for(const scale of [1,2]){
+  const wallpaper=model(),reference=model();
+  for(const view of [wallpaper,reference])setTerminalPaper(view.canvas,'#445566');
+  paint(reference.canvas,mixed,scale);
+  paint(wallpaper.canvas,base,scale,undefined,options);
+  const clear=wallpaper.g.clearRect,clears=[];
+  wallpaper.g.clearRect=(...bounds)=>{clears.push(bounds);clear(...bounds);};
+  paint(wallpaper.canvas,mixed,scale,undefined,options);
+  assert.deepEqual(clears,[[120,0,192,120],[120,120,72,24],[204,120,108,24],[120,144,192,432]]);
+  // The calls use logical coordinates. Check the backing pixels at each edge.
+  const row=120*scale*wallpaper.canvas.width;
+  const edges=[120*scale-1,120*scale,192*scale-1,192*scale,204*scale-1,204*scale];
+  assert.deepEqual(edges.map(x=>wallpaper.pixels()[row+x]),[0x112233,0,0,0x778899,0x778899,0]);
+  assert.deepEqual(wallpaper.pixels(),reference.pixels(),scale+'x wallpaper clears stop on each side of the accent');
+ }
  for(const [scale,alpha,effect]of [[1,.5,{}],[1.25,1,{}],[1,1,{filter:'blur(1px)'}],[1,1,{shadowBlur:2}]]){
   const a=model(alpha),b=model(alpha);Object.assign(a.g,effect);Object.assign(b.g,effect);
   const next=updated('column');paint(a.canvas,base,scale);paint(b.canvas,base,scale,undefined,{ownedOpaqueContext:true});a.fills.length=b.fills.length=0;
