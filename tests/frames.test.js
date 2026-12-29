@@ -1161,7 +1161,7 @@ function atlasModel(){
   return {...surface(true),textureInk:()=>textureInk,loseTexture(){texture.g.isContextLost=()=>true;}};
 }
 
-test('single-row viewport translations clip either edge and replace only the exposed dirty span',()=>{
+test('viewport translations clip either edge and replace the exposed dirty spans',()=>{
  const owner={session:'scroll',epoch:1},options={ownedOpaqueContext:true,cursorLayer:true};
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:0,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
@@ -1169,13 +1169,16 @@ test('single-row viewport translations clip either edge and replace only the exp
  const rows=Array.from({length:5},(_,y)=>({wrapped:false,cells:Array.from({length:16},(_,x)=>
   x===4?cell('界',2):x===5?cell(' ',0):cell(String(y)))}));
  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:16,rows}),owner);
- function scroll({reverse=false,scale=1,software=false,opts=options,paper,short=false,scattered=false}={}){
-  const index=reverse?0:short?3:4, cells=rows[index].cells.slice();
-  cells[4]=cell(' ');cells[5]=cell('X');
-  if(scattered)cells[15]=cell('!');
-  const move={from:reverse?0:1,to:reverse?1:0,count:short?3:4};
+ function scroll({reverse=false,scale=1,software=false,opts=options,paper,short=false,scattered=false,lines=1}={}){
+  const move={from:reverse?0:lines,to:reverse?lines:0,count:rows.length-lines-(short?1:0)};
+  const edits=Array.from({length:lines},(_,i)=>{
+   const index=reverse?i:move.count+i,cells=rows[index].cells.slice();
+   cells[4]=cell(' ');cells[5]=cell(String.fromCharCode(65+i));
+   if(scattered&&i===0)cells[15]=cell('!');
+   return {index,row:{wrapped:false,cells}};
+  });
   const frame=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
-   base_revision:'1',moves:[move],rows:[{index,row:{wrapped:false,cells}}]}),owner);
+   base_revision:'1',moves:[move],rows:edits}),owner);
   const h=atlasModel(),reference=atlasModel(),copies=[],clears=[];
   for(const view of [h,reference]){
    view.g.getContextAttributes=()=>({willReadFrequently:software});
@@ -1190,14 +1193,15 @@ test('single-row viewport translations clip either edge and replace only the exp
   assert.deepEqual(h.words(),reference.words());
   return {copies,clears};
  }
- for(const reverse of [false,true]){
-  assert.deepEqual(scroll({reverse}),{copies:[[0,reverse?24:-24]],clears:[]});
+ for(const reverse of [false,true])for(const lines of [1,2,3,4]){
+  assert.deepEqual(scroll({reverse,lines}),{copies:[[0,lines*(reverse?24:-24)]],clears:[]});
  }
- for(const settings of [{short:true},{scattered:true},{software:true},{scale:2},
+ for(const settings of [{short:true},{short:true,lines:2},{scattered:true},{scattered:true,lines:3},
+   {software:true},{scale:2},{paper:'#112233',reverse:true,lines:2},
    {opts:{cursorLayer:true}},{opts:{ownedOpaqueContext:true}},{paper:'#112233'}]){
   const {copies,clears}=scroll(settings);
   assert.equal(copies[0].length,8);
-  assert.equal(clears.length,settings.scattered?2:1);
+  assert.equal(clears.length,(settings.lines??1)+(settings.scattered?1:0));
  }
 });
 
