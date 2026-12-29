@@ -2,6 +2,7 @@ import {noteWallpaperActivity} from './wallpaper.js';
 import {WALLPAPER_SCENES} from './wallpaper-scenes.js';
 import {directoryCopyAction} from './directory-copy.js';
 import {installCodexScroll} from './codex-scroll.js';
+import {installCodexHintOverlay} from './codex-hint-overlay.js';
 import {createArtifactHitTest} from './codex-artifact-links.js';
 import {installCodexIde} from './codex-ide.js';
 import {installCodexReader} from './codex-reader.js';
@@ -330,7 +331,7 @@ const liveSelection = selectionOverlay && typeof canvas.setPointerCapture === 'f
     joinWrappedRows: joinLiveWraps,
     onFrame(frame) {
       if (frame) paintTerminalFrame(frame);
-      else {terminalCursor.clear();clearPaint(canvas);}
+      else {terminalCursor.clear();codexHintOverlay.clear();clearPaint(canvas);}
       // Stream callers describe after committing their frame/owner. Direct
       // selection gestures still refresh the newly visible frozen frame here.
       if(!liveFramePaintDepth)describeCursor(frame);
@@ -570,6 +571,7 @@ const terminalCursor=installTerminalCursor({
 });
 function syncTerminalCursorFocus(){
   terminalCursor.setFocused(terminalCursorFocused());
+  codexHintOverlay.refresh();
 }
 document.addEventListener?.('focusin',syncTerminalCursorFocus);
 document.addEventListener?.('focusout',()=>{void Promise.resolve().then(syncTerminalCursorFocus);});
@@ -586,6 +588,11 @@ function reportPaintedWindowPixels(frame) {
   }
 }
 let fullscreenCodexOwner=null;
+const codexHintOverlay=installCodexHintOverlay({
+  canvas,layer:document.querySelector('#codex-hint-overlay'),getOwner:()=>owner,
+  eligible:()=>!!owner&&fullscreenCodexOwner===owner&&!sshSession&&!remoteShellTabs.has(epoch)&&
+    !changingTab&&!recovery&&terminalCursorFocused(),
+});
 const codexScroll=installCodexScroll({canvas,
   eligible:()=>!!owner&&fullscreenCodexOwner===owner&&!sshSession&&!remoteShellTabs.has(epoch)&&!changingTab&&!recovery,
   getOwner:()=>owner,
@@ -595,6 +602,7 @@ function paintTerminalFrame(frame) {
   noteWallpaperActivity();
   lastPaintScale = globalThis.devicePixelRatio || 1;
   codexScroll.paint(frame,()=>terminalCursor.paint(frame,lastPaintScale));
+  codexHintOverlay.paint(frame,lastPaintScale);
   reportPaintedWindowPixels(frame);
 }
 function windowPixels(rows, cols) {
@@ -2032,6 +2040,7 @@ function showShellStatus(info,mode){
   }
   fullscreenCodexOwner=info.fullscreen_codex===true&&owner?.session!==sshSession?owner:null;
   if(!fullscreenCodexOwner)codexScroll.stop();
+  codexHintOverlay.refresh();
   const mouse = info.mouse ?? (info.alternate_scroll
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
   if (mouse || !owner || fullscreenCodexOwner !== owner) pendingWheelView = null;
@@ -2057,7 +2066,7 @@ for(const surface of [terminalPanel,historyCanvas])
   streamVisibility.observe(surface,{attributes:true,attributeFilter:['hidden']});
 function stopTransport(){
   inlineStreams.clear();
-  fullscreenCodexOwner=null;codexScroll.stop();
+  fullscreenCodexOwner=null;codexScroll.stop();codexHintOverlay.clear();
   codexReader.reset();
   sshPoller.reset();
   inlineHistory.update(null,false);
@@ -3045,6 +3054,7 @@ async function reconnect(selected=null,saved=null){
 function clearTerminalPaint(){
   if(!changingTab)workbench.setAlternateScreen(false);
   terminalCursor.clear();
+  codexHintOverlay.clear();
   if (liveSelection) liveSelection.reset();
   else clearPaint(canvas);
   clearHyperlinkHint();

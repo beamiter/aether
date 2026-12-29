@@ -1447,6 +1447,11 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   background: var(--accent, #9ac6ff);
   z-index: 2;
 }
+#codex-hint-overlay {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
 #terminal-cursor {
   position: absolute;
   pointer-events: none;
