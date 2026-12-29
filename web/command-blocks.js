@@ -247,6 +247,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   let readingRecord=null;
   const live=document.querySelector('#block-live'),options=document.querySelector('#block-options');
   const older=document.querySelector('#block-older'),newer=document.querySelector('#block-newer');
+  const jumpFailed=document.querySelector('#block-jump-failed'),failedCountNode=document.querySelector('#block-failed-count');
+  const jumpBookmark=document.querySelector('#block-jump-bookmark'),bookmarkCountNode=document.querySelector('#block-bookmark-count');
   const findButton=document.querySelector('#block-find');
   const quickReview=document.querySelector('#block-review'),quickUndo=document.querySelector('#block-undo');
   const removeSelected=document.querySelector('#block-remove');
@@ -711,6 +713,23 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       readingContext.setAttribute('aria-label','Return to command start · '+short);
     }
   }
+  const filterBaseLabels={all:'All commands',failed:'Failed',slow:'Slow ≥ 1 s',bookmarked:'Bookmarked'};
+  function syncBarLiveState(following){
+    if(blockBar?.dataset){
+      const nextState=unread?'unread':filter!=='all'?'filtered':following&&!currentCommandBlock()&&!selectedRecords.size?'live':'reading';
+      if(blockBar.dataset.liveState!==nextState)blockBar.dataset.liveState=nextState;
+    }
+    if(live?.dataset){
+      if(unread){
+        if(live.dataset.unread!=='true')live.dataset.unread='true';
+      }else if(live.dataset.unread!==undefined)delete live.dataset.unread;
+    }
+    const liveTitle=unread
+      ?unread+(unread===1?' new command · Return to live terminal (Esc)':' new commands · Return to live terminal (Esc)')
+      :'Return to live terminal (Esc)';
+    if(live.title!==liveTitle)live.title=liveTitle;
+    if(live.getAttribute?.('aria-label')!==liveTitle)live.setAttribute('aria-label',liveTitle);
+  }
   function showLiveState(){
     showReadingContext();
     if(!chat||controls.hidden||panel.hidden||list.clientHeight===0)return;
@@ -726,6 +745,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     live.hidden=following&&!currentCommandBlock()&&filter==='all'&&!selectedRecords.size;
     const button=unread?unread+' new ↓':'Live ↓';
     if(live.textContent!==button)live.textContent=button;
+    syncBarLiveState(following);
     if(unified&&!currentCommandBlock()){
       navigationButtons.next.disabled=newer.disabled=!canBrowseBlocks()||!total||atBottom();
     }
@@ -777,6 +797,22 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     returnToTerminal();
   }
 
+  function updateJumpBadge(button,countNode,total,visible,kind,shortcuts){
+    if(!button)return;
+    const hide=!total;
+    if(button.hidden!==hide)button.hidden=hide;
+    const disabled=!canBrowseBlocks()||!visible;
+    if(button.disabled!==disabled)button.disabled=disabled;
+    const countText=total?String(visible||total):'';
+    if(countNode&&countNode.textContent!==countText)countNode.textContent=countText;
+    const noun=kind+(visible===1?' command':' commands');
+    const title=visible
+      ?`${visible} ${noun} · Click for previous, Shift+Click for next (${shortcuts})`
+      :`${total} ${kind}${total===1?' command':' commands'} hidden by current filter`;
+    if(button.title!==title)button.title=title;
+    if(button.getAttribute?.('aria-label')!==title)button.setAttribute('aria-label',title);
+  }
+
   function updateNavigationControls(){
     const current=currentCommandBlock(),rows=visibleNavigationRows(),available=canBrowseBlocks();
     navigation.hidden=panel.hidden||!navigationRows.length;
@@ -786,6 +822,28 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(unified)navigationButtons.next.disabled=!available||!rows.length||(!current&&atBottom());
     older.disabled=navigationButtons.previous.disabled;
     newer.disabled=navigationButtons.next.disabled;
+    let failedTotal=0,slowTotal=0,bookmarkedTotal=0,failedVisible=0,bookmarkedVisible=0;
+    for(const row of navigationRows){
+      if(row.failed)failedTotal++;
+      if(row.slow)slowTotal++;
+      if(row.bookmarked)bookmarkedTotal++;
+    }
+    for(const row of rows){
+      if(row.failed)failedVisible++;
+      if(row.bookmarked)bookmarkedVisible++;
+    }
+    if(filterControl?.children?.length){
+      const counts={all:navigationRows.length,failed:failedTotal,slow:slowTotal,bookmarked:bookmarkedTotal};
+      for(const option of filterControl.children){
+        const base=filterBaseLabels[option.value];
+        if(!base)continue;
+        const n=counts[option.value]??0;
+        const nextLabel=n?`${base} (${n})`:base;
+        if(option.textContent!==nextLabel)option.textContent=nextLabel;
+      }
+    }
+    updateJumpBadge(jumpFailed,failedCountNode,failedTotal,failedVisible,'failed','Ctrl+Shift+, / .');
+    updateJumpBadge(jumpBookmark,bookmarkCountNode,bookmarkedTotal,bookmarkedVisible,'bookmarked','Ctrl+, / .');
     findButton.disabled=!find||!available;
     quickCopy.hidden=!copyText||!selectedRecords.size&&!current;
     quickCopy.disabled=!canCopyCommands();
@@ -812,6 +870,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     quickCompare.setAttribute('aria-label',quickCompare.title);
     timeline.update(unified&&chatVisible&&!controls.hidden&&!panel.hidden?rows:[],current,selectedRecords,available);
     showLiveState();
+    if(chat&&!controls.hidden&&!panel.hidden&&list.clientHeight===0)syncBarLiveState(!rows.length||followsLive());
     navigationButtons.top.disabled=navigationButtons.bottom.disabled=!available||!current;
     navigationButtons['select-all'].disabled=!available||!rows.length;
     for(const card of cards.values()){
@@ -2043,9 +2102,24 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       releaseNavigation();
   },{passive:true});
   list.addEventListener('touchmove',releaseNavigation,{passive:true});
+  function jumpFailedCommand(reverse=false){
+    if(!canBrowseBlocks())return false;
+    const primary=reverse?'next-failed':'previous-failed';
+    if(runNavigation(primary))return true;
+    const rows=visibleNavigationRows();
+    const wrap=reverse?rows.find(row=>row.failed):rows.findLast(row=>row.failed);
+    if(!wrap)return false;
+    const card=searchCard(wrap);
+    if(!card||!rememberCommandBlock(wrap))return false;
+    revealBlock(card,null);
+    status.textContent=`Selected command ${wrap.sequence}.`;
+    return true;
+  }
   live.addEventListener('click',goLive);
   older.addEventListener('click',()=>navigateCommandBlocks('previous'));
   newer.addEventListener('click',()=>navigateCommandBlocks('next'));
+  jumpFailed?.addEventListener('click',event=>{jumpFailedCommand(!!event?.shiftKey);});
+  jumpBookmark?.addEventListener('click',event=>{navigateCommandBlocks(event?.shiftKey?'next-bookmark':'previous-bookmark');});
   findButton.addEventListener('click',toggleSearch);
   document.querySelector('#block-search-close')?.addEventListener('click',()=>{
     if(commandSearchOpen)closeSearch();
@@ -2054,12 +2128,22 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   quickCopy.addEventListener('click',()=>copyCommands());
   removeSelected.addEventListener('click',()=>askClear(true));
   clearSelectionButton?.addEventListener('click',()=>clearSelection(true));
+  blockBar?.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
+        event.shiftKey||event.altKey||event.key!=='Escape'||!chat||!canBrowseBlocks())return;
+    event.preventDefault();
+    if(event.repeat)return;
+    if(selectedRecords.size)clearSelection(true);
+    else goLive();
+  });
   list.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
         event.shiftKey||event.altKey||lines?.contains(event.target))return;
-    if(event.key==='Escape'&&chat&&selectedRecords.size&&canBrowseBlocks()){
+    if(event.key==='Escape'&&chat&&canBrowseBlocks()){
       event.preventDefault();
-      if(!event.repeat)clearSelection(true);
+      if(event.repeat)return;
+      if(selectedRecords.size)clearSelection(true);
+      else goLive();
       return;
     }
     if(event.key!=='Delete'||!canRemove())return;
@@ -2073,6 +2157,20 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     tools.open=!!tools.dataset.search||!tools.open;
     delete tools.dataset.search;
     commandSearchOpen=false;
+  });
+  tools.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
+        event.shiftKey||event.altKey||event.key!=='Escape'||!chat||!tools.open)return;
+    event.preventDefault();
+    if(event.repeat)return;
+    if(commandSearchOpen)closeSearch();
+    else{
+      tools.open=false;
+      comparisonNavigation.clearSearch();
+      delete tools.dataset.search;
+      delete tools.dataset.comparison;
+      returnToTerminal();
+    }
   });
   tools.addEventListener('toggle',()=>{
     options.setAttribute('aria-expanded',String(tools.open));

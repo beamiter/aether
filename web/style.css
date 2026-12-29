@@ -19,6 +19,7 @@
   --code-meta: #bb9af7;
   --success: #3cd0a8;
   --warning: #f0b86c;
+  --warning-ink: #1b1304;
   --failure: #f47882;
   --terminal-bg: #0b1321;
   --terminal-canvas-bg: #111820;
@@ -628,9 +629,9 @@ dialog .buttons {
   overflow: auto;
   padding: 7px 16px;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--panel) 55%, var(--terminal-bg));
-  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--ui-text, inherit);
   font-size: .93rem;
 }
 #terminal-chat-transcript #command-block-tools > summary {margin-bottom: 0;}
@@ -641,6 +642,7 @@ dialog .buttons {
   --accent: var(--terminal-accent, #85afff);
   --accent-2: var(--terminal-accent, #6eb5ff);
   --success: var(--terminal-success, #3cd0a8);
+  --warning: var(--terminal-warning, #f0b86c);
   --failure: var(--terminal-failure, #f47882);
   --muted: color-mix(in srgb, var(--terminal-fg) 68%, var(--terminal-canvas-bg));
   --border: color-mix(in srgb, var(--terminal-fg) 22%, var(--terminal-canvas-bg));
@@ -649,6 +651,10 @@ dialog .buttons {
   --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
   --accent-mid: color-mix(in srgb, var(--accent) 22%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 52%, var(--border));
+  --warning-soft: color-mix(in srgb, var(--warning) 13%, transparent);
+  --warning-border: color-mix(in srgb, var(--warning) 55%, var(--border));
+  --danger-soft: color-mix(in srgb, var(--failure) 14%, transparent);
+  --danger-border: color-mix(in srgb, var(--failure) 55%, var(--border));
   --surface-control: color-mix(in srgb, var(--terminal-fg) 10%, var(--terminal-canvas-bg));
   --surface-control-hover: color-mix(in srgb, var(--terminal-fg) 17%, var(--terminal-canvas-bg));
   --surface-ghost-hover: color-mix(in srgb, var(--terminal-fg) 7%, transparent);

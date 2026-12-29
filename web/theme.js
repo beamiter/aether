@@ -31,9 +31,9 @@ export function readable(preferred, backgrounds, threshold = 4.5) {
 
 const properties = [
   'background-color','color','color-scheme','--ui-text','--panel','--border','--muted',
-  '--accent','--accent-2','--accent-ink','--active-bg','--active-text','--success','--warning',
+  '--accent','--accent-2','--accent-ink','--active-bg','--active-text','--success','--warning','--warning-ink',
   '--failure','--terminal-bg','--terminal-canvas-bg','--code-bg','--code-type','--code-meta',
-  '--terminal-fg','--terminal-selection','--terminal-accent','--terminal-success','--terminal-failure',
+  '--terminal-fg','--terminal-selection','--terminal-accent','--terminal-success','--terminal-warning','--terminal-failure',
   ...Array.from({length:16},(_,i)=>'--terminal-ansi-'+i),
 ];
 
@@ -53,10 +53,12 @@ export function themeProperties(theme) {
   const text = readable(ui.text, surfaces, 6);
   const accentSource = theme.tabbar?.active_border;
   const accent = readable(rgb(accentSource) ? accentSource : [80,140,246], surfaces, 5.5);
-  const ansi = (index, fallback) => {
+  const ansiColor = (index, fallback) => {
     const color = terminal?.ansi_colors?.[index];
-    return css(readable(rgb(color) ? color : fallback, surfaces, 5));
+    return readable(rgb(color) ? color : fallback, surfaces, 5);
   };
+  const ansi = (index, fallback) => css(ansiColor(index, fallback));
+  const warning = ansiColor(3,[207,146,69]);
   // Retained output sits on the PTY background, which can have the opposite
   // lightness from the UI. Only semantic labels get contrast adjustment.
   const terminalInk = rgb(terminal?.foreground) ? terminal.foreground : ink(canvas);
@@ -73,13 +75,14 @@ export function themeProperties(theme) {
     ? terminal.ansi_colors[index] : fallback,[canvas]));
   return {
     ...palette,'--terminal-fg':css(terminalInk),'--terminal-accent':css(readable(accent,[canvas])),
-    '--terminal-success':label(2,[44,175,125]),'--terminal-failure':label(1,[219,79,99]),
+    '--terminal-success':label(2,[44,175,125]),'--terminal-warning':label(3,[207,146,69]),
+    '--terminal-failure':label(1,[219,79,99]),
     'background-color':css(backing), color:css(text), 'color-scheme':ink(panel)===white?'dark':'light',
     '--ui-text':css(text), '--panel':css(panel), '--border':css(readable(ui.border, surfaces, 1.45)),
     '--muted':css(readable(ui.text_disabled, surfaces)), '--accent':css(accent),
     '--accent-2':css(accent), '--accent-ink':css(ink(accent)),
     '--active-bg':css(accent), '--active-text':css(ink(accent)),
-    '--success':ansi(2,[44,175,125]), '--warning':ansi(3,[207,146,69]),
+    '--success':ansi(2,[44,175,125]), '--warning':css(warning), '--warning-ink':css(ink(warning)),
     '--failure':ansi(1,[219,79,99]), '--code-type':ansi(6,[68,170,237]),
     '--code-meta':ansi(5,[172,104,224]), '--terminal-bg':css(paper),
     '--terminal-canvas-bg':css(canvas), '--code-bg':css(paper),

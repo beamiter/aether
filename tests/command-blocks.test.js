@@ -1864,3 +1864,184 @@ test('Wave 3 Unified CSS and HTML enforce running pill continuity, distinct sele
   ])assert.match(workbench,pattern);
 });
 
+test('Unified live/reading/unread bar state tracks scrolled reading without redundant writes and restores terminal focus on Escape',async()=>{
+  const {get,document}=commandBlockDom();
+  const list=get('#command-block-list'),create=document.createElement;
+  Object.assign(list,{clientHeight:300,scrollHeight:1200,scrollTop:900,getBoundingClientRect:()=>({top:0,bottom:300})});
+  document.createElement=tag=>{
+    const node=create(tag);
+    if(tag==='details')node.getBoundingClientRect=()=>({top:40,bottom:180});
+    return node;
+  };
+  let rows=[6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5?1:0,command:'cmd '+sequence}));
+  let returned=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,
+    read:async()=>({...snapshot,blocks:rows}),
+    returnToTerminal(){returned++;},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'6','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+
+  const bar=get('#block-bar'),liveBtn=get('#block-live'),tools=get('#command-block-tools');
+  assert.equal(bar.dataset.liveState,'live');
+  assert.equal(liveBtn.hidden,true);
+  assert.equal(liveBtn.dataset.unread,undefined);
+
+  // Scroll up into history -> reading state, zero redundant writes on steady ticks.
+  list.scrollTop=120;
+  list.events.scroll({target:list});
+  assert.equal(bar.dataset.liveState,'reading');
+  assert.equal(liveBtn.hidden,false);
+  assert.equal(liveBtn.textContent,'Live ↓');
+  let stateWrites=0;
+  const rawState=bar.dataset.liveState;
+  Object.defineProperty(bar.dataset,'liveState',{
+    configurable:true,
+    get(){return this._liveState;},
+    set(value){stateWrites++;this._liveState=value;},
+  });
+  bar.dataset._liveState=rawState;
+  for(let i=0;i<25;i++)list.events.scroll({target:list});
+  assert.equal(stateWrites,0,'repeated scroll frames in steady reading state skip redundant liveState writes');
+
+  // New command completes while scrolled up -> unread state & elevated unread pill.
+  rows=[{...block,sequence:'7',revision:'7'.repeat(64),exit:0,command:'cmd 7'},...rows];
+  blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(bar.dataset.liveState,'unread');
+  assert.equal(liveBtn.dataset.unread,'true');
+  assert.equal(liveBtn.textContent,'1 new ↓');
+  assert.match(liveBtn.title,/1 new command/);
+
+  // Escape on #command-block-list (e.g. from <pre> or row action with no multi-selection) goes live and focuses terminal.
+  const press=(target,key,extra={})=>{
+    let prevented=false;
+    target.events.keydown({key,preventDefault(){prevented=true;},...extra});
+    return prevented;
+  };
+  assert.equal(press(list,'Escape',{target:list.children[0].querySelector('pre')}),true);
+  assert.equal(returned,1);
+  assert.equal(bar.dataset.liveState,'live');
+  assert.equal(liveBtn.dataset.unread,undefined);
+  assert.equal(liveBtn.hidden,true);
+
+  // Escape on #block-bar clears multi-selection first (retaining current block), then goes live and restores terminal focus.
+  blocks.navigateCommandBlocks('previous');
+  blocks.navigateCommandBlocks('select-all');
+  assert.equal(bar.dataset.selection,'multi');
+  assert.equal(press(bar,'Escape'),true);
+  assert.equal(returned,1,'first Escape on #block-bar clears range selection without leaving history');
+  assert.equal(bar.dataset.selection,'single');
+  assert.equal(press(bar,'Escape'),true);
+  assert.equal(returned,2,'second Escape on #block-bar goes live and returns terminal focus');
+  assert.equal(bar.dataset.selection,undefined);
+
+  // Escape inside an open #command-block-tools drawer closes it and restores terminal focus (unless defaultPrevented).
+  tools.open=true;
+  assert.equal(press(tools,'Escape',{defaultPrevented:true}),false);
+  assert.equal(tools.open,true);
+  assert.equal(press(tools,'Escape'),true);
+  assert.equal(tools.open,false);
+  assert.equal(returned,3);
+});
+
+test('Unified failed and bookmark jump badges show live counts, update filter options, and wrap on 1-click',async()=>{
+  const {get,document}=commandBlockDom();
+  const filter=get('#block-filter');
+  const filterOptions=['all','failed','slow','bookmarked'].map(value=>{
+    const option=document.createElement('option');
+    option.value=value;
+    return option;
+  });
+  filter.append(...filterOptions);
+
+  let rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5||sequence===7?1:0,command:'cmd '+sequence}));
+  let bookmarked=['4','6'];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,
+    read:async()=>({...snapshot,blocks:rows,bookmarked,durations_ms:{4:1500,6:200}}),
+    returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+
+  const jumpFailed=get('#block-jump-failed'),failedCount=get('#block-failed-count');
+  const jumpBookmark=get('#block-jump-bookmark'),bookmarkCount=get('#block-bookmark-count');
+  const list=get('#command-block-list');
+  const current=()=>list.children.find(card=>card.dataset.current==='true')?.dataset.sequence;
+
+  assert.equal(jumpFailed.hidden,false);
+  assert.equal(jumpFailed.disabled,false);
+  assert.equal(failedCount.textContent,'2');
+  assert.equal(jumpBookmark.hidden,false);
+  assert.equal(jumpBookmark.disabled,false);
+  assert.equal(bookmarkCount.textContent,'2');
+  assert.deepEqual(filterOptions.map(option=>option.textContent),[
+    'All commands (4)','Failed (2)','Slow ≥ 1 s (1)','Bookmarked (2)',
+  ]);
+
+  // 1-click failed jump steps newest -> older -> wraps back to newest; Shift+Click reverses.
+  jumpFailed.events.click({shiftKey:false});
+  assert.equal(current(),'7');
+  jumpFailed.events.click({shiftKey:false});
+  assert.equal(current(),'5');
+  jumpFailed.events.click({shiftKey:false});
+  assert.equal(current(),'7','1-click failed jump wraps cleanly at boundary');
+  jumpFailed.events.click({shiftKey:true});
+  assert.equal(current(),'5','Shift+Click reverses failed jump direction');
+
+  // 1-click bookmark jump cycles chronologically from sequence 5 (older -> 4 -> wraps to 6; Shift+Click newer -> 4).
+  jumpBookmark.events.click({shiftKey:false});
+  assert.equal(current(),'4');
+  jumpBookmark.events.click({shiftKey:false});
+  assert.equal(current(),'6');
+  jumpBookmark.events.click({shiftKey:true});
+  assert.equal(current(),'4');
+
+  // Filtering to bookmarked disables the failed jump badge with an explanatory tooltip.
+  filter.value='bookmarked';
+  filter.events.change();
+  assert.equal(jumpFailed.hidden,false);
+  assert.equal(jumpFailed.disabled,true);
+  assert.match(jumpFailed.title,/hidden by current filter/);
+  assert.equal(jumpBookmark.disabled,false);
+});
+
+test('Wave 4 theme tokens and CSS/HTML enforce light/dark contrast, drawer cohesion, and focus-visible coverage',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {themeProperties,contrast}=await import('../web/theme.js');
+  const read=rel=>readFileSync(new URL(rel,import.meta.url),'utf8');
+  const html=read('../web/index.html');
+  const style=read('../web/style.css');
+  const workbench=read('../web/workbench.css');
+
+  const rgb=value=>value.match(/\d+/g).map(Number);
+  const ansi=Array.from({length:16},(_,i)=>[200+i,190+i,180+i]);
+  const mixed={
+    ui:{window_bg:[250,250,250],panel_bg:[240,240,240],text:[20,20,20],border:[185,185,185],text_disabled:[143,143,143]},
+    terminal:{foreground:[225,232,240],background:[14,19,28],ansi_colors:ansi},
+    tabbar:{active_border:[90,150,250]},
+  };
+  const tokens=themeProperties(mixed);
+  assert.ok(contrast(rgb(tokens['--terminal-warning']),mixed.terminal.background)>=4.5,'--terminal-warning stays legible on dark terminal under light UI');
+  assert.ok(contrast(rgb(tokens['--warning']),rgb(tokens['--warning-ink']))>=4.5,'--warning-ink stays legible on --warning');
+
+  assert.match(html,/id="block-jump-failed"/);
+  assert.match(html,/id="block-jump-bookmark"/);
+  assert.match(style,/#terminal-chat-transcript\s+#command-block-tools\s*\{[^}]*background:\s*var\(--surface-1\)/s);
+  assert.match(style,/#terminal-chat-transcript\s+#command-block-list\s*\{[^}]*--warning:\s*var\(--terminal-warning/s);
+  assert.doesNotMatch(workbench,/#ffcd72|#281906/,'#block-preview removes hardcoded dark hex colors');
+  assert.match(workbench,/#block-preview-text\s+mark\[aria-current\]\s*\{[^}]*var\(--warning\)[^}]*var\(--warning-ink/s);
+  assert.match(workbench,/#command-review-outputs\s+pre\s*\{[^}]*background:\s*var\(--surface-input\)/s);
+  assert.match(workbench,/#command-review\s+pre::highlight\(aether-output-match\)\s*\{[^}]*color:\s*var\(--accent-ink\)/s);
+  assert.match(workbench,/#block-bar\[data-live-state="unread"\]/);
+  assert.match(workbench,/#block-bar\s+#block-live\[data-unread="true"\]/);
+  assert.match(workbench,/#block-bar\[data-live-state\]\s+#block-count::before/);
+  assert.match(workbench,/@container\s+pane\s*\(width\s*<\s*380px\)\s*\{[^}]*#block-jump-failed,\s*#block-jump-bookmark/s);
+  assert.match(workbench,/#command-review\s+:is\(pre,summary,button,input\):focus-visible/);
+});
+
+
