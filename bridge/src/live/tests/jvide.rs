@@ -282,8 +282,10 @@ fn desktop_jvide_focus_edit_save_and_return() {
         // the preview restores the original selection and modified buffer.
         bridge.write(epoch, b"A!\x1b").unwrap();
         wait_title(&mut bridge, epoch, "JVide [E+] · test.txt");
+        click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[关闭]");
+        click_bar(&mut bridge, epoch, "[诊断 2]", "[终端]", "[诊断 2]");
         click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[预览]");
-        click_bar(&mut bridge, epoch, "预览", "1/2", "›");
+        click_bar(&mut bridge, epoch, "[返回]", "1/2", "›");
         click_bar(&mut bridge, epoch, "预览", "2/2", "[返回]");
         click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[W 1]");
         wait_title(&mut bridge, epoch, "JVide [W*] · preview.txt");
