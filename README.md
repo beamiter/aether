@@ -2156,6 +2156,8 @@ GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗�
 即使预览失败，也可以尝试打开。如果系统未能打开文件，侧栏会显示错误提示。
 [支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
 
+KRA、KRZ 和 ORA 优先显示合并图。Sketch、ODG、OTG、FCStd 和 3MF 可查看内嵌缩略图。CBZ 按文件名中的数字顺序翻图，末尾保留文件清单。
+
 CSV、TSV、TAB、PSV、XLSX、ODS 和 SQLite 每页最多显示 200 条记录并重复表头。宽表每 16 列一页，后续列组重复首列方便对照，翻完所有列再看下一批记录。工作簿和数据库按连续页码切换到下一张表。按 `Ctrl+J` 可直接跳到指定页。文本预览中按 `Ctrl+F` 可查找当前页，按 `Enter` 或 `Shift+Enter` 切换匹配项。
 
 侧栏还可以用翻页键切换 OBJ、STL 和 ASCII PLY 的四个视角，或在 GPX、KML 和 GeoJSON 的离线图形与原文之间切换。NPY、NPZ 可查看数组形状、类型和数值样本，ICS、IFB 与 vCard 文件按日程或联系人翻页。
