@@ -2422,12 +2422,29 @@ editor terminal, the new local shell clears inherited markers for the outer PTY.
 JVide can then follow the new window's title and colors. SSH sessions,
 explicit child settings and commands keep their own environment.
 
-JVide shows only the current filename and one status marker. `[+]` means
+In JVide, press `Space vT`, then `s` to open a local embedded shell.
+The title changes to `JVide [SH]` or, when a file eligible for title
+display has unsaved changes, `JVide [SH*]`.
+Neither title includes a filename, directory or command. A narrow toolbar
+keeps the shell marker and any star visible as it drops the JVide prefix.
+The tooltip and screen reader label explain the marker.
+Press `F8` to hide the shell and restore the editor title.
+Set `let g:jvide_terminal_title_shell = 0` in `~/.vimrc.before` to hide
+both shell markers.
+
+In a diagnostics list imported from an embedded shell, press `s` to resume
+that shell. Press `F8` to return to the same list row. From the editor,
+use `Space vj` to resume the shell behind the quickfix list, `Space vg`
+to refresh its results or `Space vx` to clear them. For the current
+window's location list, use `Space vJ`, `Space vG` or `Space vX`.
+
+While editing a file, JVide shows just its name and one status marker. `[+]` means
 this file has unsaved edits. When the current file is clean, `[*]` signals
 unsaved edits in another public local file. If neither marker applies,
 `JVide [RO] · main.rs` means Vim has set `readonly` or `nomodifiable`.
 In `~/.vimrc.before`, use `let g:jvide_terminal_title_readonly = 0` to hide
-`[RO]` or `let g:jvide_terminal_title_others = 0` to hide `[*]`.
+`[RO]` or `let g:jvide_terminal_title_others = 0` to hide `[*]` and the
+star in the embedded shell marker.
 
 If none of those markers apply, `JVide [E] · main.rs` indicates a terminal
 error in the current file. `[W]` indicates a warning. JVide checks terminal

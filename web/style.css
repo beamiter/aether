@@ -1757,13 +1757,23 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 #terminal-location:has(.editor-location) {container: editor / inline-size;}
 #terminal-location .editor-location {display: flex; white-space: pre; color: var(--ui-text);}
-#terminal-location .editor-location > :not(:last-child) {flex: none; color: var(--accent);}
+#terminal-location .editor-location > :not(.editor-file) {flex: none; color: var(--accent);}
 #terminal-location .editor-marker {font-weight: 700;}
 #terminal-location .editor-marker[data-diagnostic="E"] {color: var(--failure);}
 #terminal-location .editor-marker[data-diagnostic="W"] {color: var(--warning);}
 /* Keep the marker and suffix together as Git, panes and tools resize the slot. */
 @container editor (width < 23ch) {
-  #terminal-location .editor-location > :not(.editor-marker,:last-child) {display: none;}
+  #terminal-location .editor-location:not(:has([data-shell])) > :not(.editor-marker,:last-child) {display: none;}
+}
+@container editor (width < 12ch) {
+  #terminal-location .editor-location:has([data-shell]) > :first-child {display: none;}
+}
+@container editor (width < 6ch) {
+  #terminal-location .editor-marker[data-shell] {font-size: 0;}
+  #terminal-location .editor-marker[data-shell]::before {
+    content: attr(data-shell);
+    font-size: .9rem;
+  }
 }
 @container editor (width < 11ch) {
   #terminal-location .editor-marker[data-diagnostic] {font-size: 0;}
@@ -1774,14 +1784,14 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 /* Elide the logical start of the isolated basename. For an RTL name
    the extension is on the left, so the ellipsis belongs on the right. */
-#terminal-location .editor-location > :last-child {
+#terminal-location .editor-file {
   min-width: 0;
   overflow: hidden;
   direction: rtl;
   text-align: left;
   text-overflow: ellipsis;
 }
-#terminal-location .editor-location > :last-child:has(> bdi:dir(rtl)) {direction: ltr;}
+#terminal-location .editor-file:has(> bdi:dir(rtl)) {direction: ltr;}
 .private-tab-title .pane-directory {display: none;}
 .terminal-actions button[aria-pressed="true"] {
   background: var(--accent-soft);

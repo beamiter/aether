@@ -184,6 +184,14 @@ mod tests {
         assert_eq!(display_title("", Some("/home/me/repo"), home), "~/repo");
         assert_eq!(display_title("", Some("/home/me2"), home), "/home/me2");
         assert_eq!(display_title("", None, home), "");
+        for title in ["JVide [SH]", "JVide [SH*]"] {
+            assert_eq!(display_title(title, Some("/repo"), home), title);
+            assert_eq!(
+                display_title(&format!("{title} · .env"), None, home),
+                "JVide"
+            );
+            assert_eq!(display_title(&format!(" {title}"), None, home), "JVide");
+        }
         assert_eq!(
             display_title("JVide [+] · id_rsa", Some("/repo"), home),
             "JVide"

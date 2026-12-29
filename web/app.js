@@ -738,6 +738,13 @@ function localEditorTitle(){
   const title=localTabTitles.get(epoch);
   if(!title)return null;
   if(title==='JVide')return {title};
+  // Shell labels are complete titles. Never take a filename, command or
+  // working directory from the shell, even for a tooltip.
+  if(title==='JVide [SH]'||title==='JVide [SH*]'){
+    const dirty=title==='JVide [SH*]';
+    return {title,shell:true,mark:dirty?'SH*':'SH',
+      status:dirty?'Embedded shell · Unsaved changes in a file':'Embedded shell'};
+  }
   const match=/^JVide (?:\[([+*EW]|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFC-\uFFFF\u{E0000}-\u{10FFFF}/]{1,48})$/u.exec(title);
   const file=match?.[2].trim();
   if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return null;
@@ -746,7 +753,8 @@ function localEditorTitle(){
 }
 let alternateScreen=false;
 function renderLocationLabel(text,editor){
-  const label=editor?.file?'JVide · '+editor.file+(editor.status?', '+editor.status:''):null;
+  const label=editor?.shell?'JVide · '+editor.status:
+    editor?.file?'JVide · '+editor.file+(editor.status?', '+editor.status:''):null;
   if(terminalLocation.textContent===text&&terminalLocation.getAttribute('aria-label')===label)return;
   if(!label){
     terminalLocation.removeAttribute('aria-label');
@@ -756,17 +764,24 @@ function renderLocationLabel(text,editor){
   // Fold the brand independently of the marker. Keep the filename's
   // own direction, even when the available width only fits its suffix.
   const row=document.createElement('span'),brand=document.createElement('span');
-  const marker=document.createElement('span'),divider=document.createElement('span');
-  const tail=document.createElement('span'),file=document.createElement('bdi');
+  const marker=document.createElement('span');
   row.className='editor-location';
   brand.textContent='JVide ';
   marker.className='editor-marker';
-  if(editor.mark==='E'||editor.mark==='W')marker.dataset.diagnostic=editor.mark;
-  marker.textContent=editor.mark?'['+editor.mark+'] ':'';
-  divider.textContent='· ';
-  file.textContent=editor.file;
-  tail.append(file);
-  row.append(brand);row.append(marker);row.append(divider);row.append(tail);
+  row.append(brand);row.append(marker);
+  if(editor.shell){
+    marker.dataset.shell=editor.mark;
+    marker.textContent='['+editor.mark+']';
+  }else{
+    const divider=document.createElement('span'),tail=document.createElement('span'),file=document.createElement('bdi');
+    if(editor.mark==='E'||editor.mark==='W')marker.dataset.diagnostic=editor.mark;
+    marker.textContent=editor.mark?'['+editor.mark+'] ':'';
+    divider.textContent='· ';
+    tail.className='editor-file';
+    file.textContent=editor.file;
+    tail.append(file);
+    row.append(divider);row.append(tail);
+  }
   terminalLocation.replaceChildren(row);
   terminalLocation.setAttribute('aria-label',label);
 }
@@ -781,7 +796,7 @@ function renderTerminalLocation(){
   const editor=localEditorTitle(),text=editor?.title||shell;
   const heading=editor?'Aether · '+editor.title:'Aether';
   if(document.title!==heading)document.title=heading;
-  const tooltip=editor?[editor.title,editor.status,shell].filter(Boolean).join('\n'):shell;
+  const tooltip=editor?[editor.title,editor.status,!editor.shell&&shell].filter(Boolean).join('\n'):shell;
   if(terminalLocation.title!==tooltip)terminalLocation.title=tooltip;
   terminalLocation.hidden=!text;
   renderLocationLabel(text,editor);

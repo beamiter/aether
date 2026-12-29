@@ -238,9 +238,32 @@ fn desktop_jvide_focus_edit_save_and_return() {
     wait_title(&mut bridge, epoch, "JVide [RO] · 终端诊断");
     write_owned_line(&mut bridge, epoch, b"P]\r");
     wait_title(&mut bridge, epoch, "JVide [W] · preview.txt");
-    write_owned_line(&mut bridge, epoch, b":call setqflist([], 'r')\r");
+    bridge.write(epoch, b" vx").unwrap();
     wait_title(&mut bridge, epoch, "JVide · preview.txt");
+    write_owned_line(&mut bridge, epoch, b":colder\r");
+    wait_title(&mut bridge, epoch, "JVide [W] · preview.txt");
     write_owned_line(&mut bridge, epoch, b":qa\r");
+    wait_title(&mut bridge, epoch, "project");
+
+    // The nested shell owns an inner PTY. Hiding it and exiting it must
+    // both restore the editor, then quitting Vim restores the outer shell.
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b"VIMRC_SKIP_PLUGINS=0 \"$JVIDE_ROOT/utils/jvide\" --tui test.txt\n",
+    );
+    wait_title(&mut bridge, epoch, "JVide · test.txt");
+    bridge.write(epoch, b" vTs").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [SH]");
+    bridge.write(epoch, b"\x1b[19~").unwrap();
+    wait_title(&mut bridge, epoch, "JVide · test.txt");
+    bridge.write(epoch, b"A!\x1b").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
+    bridge.write(epoch, b"\x1b[19~").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [SH*]");
+    write_owned_line(&mut bridge, epoch, b"exit 0\r");
+    wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
+    write_owned_line(&mut bridge, epoch, b":qa!\r");
     wait_title(&mut bridge, epoch, "project");
     bridge.close(epoch).unwrap();
 }

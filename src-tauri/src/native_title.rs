@@ -5,13 +5,13 @@ use gtk::prelude::*;
 use webkit2gtk::{WebView, WebViewExt};
 
 fn window_title(title: &str) -> &str {
-    if title == "Aether · JVide" {
+    let Some(label) = title.strip_prefix("Aether · ") else {
+        return "Aether";
+    };
+    if label == "JVide" || crate::jvide_title::shell(label).is_some() {
         return title;
     }
-    let Some((_, name)) = title
-        .strip_prefix("Aether · ")
-        .and_then(crate::jvide_title::parts)
-    else {
+    let Some((_, name)) = crate::jvide_title::parts(label) else {
         return "Aether";
     };
     if !crate::jvide_title::public_file(name) {
@@ -59,6 +59,8 @@ mod tests {
     fn only_bounded_editor_titles_reach_the_desktop() {
         for accepted in [
             "Aether · JVide",
+            "Aether · JVide [SH]",
+            "Aether · JVide [SH*]",
             "Aether · JVide · 结算.py",
             "Aether · JVide [+] · 结算.py",
             "Aether · JVide [*] · 结算.py",
@@ -70,6 +72,10 @@ mod tests {
         }
         for rejected in [
             "Aether · Shell",
+            "Aether · JVide [SH] · file.rs",
+            "Aether · JVide [SH*] /tmp",
+            "Aether · JVide [SH*] ",
+            "Aether · JVide [sh]",
             "Aether · JVide · ",
             "Aether · JVide · ../src/main.rs",
             "Aether · JVide · .env",
