@@ -14,6 +14,7 @@ use jterm_engine::{
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
+    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -117,8 +118,54 @@ pub enum HistorySearchResponse {
     },
 }
 
-// Keyed by absolute physical row and row count, stable across output appends.
-type SearchWindows = BTreeMap<(u64, usize), Arc<str>>;
+// A page can supply thousands of hits. Keep its absolute physical rows,
+// revision and text only once, even if output arrives between those hits.
+struct MatchWindow {
+    first: u64,
+    row_count: usize,
+    revision: u64,
+    text: Arc<str>,
+}
+
+#[derive(Default)]
+struct SearchWindows {
+    pages: Vec<MatchWindow>,
+    by_rows: BTreeMap<(u64, usize), u32>,
+}
+
+impl SearchWindows {
+    fn index(&self, key: (u64, usize)) -> Option<u32> {
+        // Consecutive hits on one page don't need another tree lookup.
+        if let Some(page) = self.pages.last() {
+            if (page.first, page.row_count) == key {
+                return Some((self.pages.len() - 1) as u32);
+            }
+        }
+        self.by_rows.get(&key).copied()
+    }
+
+    fn insert(&mut self, page: MatchWindow) -> u32 {
+        let id = self.pages.len() as u32;
+        self.by_rows.insert((page.first, page.row_count), id);
+        self.pages.push(page);
+        id
+    }
+}
+
+// There are at most 65,536 pages. Byte offsets are bounded by the
+// snapshot limit, including any literal cross-window lookahead.
+const _: () = assert!(MAX_HISTORY_SNAPSHOT_BYTES <= u32::MAX as usize);
+struct SavedMatch {
+    page: u32,
+    start: u32,
+    end: u32,
+}
+
+impl SavedMatch {
+    fn range(&self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
 
 const MAX_NAVIGATION_BYTES: usize = 8 * 1024 * 1024;
 // Use only spare navigation space. Larger projections bypass the cache.
@@ -155,7 +202,7 @@ pub(crate) struct HistorySearch {
     regex: bool,
     whole_word: bool,
     search: SearchCursor,
-    matches: Vec<(HistoryMatch, u64)>,
+    matches: Vec<SavedMatch>,
     windows: SearchWindows,
     projection: Option<(ProjectionKey, Arc<str>)>,
     // Never rewind when a window is evicted. IDs belong to one search and
@@ -275,7 +322,7 @@ impl HistorySearch {
             whole_word: request.whole_word,
             search,
             matches: Vec::new(),
-            windows: SearchWindows::new(),
+            windows: SearchWindows::default(),
             projection: None,
             page_sequence: 0,
             retained_bytes: 0,
@@ -291,9 +338,10 @@ impl HistorySearch {
         let (base, units) = self
             .selected
             .and_then(|selection| {
-                let old = &self.matches[selection.index].0;
-                let previous = old.range.start;
-                (Arc::ptr_eq(&old.text, &found.text) && previous.abs_diff(byte) < byte)
+                let old = &self.matches[selection.index];
+                let previous = old.start as usize;
+                (Arc::ptr_eq(&self.windows.pages[old.page as usize].text, &found.text)
+                    && previous.abs_diff(byte) < byte)
                     .then_some((previous, selection.utf16_start))
             })
             .unwrap_or((0, 0));
@@ -328,15 +376,16 @@ impl HistorySearch {
         {
             return Err("History search selection changed. Start a new search.".into());
         }
-        let (found, _) = self
+        let hit = self
             .matches
             .get(selection.index)
             .ok_or("History search selection expired.")?;
+        let found = &self.windows.pages[hit.page as usize];
         if found.revision != revision || start >= end || end as usize > found.text.len() {
             return Err("History search selection changed. Refresh its current text.".into());
         }
         if (start as usize, end as usize) == (selection.utf16_start, selection.utf16_end) {
-            return Ok(found.text[found.range.clone()].to_owned());
+            return Ok(found.text[hit.range()].to_owned());
         }
         let length = (end - start) as usize;
         let invalid = "Select complete history characters.";
@@ -443,7 +492,7 @@ impl HistorySearch {
             SearchCursor::Limited(message) => return Err((*message).into()),
             SearchCursor::Complete => return Ok(Target::End),
         };
-        let mut found = match progress {
+        let found = match progress {
             HistorySearchProgress::More => {
                 return Ok(Target::More {
                     pending: matches!(self.search, SearchCursor::Pattern(_)),
@@ -466,11 +515,14 @@ impl HistorySearch {
             source_end - (found.offset + found.row_count) as u64,
             found.row_count,
         );
-        if let Some(text) = self.windows.get(&key) {
-            if !Arc::ptr_eq(text, &found.text) && **text != *found.text {
+        let page = if let Some(id) = self.windows.index(key) {
+            let saved = &self.windows.pages[id as usize];
+            if saved.revision != found.revision
+                || (!Arc::ptr_eq(&saved.text, &found.text) && *saved.text != *found.text)
+            {
                 return Err("History match changed. Start a new search.".into());
             }
-            found.text = text.clone();
+            id
         } else {
             if self.retained_bytes + found.text.len() > MAX_NAVIGATION_BYTES {
                 let message = "History navigation exceeds its 8 MiB text limit. Refine the query.";
@@ -480,9 +532,18 @@ impl HistorySearch {
             // A new window always takes priority over cached paint.
             self.projection = None;
             self.retained_bytes += found.text.len();
-            self.windows.insert(key, found.text.clone());
-        }
-        self.matches.push((found, source_end));
+            self.windows.insert(MatchWindow {
+                first: key.0,
+                row_count: found.row_count,
+                revision: found.revision,
+                text: found.text,
+            })
+        };
+        self.matches.push(SavedMatch {
+            page,
+            start: found.range.start as u32,
+            end: found.range.end as u32,
+        });
         Ok(Target::Index(index))
     }
 
@@ -588,15 +649,15 @@ impl HistorySearch {
                 })
             }
         };
-        let (cached, captured_end) = &self.matches[index];
-        let appended = (extent.end - captured_end) as usize;
+        let hit = &self.matches[index];
+        let cached = &self.windows.pages[hit.page as usize];
         let found = HistoryMatch {
             revision: cached.revision,
-            offset: cached.offset + appended,
-            total_rows: cached.total_rows + appended,
+            offset: (extent.end - cached.first) as usize - cached.row_count,
+            total_rows: (extent.end - extent.start) as usize,
             row_count: cached.row_count,
             text: cached.text.clone(),
-            range: cached.range.clone(),
+            range: hit.range(),
         };
         let delivery = projection
             .map(|request| self.project_match(terminal, &found, request, reuse_page))
@@ -949,10 +1010,8 @@ mod tests {
         let mut search = HistorySearch::new(2, "needle".into()).unwrap();
         ready(&mut search, &terminal);
         ready(&mut search, &terminal);
-        assert!(std::sync::Arc::ptr_eq(
-            &search.matches[0].0.text,
-            &search.matches[1].0.text
-        ));
+        assert_eq!(search.matches[0].page, search.matches[1].page);
+        assert_eq!(search.windows.pages.len(), 1);
         terminal.feed(b"\x1b[3J").unwrap();
         assert!(search
             .navigate(&terminal, 1, None, SearchDirection::Newer, None)
@@ -1934,6 +1993,64 @@ mod tests {
     }
 
     #[test]
+    fn dense_unicode_hits_preserve_absolute_rows_during_appends_and_reverse_navigation() {
+        let mut terminal = Terminal::new(2, 16).unwrap();
+        for regex in [false, true] {
+            terminal.feed(b"\x1b[3J").unwrap();
+            terminal.feed("雪🙂xx\r\n".repeat(129).as_bytes()).unwrap();
+            terminal.feed(b"\r\n").unwrap();
+            let rows = terminal.history_rows();
+            let mut search = HistorySearch::with_options(1, "x".into(), true, regex).unwrap();
+            for i in (0..258).chain((0..257).rev()) {
+                let forward = search.selected.is_none_or(|old| i > old.index);
+                if forward && (i == 1 || i == 130) {
+                    terminal.feed(b"new x\r\n").unwrap();
+                }
+                let reply = if forward {
+                    ready(&mut search, &terminal)
+                } else {
+                    search
+                        .navigate(&terminal, 1, None, SearchDirection::Newer, None)
+                        .unwrap()
+                };
+                let HistorySearchResponse::Match {
+                    snapshot,
+                    position,
+                    start,
+                    end,
+                    ..
+                } = reply
+                else {
+                    panic!("missing hit {i}");
+                };
+                assert_eq!(position, i + 1);
+                assert_eq!(snapshot.total_rows, terminal.history_rows());
+                let offset = i / 2 + terminal.history_rows() - rows;
+                let last = snapshot.offset + snapshot.row_count.unwrap() - 1;
+                assert!((snapshot.offset..=last).contains(&offset));
+                // Six UTF-16 units per complete line including the hard break.
+                let expected = (last - offset) * 6 + 4 - i % 2;
+                assert_eq!((start, end), (expected, expected + 1));
+                assert_eq!(
+                    search
+                        .copy_window(
+                            &terminal,
+                            1,
+                            position as u32,
+                            snapshot.revision.parse().unwrap(),
+                            start as u32,
+                            end as u32
+                        )
+                        .unwrap(),
+                    "x"
+                );
+            }
+            assert_eq!(search.matches.len(), 258);
+            assert_eq!(search.windows.pages.len(), if regex { 129 } else { 3 });
+        }
+    }
+
+    #[test]
     fn retrying_oldest_never_reports_a_truncated_navigation_as_complete() {
         let mut terminal = Terminal::new(2, 128).unwrap();
         terminal.feed(b"x\r\n").unwrap();
@@ -1962,6 +2079,11 @@ mod tests {
             assert!(matches!(oldest(&mut search), Err(error) if error.contains("65,536-match")));
         }
         assert_eq!(search.matches.len(), 65_536);
+        assert!(
+            std::mem::size_of_val(search.matches.as_slice()) <= 768 * 1024,
+            "dense hit index consumes {} bytes",
+            std::mem::size_of_val(search.matches.as_slice())
+        );
         assert_eq!(
             search
                 .copy_window(

@@ -337,8 +337,8 @@ impl HistorySearch {
         let newer_rows = (extent.end - source.extent.end) as usize;
         let offset = source.row_offsets.len() - last - 1 + newer_rows;
         let key = (source.extent.start + first as u64, row_count);
-        let text = if let Some(text) = windows.get(&key) {
-            Arc::clone(text)
+        let text = if let Some(id) = windows.index(key) {
+            Arc::clone(&windows.pages[id as usize].text)
         } else if let Some(window) = source.captured_window(first, last) {
             if window.len() > self.max_window_bytes {
                 return Err("History match exceeds its display byte limit.".into());
@@ -517,7 +517,7 @@ mod tests {
             HistorySearch::new(Regex::new("hit").unwrap(), false, expected.len() - 1).unwrap();
         let next = |search: &mut HistorySearch| {
             for _ in 0..1000 {
-                match search.step(&terminal, &SearchWindows::new()) {
+                match search.step(&terminal, &SearchWindows::default()) {
                     Ok(HistorySearchProgress::More) => std::thread::sleep(Duration::from_millis(1)),
                     result => return result,
                 }
@@ -564,7 +564,7 @@ mod tests {
 
     fn ready(search: &mut HistorySearch, terminal: &Terminal) -> HistorySearchProgress {
         for _ in 0..1000 {
-            let progress = search.step(terminal, &SearchWindows::new()).unwrap();
+            let progress = search.step(terminal, &SearchWindows::default()).unwrap();
             if !matches!(progress, HistorySearchProgress::More) {
                 return progress;
             }
@@ -584,8 +584,13 @@ mod tests {
         assert_eq!(&newer.text[newer.range], "雪c");
         // A match ending exactly at a soft wrap needs just the original row.
         assert_eq!(newer.row_count, 1);
-        let key = (terminal.history_extent().start, 1);
-        let windows = SearchWindows::from([(key, Arc::clone(&newer.text))]);
+        let mut windows = SearchWindows::default();
+        windows.insert(super::super::MatchWindow {
+            first: terminal.history_extent().start,
+            row_count: 1,
+            revision: newer.revision,
+            text: Arc::clone(&newer.text),
+        });
         terminal.feed(b"added\r\n").unwrap();
         let HistorySearchProgress::Match(older) = search.step(&terminal, &windows).unwrap() else {
             panic!("missing older hit");
