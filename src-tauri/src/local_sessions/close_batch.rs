@@ -399,7 +399,9 @@ mod tests {
             .write_owned_raw(second.clone(), b"sleep 20\n".to_vec())
             .unwrap();
         let until = Instant::now() + Duration::from_secs(5);
-        while !bridge.close_work(&second).unwrap().requires_confirmation {
+        // Pending input already needs confirmation. Wait for the shell to
+        // hand off the foreground before inspecting the running job.
+        while bridge.close_work(&second).unwrap().reason != "foreground_job" {
             bridge.poll(second.epoch).unwrap();
             assert!(Instant::now() < until);
             thread::sleep(Duration::from_millis(5));
