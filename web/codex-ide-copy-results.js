@@ -4,7 +4,7 @@ import {installExcerptChoices, partAt, samePart} from './codex-ide-excerpt-choic
 
 const MAX_RESULTS = 100, MAX_BYTES = 64 * 1024;
 
-export function installResultCopy(document, get, source) {
+export function installResultCopy(document, get, source, bookmarkChoices) {
   const query = get('find'), toggle = get('find-copy'), dialog = get('excerpts');
   const preview = get('excerpts-preview'), summary = get('excerpts-summary'), status = get('excerpts-status');
   const current = get('excerpts-current'), page = get('excerpts-page'), all = get('excerpts-all');
@@ -13,8 +13,9 @@ export function installResultCopy(document, get, source) {
   const choices = installExcerptChoices(document, get, source, {
     limit:MAX_RESULTS, change:updatePreview, warn:text => feedback(text, true),
   });
+  const bookmark = get('excerpts-bookmark');
   let chosenTop = 0;
-  let mode = current, snapshot = null, pressed = null, revision = 0, copying = false;
+  let mode = current, snapshot = null, revision = 0, copying = false;
 
   function range({hits, message}) {
     if (mode === all) return [0, hits.length];
@@ -31,7 +32,7 @@ export function installResultCopy(document, get, source) {
     snapshot = null;
     preview.value = '';
     preview.rows = 4;
-    copy.disabled = true;
+    copy.disabled = bookmark.disabled = true;
     copying = false;
     copy.setAttribute('aria-disabled', 'true');
     refresh.hidden = true;
@@ -65,6 +66,7 @@ export function installResultCopy(document, get, source) {
   function updatePreview(parts) {
     resetPreview();
     snapshot = {parts};
+    bookmark.disabled = mode !== choose || !parts.length;
     const lines = parts.filter(part => part.title).map(part => part.title + '\n> ' + part.body.join(''));
     if (!lines.length) {
       setLabel(summary, mode === choose ? '0 selected · Check up to 100 messages across pages.' :
@@ -148,24 +150,37 @@ export function installResultCopy(document, get, source) {
   });
   get('excerpts-cancel').addEventListener('click', () => close());
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
-  copy.addEventListener('pointerdown', () => { pressed = revision; });
-  copy.addEventListener('pointercancel', () => { pressed = null; });
-  copy.addEventListener('keydown', event => {
-    if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) pressed = revision;
+  // A held key or pointer must only act on the reviewed selection.
+  function bindAction(button, action) {
+    let pressed = null;
+    button.addEventListener('pointerdown', () => { pressed = revision; });
+    button.addEventListener('pointercancel', () => { pressed = null; });
+    button.addEventListener('keydown', event => {
+      if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) pressed = revision;
+    });
+    button.addEventListener('click', event => {
+      const armed = pressed;
+      pressed = null;
+      if (armed === null ? event?.detail > 0 : armed !== revision) return;
+      if (!dialog.open || get('panel').hidden || toggle.disabled || button.disabled || copying || !snapshot) return;
+      if (!unchanged()) { invalidate(); return; }
+      return action();
+    });
+  }
+  bindAction(bookmark, () => {
+    if (mode === choose && snapshot.parts.length) feedback(bookmarkChoices(snapshot.parts));
   });
-  copy.addEventListener('click', async event => {
-    const armed = pressed;
-    pressed = null;
-    if (armed === null ? event?.detail > 0 : armed !== revision) return;
-    if (!dialog.open || get('panel').hidden || toggle.disabled || copy.disabled || copying || !snapshot?.text) return;
-    if (!unchanged() || preview.value !== snapshot.text) { invalidate(); return; }
+  bindAction(copy, async () => {
+    if (!snapshot.text || preview.value !== snapshot.text) { invalidate(); return; }
     const ticket = revision;
     copying = true;
+    bookmark.disabled = true;
     copy.setAttribute('aria-disabled', 'true');
     feedback('Copying…');
     const ok = await copyText(preview.value);
     if (!dialog.open || revision !== ticket) return;
     copying = false;
+    bookmark.disabled = mode !== choose;
     copy.setAttribute('aria-disabled', 'false');
     feedback(ok ? 'Copied' : 'Copy failed. Select and copy the preview manually.', !ok);
   });

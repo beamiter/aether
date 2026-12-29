@@ -102,7 +102,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let message = 0;
   let matchCase = false, wholeWord = false, justJumped = false;
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
-  const excerpts = installResultCopy(document, get, () => ({hits, message, index}));
+  const excerpts = installResultCopy(document, get, () => ({hits, message, index}), bookmarkChoices);
   const picker = installMatchJump(document, get, at => containing(hits, at), at => {
     justJumped = true;
     index = at;
@@ -114,7 +114,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
     'Ctrl+G jumps to a match number. Alt+C matches case. Alt+W matches whole words. ' +
-    'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+Y previews excerpts to copy. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
+    'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+Y opens excerpt copying and batch bookmarks. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
   bar.hidden = true;
@@ -177,12 +177,29 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     clear.disabled = !compiled && scope.value === 'all' && !matchCase && !wholeWord;
     if (sensitive.disabled !== input.composing) sensitive.disabled = word.disabled = input.composing;
   }
+  function saveHit(hit) {
+    const {row} = hit;
+    bookmarks.set(row.key, {kind:row.kind, itemType:row.itemType});
+    hit.saved = true;
+  }
+  function bookmarkChoices(parts) {
+    const before = bookmarks.size;
+    for (const {at} of parts) if (!hits[at].saved) saveHit(hits[at]);
+    const added = bookmarks.size - before;
+    // Adding bookmarks cannot remove a result, even under the Saved filter.
+    if (added) {
+      updateControls();
+      results.render(hits, message, selected.ordinal, false);
+    }
+    return added ? 'Added ' + added + ' · Saved ' + bookmarks.size : 'Already saved';
+  }
   function toggleBookmark() {
     if (bookmark.disabled || !selected || input.composing) return;
     const hit = hits[message], {row} = hit;
-    if (hit.saved) bookmarks.delete(row.key);
-    else bookmarks.set(row.key, {kind:row.kind, itemType:row.itemType});
-    hit.saved = !hit.saved;
+    if (hit.saved) {
+      bookmarks.delete(row.key);
+      hit.saved = false;
+    } else saveHit(hit);
     optionsStatus.textContent = (hit.saved ? 'Message bookmarked. ' : 'Bookmark removed. ') +
       bookmarks.size + ' saved in this conversation.';
     if (savedOnly) {

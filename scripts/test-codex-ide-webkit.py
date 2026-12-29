@@ -370,8 +370,26 @@ EXERCISE = r"""
         resultList.firstElementChild.querySelector('small').textContent.startsWith('★ ') &&
         query.selectionStart === 2 && query.selectionEnd === 5 && query.selectionDirection === 'backward',
         'bookmark lost the selection or failed to label the message');
+  const saveChecked = get('excerpts-bookmark');
+  get('find-copy').click(); chooseAgain.click();
+  check(saveChecked.disabled, 'empty selection offered a batch bookmark');
+  boxes()[0].click(); boxes()[2].click();
+  const beforeBookmarks = clipboardText.value;
+  saveChecked.focus(); saveChecked.click();
+  check(saved.textContent === 'Saved 2' && get('excerpts-status').textContent.includes('Added 1') &&
+        beforeBookmarks === clipboardText.value && boxes()[0].checked && boxes()[2].checked &&
+        document.activeElement === saveChecked && resultList.children[2].textContent.startsWith('★ ') &&
+        excerpts.scrollWidth <= excerpts.clientWidth + 1 && excerpts.scrollHeight <= excerpts.clientHeight + 1 &&
+        copyExcerpts.getBoundingClientRect().bottom <= innerHeight && writes.length === 2,
+        'batch bookmark lost checks, overflowed, copied or failed to refresh search');
+  saveChecked.click();
+  check(saved.textContent === 'Saved 2' && get('excerpts-status').textContent === 'Already saved',
+        'second bookmark removed an existing star');
+  get('excerpts-cancel').click();
   findKey('ArrowDown');
   findKey('ArrowDown');
+  star.click();
+  check(saved.textContent === 'Saved 1', 'could not remove a batch bookmark');
   star.click();
   check(alt('s') && saved.getAttribute('aria-pressed') === 'true' &&
         saved.textContent === 'Saved 2' && resultList.children.length === 2 &&

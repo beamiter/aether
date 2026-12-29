@@ -215,8 +215,16 @@ Return to **Choose** to resume at your previous row and preview position,
 including in **Selected only**. You can continue a Shift selection from
 the same starting message.
 
-For a set you want to revisit, use Alt+B to bookmark messages in Find
-and enable **Saved** before opening the preview.
+Choose **Bookmark** to add the checked messages from every page to
+**Saved** in this conversation. Existing bookmarks stay in place.
+You can keep adjusting the selection or use **Clear all** to start
+another batch. Neither action removes bookmarks. Bookmarking works
+even if the checked excerpts exceed the clipboard size limit.
+
+To revisit them, close the preview and turn on **Saved** with Alt+S.
+Clear the search first to browse all saved messages, or keep the query
+to see just the matches. Use Alt+B in Find to remove an individual
+bookmark.
 
 Each entry shows the question number when available, the message type,
 and the occurrence number if there are multiple matches. The selected

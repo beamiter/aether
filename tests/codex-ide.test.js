@@ -4402,3 +4402,55 @@ test('Suspended choices never restore unconfirmed text or stale clipboard feedba
  assert(h.boxes()[1].disabled&&!h.list.textContent.includes('Hit two'));
  assert(!preview.value&&h.clear.disabled&&copy.disabled);
 });
+
+test('Bookmark saves checked messages across pages once and leaves the preview, clipboard and existing stars alone',t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:47},(_,i)=>message(i+1,'Hit '+(i+1)));
+ entries[1]={...message(2,'Hit private','status'),item_type:'unconfirmedInput'};
+ const h=chooseExcerpts(entries),{get,toggle,boxes,only,later,preview}=h;
+ const save=get('excerpts-bookmark'),saved=get('find-saved');
+ assert(save.disabled&&boxes()[1].disabled);
+ toggle(0);later.click();toggle(2);later.click();toggle(6);only.click();
+ const expected=preview.value;
+ save.click();
+ assert.equal(saved.textContent,'Saved 3');assert.equal(h.feedback(),'Added 3 · Saved 3');
+ assert.equal(preview.value,expected);assert.equal(boxes().length,3);
+ assert.equal(get('find-bookmark').getAttribute('aria-pressed'),'true');
+ save.click();assert.equal(h.feedback(),'Already saved');
+ toggle(0);h.clear.click();assert(save.disabled);
+ h.earlier.click();toggle(0);toggle(2);save.click();
+ assert.equal(saved.textContent,'Saved 4');assert.equal(h.feedback(),'Added 1 · Saved 4');
+ get('excerpts-cancel').click();saved.click();assert.equal(get('find-status').textContent,'1 / 4');
+ h.open();get('excerpts-all').click();
+ assert.deepEqual(preview.value.split('\n\n'),[1,21,23,47].map(n=>'Reply\n> Hit '+n));
+ get('excerpts-choose').click();h.togglePage();save.click();assert.equal(h.feedback(),'Already saved');
+ assert.deepEqual(writes,[]);
+});
+
+test('Bookmark rejects held input across selections, scopes, stale previews and conversation changes',()=>{
+ const entries=[message(1,'Hit A'),message(2,'Hit B')];
+ const h=chooseExcerpts(entries),{get,toggle}=h;
+ const save=get('excerpts-bookmark'),saved=get('find-saved');
+ toggle(0);save.handlers.keydown({key:' '});toggle(1);
+ save.handlers.keydown({key:' ',repeat:true});save.handlers.click({detail:0});
+ assert.equal(saved.textContent,'Saved 0');
+ save.handlers.pointerdown();get('excerpts-current').click();assert(save.disabled);
+ get('excerpts-choose').click();save.handlers.click({detail:1});assert.equal(saved.textContent,'Saved 0');
+ save.handlers.keydown({key:' '});h.render(2,[entries[0],message(2,'Hit changed')]);
+ assert(save.disabled&&!h.refresh.hidden);h.refresh.click();toggle(0);
+ save.handlers.click({detail:0});assert.equal(saved.textContent,'Saved 0');
+ save.click();assert.equal(saved.textContent,'Saved 1');
+ h.render(3,entries,{thread_id:'another'});assert(!h.dialog.open&&save.disabled);
+ assert.equal(saved.textContent,'Saved 0');
+});
+
+test('Bookmark works above the clipboard byte limit and skips unconfirmed page rows',()=>{
+ const term='雪'.repeat(512),entries=Array.from({length:44},(_,i)=>message(i+1,term));
+ entries[1]={...message(2,term,'status'),item_type:'unconfirmedInput'};
+ const h=chooseExcerpts(entries,term),{get,togglePage,later,copy}=h;
+ togglePage();later.click();togglePage();later.click();togglePage();
+ assert(copy.disabled&&!h.preview.value);assert.match(h.summary(),/64 KiB/);
+ get('excerpts-bookmark').click();
+ assert.equal(get('find-saved').textContent,'Saved 43');
+ assert(copy.disabled&&!h.preview.value);
+});

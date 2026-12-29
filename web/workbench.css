@@ -2622,7 +2622,7 @@ select:not([multiple]) {
 #codex-ide-excerpts-choices:not([hidden]) {min-height:0;display:flex;flex-direction:column;gap:6px}
 #codex-ide-excerpts-choices:not([hidden]) + #codex-ide-excerpts-preview {min-width:0;height:100%;max-height:none;margin:0}
 #codex-ide-excerpts-range {font-variant-numeric:tabular-nums}
-#codex-ide-excerpts-clear, #codex-ide-excerpts-only {margin-left:auto}
+#codex-ide-excerpts-bookmark, #codex-ide-excerpts-only {margin-left:auto}
 #codex-ide-excerpts-batch:not([hidden]) {display:inline-flex;align-items:center;gap:7px;padding:4px 8px;cursor:pointer}
 #codex-ide-excerpts-select {margin:0}
 #codex-ide-excerpts-batch:has(:disabled) {color:var(--muted);cursor:default}
@@ -2640,7 +2640,7 @@ select:not([multiple]) {
 #codex-ide-excerpts-list bdi {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
 @media (max-width:640px) {
   .codex-ide-excerpts-body:has(#codex-ide-excerpts-choices:not([hidden])) {
-    grid-template-columns:100%;grid-template-rows:minmax(10rem,3fr) minmax(5rem,2fr);min-height:16rem;height:58vh;
+    grid-template-columns:100%;grid-template-rows:minmax(14rem,3fr) minmax(5rem,2fr);min-height:20rem;height:58vh;
   }
 }
 @media (max-width:420px),(max-height:420px) {
