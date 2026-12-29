@@ -3340,11 +3340,21 @@ def exercise_frozen_output_review(driver, owned, send, refresh_for, blocks, befo
         return prior?.closest('label:not([hidden])')?.querySelector('mark')?.textContent==='BLOCK_ONE; false' &&
             selected?.checked && !!selected.closest('label:not([hidden])');
     """, [option(before_revision), option(after_revision)]), "filter lost the long command or checked record")
+    # The editable recall above ran the same prefix with an appended command.
+    # Select both hits, then switch back to just the original for export.
     driver.click("#command-record-matches")
     assert driver.execute("""
-        return document.querySelector('#command-record-matches').checked &&
+        const checked=document.querySelectorAll('#command-record-export-options input:checked');
+        return checked.length===3 && document.querySelector('#command-record-matches').checked &&
             document.querySelector(arguments[0]).checked && document.querySelector(arguments[1]).checked;
-    """, [option(before_revision), option(after_revision)]), "matching the long command changed another choice"
+    """, [option(before_revision), option(after_revision)]), "expected the original, its recall and pwd"
+    driver.click("#command-record-matches")
+    assert driver.execute("""
+        const checked=document.querySelectorAll('#command-record-export-options input:checked');
+        return checked.length===1 && checked[0]===document.querySelector(arguments[0]);
+    """, [option(after_revision)]), "clearing matches lost the selection outside the results"
+    driver.click(option(before_revision))
+    assert driver.execute("return document.querySelector('#command-record-matches').indeterminate;")
     driver.click("#command-record-filter-clear")
     assert driver.execute("""
         const checked=Array.from(document.querySelectorAll('#command-record-export-options input:checked'));
