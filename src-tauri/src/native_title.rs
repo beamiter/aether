@@ -8,9 +8,9 @@ fn window_title(title: &str) -> &str {
     if title == "Aether · JVide" {
         return title;
     }
-    let Some(name) = title
-        .strip_prefix("Aether · JVide · ")
-        .or_else(|| title.strip_prefix("Aether · JVide [+] · "))
+    let Some((_, name)) = title
+        .strip_prefix("Aether · ")
+        .and_then(crate::jvide_title::parts)
     else {
         return "Aether";
     };
@@ -61,6 +61,7 @@ mod tests {
             "Aether · JVide",
             "Aether · JVide · 结算.py",
             "Aether · JVide [+] · 结算.py",
+            "Aether · JVide [*] · 结算.py",
         ] {
             assert_eq!(window_title(accepted), accepted);
         }
@@ -70,6 +71,7 @@ mod tests {
             "Aether · JVide · ../src/main.rs",
             "Aether · JVide · .env",
             "Aether · JVide [+] · id_ed25519",
+            "Aether · JVide [*] · credentials",
             "Aether · JVide · work.PEM",
             "Aether · JVide · login\u{202e}txt",
             "Aether · JVide · hello\u{200b}World",

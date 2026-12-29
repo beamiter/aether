@@ -721,7 +721,7 @@ function localEditorTitle(){
   if(!group||group.id!==displayedPaneGroup||group.selected!==epoch||privateGroup(group)||
       group.metadata.title||localTabMetadata.get(epoch)?.title)return '';
   const title=localTabTitles.get(epoch);
-  return title&&/^JVide(?: (?:\[\+\] )?· (?!\.)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})?$/u.test(title)?title:'';
+  return title&&/^JVide(?: (?:\[[+*]\] )?· (?!\.)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})?$/u.test(title)?title:'';
 }
 let alternateScreen=false;
 function renderLocationLabel(text,editor){

@@ -189,6 +189,10 @@ fn desktop_jvide_focus_edit_save_and_return() {
     }
     bridge.write(epoch, b"A!\x1b").unwrap();
     wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
+    bridge.write(epoch, b":vsplit preview.txt\r").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [*] · preview.txt");
+    bridge.write(epoch, b":close\r").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
     bridge
         .write(
             epoch,

@@ -1037,6 +1037,10 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(rendered.className,'editor-location');
  assert.equal(rendered.children[1].children[0].textContent,'结算.py');
  assert.equal(label.title,'JVide · 结算.py\nLocal · /work');
+ report('JVide [*] · 检查.py');
+ assert.equal(rendered.children[0].textContent,'JVide [*] · ');
+ assert.equal(rendered.children[1].children[0].textContent,'检查.py');
+ assert.equal(doc.title,'Aether · JVide [*] · 检查.py');
  const longName='结算'.repeat(18)+'-عربي.tsx';
  report('JVide [+] · '+longName);
  assert.equal(rendered.children[0].textContent,'JVide [+] · ');
@@ -1062,7 +1066,7 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(doc.title,'Aether');
  await h.click('#workspace-group-private-title');
  assert.equal(doc.title,'Aether · JVide · changed.py');
- for(const invalid of ['other','JVide · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49)]){
+ for(const invalid of ['other','JVide · .env','JVide [*] · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49)]){
   report(invalid);
   assert.equal(doc.title,'Aether');
   assert.equal(label.textContent,'Local · /work');

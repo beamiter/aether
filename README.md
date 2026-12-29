@@ -2410,6 +2410,11 @@ Safe mode, remote sessions, the native IDE and explicit commands do not
 offer this integration. Title text is for display only. It never selects
 a directory or starts a process.
 
+With a recent JVide, `[+]` marks edits in the current file. If you switch
+to a clean file, `[*]` means another local file still has unsaved changes.
+The title only names the current file. To hide the second marker, add
+`let g:jvide_terminal_title_others = 0` to `~/.vimrc.before`.
+
 Aether checks automatic JVide titles before displaying them. For a dotfile,
 a credential such as `id_ed25519` or a key such as `client.pem`, the label
 shows only `JVide`. A path, hidden formatting character or filename longer
