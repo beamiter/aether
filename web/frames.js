@@ -927,47 +927,35 @@ export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio 
   return {width, height, cssWidth, cssHeight, scale, mergeBackgrounds};
 }
 
-// All-or-nothing proof keeps arbitrary damage shapes on the original pass.
-function paintBackgroundBand(g, frame, damage, paper, covered) {
-  if (damage.length < 8) return false;
-  const {y,first,last} = damage[0], tail = damage[damage.length-1];
-  if (first < 0 || first >= last || last > frame.cols || tail.y !== y+damage.length-1 ||
-      tail.first !== first || tail.last !== last || frame.rows[y].length < last ||
-      frame.rows[tail.y].length < last) return false;
-  const background = frame.rows[y][first].background;
-  if (frame.rows[tail.y][last-1].background !== background) return false;
-  for (let index=0; index<damage.length; index++) {
-    const span = damage[index], row = frame.rows[span.y];
-    if (span.y !== y+index || span.first !== first || span.last !== last || row.length < last ||
-        row[first].background !== background || row[last-1].background !== background) return false;
-  }
-  for (const span of damage) {
-    const row = frame.rows[span.y];
-    for (let column=first+1; column<last-1; column++) {
-      if (row[column].background !== background) return false;
-    }
-  }
-  if (paper !== undefined && sameCellColor(background,paper)) {
-    if (covered) g.clearRect(first*CELL_WIDTH,y*CELL_HEIGHT,(last-first)*CELL_WIDTH,damage.length*CELL_HEIGHT);
-    return true;
-  }
-  g.fillStyle = cssColor(background);
-  g.fillRect(first*CELL_WIDTH,y*CELL_HEIGHT,(last-first)*CELL_WIDTH,damage.length*CELL_HEIGHT);
-  return true;
-}
-
-function paintBackgrounds(g, frame, damage, merge, paper, covered) {
+function paintBackgrounds(g, frame, damage, merge, paper, covered, bands) {
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
   let backgroundSet = false, previousBackground;
-  for (const {y,first,last} of damage) {
+  for (let index=0; index<damage.length; index++) {
+    const {y,first,last} = damage[index];
     const row = frame.rows[y];
     const limit = Math.min(last,row.length);
     for (let start=first; start<limit;) {
       const background = row[start].background;
       let end = start+1;
       if (merge) while (end<limit && row[end].background === background) end++;
+      // Join complete uniform spans only. A gap, different extent or mixed
+      // row ends this rectangle without disabling later independent bands.
+      let height = 1;
+      if (bands && start === first && end === last) {
+        while (index+1 < damage.length) {
+          const next = damage[index+1];
+          if (next.y !== y+height || next.first !== first || next.last !== last) break;
+          const cells = frame.rows[next.y];
+          if (cells.length < last || cells[last-1].background !== background) break;
+          let x = first;
+          while (x < last-1 && cells[x].background === background) x++;
+          if (x < last-1) break;
+          index++;
+          height++;
+        }
+      }
       if (paper !== undefined && sameCellColor(background,paper)) {
-        if (covered) g.clearRect(start*cw,y*ch,(end-start)*cw,ch);
+        if (covered) g.clearRect(start*cw,y*ch,(end-start)*cw,height*ch);
         start = end;
         continue;
       }
@@ -977,7 +965,7 @@ function paintBackgrounds(g, frame, damage, merge, paper, covered) {
         previousBackground = background;
         backgroundSet = true;
       }
-      g.fillRect(start*cw,y*ch,(end-start)*cw,ch);
+      g.fillRect(start*cw,y*ch,(end-start)*cw,height*ch);
       start = end;
     }
   }
@@ -1219,8 +1207,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   const backgroundBands = !rasterized && !batched && options?.ownedOpaqueContext === true && mergeBackgrounds &&
     g.globalAlpha === 1 && g.globalCompositeOperation === 'source-over' &&
     (!g.filter || g.filter === 'none') && !g.shadowBlur && !g.shadowOffsetX && !g.shadowOffsetY;
-  if (!rasterized && !batched && (!backgroundBands || !paintBackgroundBand(g,frame,damage,paper,covered)))
-    paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered);
+  if (!rasterized && !batched)
+    paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered,backgroundBands);
   if (!(rasterized && rasterized.completeInk)) {
     // Styled ink restores this actual outer alpha after each glyph. Atlas
     // textures keep their independent explicit alpha setup.
