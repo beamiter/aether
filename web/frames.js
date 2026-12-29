@@ -168,6 +168,7 @@ const CELL_DECORATIONS = 4 | 8 | CELL_OVERLINE;
 const GLYPH_ATLAS_COLUMNS = 16;
 const GLYPH_ATLAS_MIN_DAMAGE = 512;
 const WARM_GLYPH_ATLAS_MIN_DAMAGE = 16;
+const WARM_GLYPH_MISS_LIMIT = 16;
 // WebKit can use different text antialiasing on surfaces at or below
 // 128² pixels, including a 128×128 atlas at a 12 px terminal font.
 const SMALL_SURFACE_MAX_PIXELS = 128 * 128;
@@ -175,6 +176,7 @@ const GLYPH_ATLAS_SAMPLE = 768;
 const paintPalette = createPalettePainter();
 let paintTruecolor = createTruecolorPainter(CELL_WIDTH,CELL_HEIGHT,CELL_TEXT_TOP);
 let scratchSlots = new Uint16Array(0);
+const scratchStyledSlots = new Uint32Array(WARM_GLYPH_MISS_LIMIT);
 let scratchIndices = new Uint32Array(0);
 const scratchRasterRows = [];
 
@@ -536,7 +538,7 @@ function canMixEditedInk(g, frame, damage, scale) {
   return eligible && damage.every(({y})=>!frame.rows[y].imageSlices?.length) && defaultInkContext(g);
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit, nativeStyles = false) {
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
   const edit1x = activeEdit && scale === 1;
   if (edit1x && !canMixEditedInk(g,frame,damage,scale)) return null;
   const cache = glyphCanvases.get(canvas.ownerDocument);
@@ -551,13 +553,15 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
   // The layout already maps keys to final texture positions. Put those
   // positions (+1 for the empty sentinel) straight into the scratch grid.
   // Never repack tiles or append misses while drawing a small update.
-  let slots, totalMisses = 0, styled = false;
+  let slots, totalMisses = 0, styled = 0;
+  let canMixStyles = defaultScroll && scale === 1;
   for (const span of damage) {
     // Untouched scratch slots are zero. Short spans keep native ink and
     // cannot contribute hits or misses to a longer span's cache decision.
     if (edit1x && !warmSpan(span)) continue;
     const {y,first,last} = span;
     const row = frame.rows[y];
+    const priorStyles = styled;
     let hits = 0, misses = 0;
     for (let x=first,limit=Math.min(last,row.length); x<limit; x++) {
       const key = glyphKey(row,x,limit);
@@ -565,9 +569,9 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
       // A styled hit can rasterize differently at the atlas origin. Keep it
       // in the native ink budget, leaving neighboring plain text eligible.
       const decorated = row[x].style !== 0 || !!row[x].underline;
-      const pos = (edit1x || nativeStyles) && decorated ? undefined : layout.byKey.get(key);
+      const pos = edit1x && decorated ? undefined : layout.byKey.get(key);
       if (pos === undefined) {
-        if (++totalMisses > 16) return null;
+        if (++totalMisses + styled > WARM_GLYPH_MISS_LIMIT) return null;
         if (totalMisses === 1 && !edit1x) {
           if (!defaultScroll && (!activeEdit || !canMixEditedInk(g,frame,damage,scale))) return null;
           if (!canMixInk(canvas,source)) return null;
@@ -580,22 +584,27 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
         continue;
       }
       hits++;
-      styled ||= decorated;
       slots ??= rentSlots(frame.cols * frame.rows.length);
-      slots[y*frame.cols+x] = pos+1;
+      const index = y*frame.cols+x;
+      slots[index] = pos+1;
+      // Fully cached scrolls keep even dense styles. Remember only the
+      // positions we could afford to draw natively if a later glyph misses.
+      if (decorated) {
+        if (styled < WARM_GLYPH_MISS_LIMIT) scratchStyledSlots[styled] = index;
+        styled++;
+      }
     }
     // Require enough hits in every span. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
     if (hits < 3*misses) return null;
-    if (styled && totalMisses) {
-      // Keep fully cached scrolls intact. If a new glyph forces native
-      // ink, retry the small 1× band once with all styles drawn in place.
-      // Recount from the start so earlier rows also obey the miss limits.
-      if (!defaultScroll || scale !== 1 || nativeStyles) return null;
-      return warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll,activeEdit,true);
+    if (styled) {
+      const styles = styled - priorStyles;
+      if (hits - styles < 3*(misses + styles)) canMixStyles = false;
+      if (totalMisses && (!canMixStyles || totalMisses + styled > WARM_GLYPH_MISS_LIMIT)) return null;
     }
   }
   if (!slots || cache.layout !== layout) return null;
+  if (totalMisses) for (let i=0; i<styled; i++) slots[scratchStyledSlots[i]] = 0;
   const texture = source.getContext('2d');
   if (!texture || texture.isContextLost?.()) {
     cache.layout = undefined;

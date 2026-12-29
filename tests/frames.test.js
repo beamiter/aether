@@ -1488,9 +1488,10 @@ test('active scrolling draws isolated misses natively without joining strips acr
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
  const options={ownedOpaqueContext:true,cursorLayer:true};
- function scroll({scale=1,software=false,style=0,cold=1,compact=false,lines=1,partial=false,lost=false,cachedRows=0}={}){
+ function scroll({scale=1,software=false,style=0,cold=1,compact=false,lines=1,partial=false,lost=false,cachedRows=0,
+  styleCells=1,sparseFirst=false}={}){
   const row=()=>({wrapped:false,cells:[...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ界 文 '.repeat(2)].map((text,x)=>({
-   text,style:x===1?style:0,width:text===' '?0:/[界文]/.test(text)?2:1,foreground:'#ffffff',
+   text,style:x>0&&x<=styleCells?style:0,width:text===' '?0:/[界文]/.test(text)?2:1,foreground:'#ffffff',
    background:text===' '?'#aabbcc':'#112233',
   }))});
   const previous=row();
@@ -1506,6 +1507,7 @@ test('active scrolling draws isolated misses natively without joining strips acr
   const edits=Array.from({length:lines},(_,i)=>({index:8-lines+i,row:i===lines-1?line:row()}));
   for(const edit of edits.slice(cachedRows,-1))edit.row.cells[2].text='!';
   if(cachedRows===lines)edits.at(-1).row=row();
+  if(sparseFirst)for(const cell of edits[0].row.cells.slice(3)){cell.text=' ';cell.width=1;}
   const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
    base_revision:'1',moves:[{from:lines,to:0,count:8-lines}],rows:edits}),owner);
   const h=atlasModel();
@@ -1514,6 +1516,8 @@ test('active scrolling draws isolated misses natively without joining strips acr
   const warmed=h.textureInk();
   if(lost)h.loseTexture();
   h.draws.length=0;
+  h.layoutChecks=0;
+  h.canvas.closest=()=>{h.layoutChecks++;return null;};
   paint(h.canvas,after,scale,undefined,options);
   assert.equal(h.textureInk(),warmed,'partial reuse cannot append to the atlas');
   return h;
@@ -1545,8 +1549,13 @@ test('active scrolling draws isolated misses natively without joining strips acr
   assert.equal(scroll({style,lines:3,cachedRows:3}).ink(),0,'fully cached styled bands keep their original tiles');
  }
  const late=scroll({style:1,lines:3,cachedRows:2});
+ assert.equal(late.layoutChecks,1,'a late miss does not restart glyph planning');
  assert.equal(late.ink(),6,'a late miss returns all three styled glyphs to native ink');
  assert.deepEqual(late.words(),scroll({style:1,lines:3,cachedRows:2,software:true}).words());
+ assert.equal(scroll({style:1,lines:3,cachedRows:2,sparseFirst:true}).ink(),155,'a late miss checks the earlier sparse row');
+ assert.equal(scroll({style:1,lines:3,cachedRows:3,sparseFirst:true}).ink(),0,'the sparse row remains eligible on a full hit');
+ assert.equal(scroll({style:1,lines:3,cachedRows:3,styleCells:20}).ink(),0,'fully cached styles may exceed the native budget');
+ assert.equal(scroll({style:1,lines:3,cachedRows:2,styleCells:9}).ink(),228,'a late miss rejects an over-budget prefix');
  assert.equal(scroll({style:1,lines:3,cold:10}).ink(),16,'a styled miss is counted only once');
  assert.equal(scroll({style:1,lines:3,cold:11}).ink(),228,'the style budget applies across all rows');
  assert.equal(scroll({style:1,compact:true}).ink(),9,'a styled hit cannot inflate the mixed hit ratio');
