@@ -70,11 +70,21 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     if (selected !== Boolean(previousSurface)) (selected ? transcript : blockHome).append(blockControls);
     if (pane.dataset.presentation !== mode) pane.dataset.presentation = mode;
     const supportsBlocks = !!owner && integrated();
+    const modeTitles = {
+      terminal: 'Show the live terminal',
+      block: supportsBlocks ? 'Command blocks · separate cards with per-block output scroll' : 'Command blocks · requires a local jsh session',
+      unified: supportsBlocks
+        ? 'Unified continuous transcript · Ctrl+Shift+[/] browse, Shift+↑/↓ select, Ctrl+Enter rerun, Delete remove'
+        : 'Continuous command and output history · requires a local jsh session',
+      chat: supportsBlocks ? 'Terminal Chat · conversational command transcript' : 'Terminal Chat · jsh provides a command transcript',
+    };
     for (const [value, button] of modes) {
       const disabled = !owner || (requiresIntegration(value) && !supportsBlocks);
       if (button.disabled !== disabled) button.disabled = disabled;
       const pressed = String(mode === value);
       if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+      const nextTitle = modeTitles[value];
+      if (button.title !== nextTitle) button.title = nextTitle;
     }
     if (legacyInput.hidden !== selected) legacyInput.hidden = selected;
     const dockHidden = !surface || surface === 'fullscreen';

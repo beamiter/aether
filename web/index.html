@@ -958,6 +958,7 @@
     <div id="terminal-chat-dock" hidden>
       <span id="terminal-chat-surface"></span>
       <div id="running-command" hidden>
+        <span id="running-indicator" aria-hidden="true"></span>
         <span id="running-name"></span>
         <span id="running-time" aria-label="Foreground process elapsed time"></span>
         <button id="running-live" type="button" title="Return to the live cursor">Live ↓</button>
@@ -1088,16 +1089,17 @@
         <option value="slow">Slow ≥ 1 s</option>
         <option value="bookmarked">Bookmarked</option>
       </select>
-      <button id="block-review" type="button" hidden>Review</button>
+      <button id="block-review" type="button" hidden title="Review selected commands (Ctrl+Shift+I)" aria-keyshortcuts="Control+Shift+I">Review</button>
       <button id="block-compare" type="button" hidden>Compare</button>
       <button id="block-copy-command" type="button" title="Copy selected commands" aria-label="Copy selected commands" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"></use></svg></button>
       <button id="block-remove" type="button" hidden title="Remove selected commands… (Delete)" aria-label="Remove selected commands" aria-keyshortcuts="Delete"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
+      <button id="block-clear-selection" type="button" hidden title="Clear range selection (Esc)" aria-label="Clear range selection" aria-keyshortcuts="Escape">Clear</button>
       <button id="block-undo" type="button" title="Undo the last removal or clear" hidden>Undo</button>
-      <button type="button" id="block-live" title="Return to live terminal" aria-label="Return to live terminal" hidden>Return to live</button>
+      <button type="button" id="block-live" title="Return to live terminal (Esc)" aria-label="Return to live terminal" aria-keyshortcuts="Escape" hidden>Return to live</button>
       <button type="button" id="block-find" aria-label="Find in commands" title="Find in commands (Ctrl+Shift+G)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg></button>
       <button type="button" id="block-workspace" aria-label="Search commands across panes" aria-haspopup="dialog" aria-controls="workspace-block-search" title="Search commands across panes (Ctrl+Shift+Alt+F)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-blocks"></use></svg></button>
-      <button type="button" id="block-older" aria-label="Previous command" title="Previous command (Ctrl+Shift+[)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
-      <button type="button" id="block-newer" aria-label="Next command" title="Next command (Ctrl+Shift+])"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+      <button type="button" id="block-older" aria-label="Previous command" title="Previous command (Ctrl+Shift+[ · Shift+↑ extends selection)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+      <button type="button" id="block-newer" aria-label="Next command" title="Next command (Ctrl+Shift+] · Shift+↓ extends selection)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
       <button type="button" id="block-options" aria-label="Command block tools" title="Command block tools" aria-expanded="false" aria-controls="command-block-tools"><svg class="ui-icon" aria-hidden="true"><use href="#icon-more"></use></svg></button>
     </div>
     <div id="block-timeline" hidden role="slider" aria-label="Command timeline" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1"
@@ -1112,7 +1114,7 @@
         <label title="Keep lines that do not match"><input id="block-lines-drop" type="checkbox">Invert</label>
         <label title="Show line numbers within the retained output. A colon marks kept lines and a dash marks context. Copy lines omits the prefixes."><input id="block-lines-numbers" type="checkbox">Line numbers</label>
         <label>Context <select id="block-lines-context"><option value="0">0</option><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option><option value="5">±5</option><option value="10">±10</option></select></label>
-        <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)">×</button>
+        <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)" aria-keyshortcuts="Escape">×</button>
       </div>
       <div class="block-lines-controls" id="block-lines-actions">
         <span id="block-lines-status" role="status"></span>
@@ -1122,7 +1124,7 @@
           <span id="block-lines-position" role="status"></span>
           <button id="block-lines-go" type="button" title="Select this line in the original output (Alt+Enter)" aria-keyshortcuts="Alt+Enter" disabled>Go to line</button>
         </div>
-        <button id="block-lines-copy" type="button" title="Copy visible lines (Ctrl+Enter)" disabled>Copy lines</button>
+        <button id="block-lines-copy" type="button" title="Copy visible lines (Ctrl+Enter)" aria-keyshortcuts="Control+Enter" disabled>Copy lines</button>
       </div>
       <pre id="block-lines-result" tabindex="0" aria-label="Filtered output" hidden></pre>
     </form>

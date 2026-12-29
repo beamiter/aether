@@ -1647,3 +1647,220 @@ test('Unified row quick-copy and quick-rerun actions work in one click without o
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(reran,[{sequence:block.sequence,revision:block.revision}]);
 });
+
+test('Unified multi-select tracks block-bar selection state, clears on first Esc or Clear button, and goes live on second Esc',async()=>{
+  const {get,document,focused}=commandBlockDom();
+  const rows=[7,6,5,4].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
+    exit:sequence===5?1:0,command:'cmd '+sequence}));
+  let live=0;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,
+    read:async()=>({...snapshot,blocks:rows,bookmarked:['6']}),
+    returnToTerminal(){live++;},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+
+  const bar=get('#block-bar'),count=get('#block-count'),clearBtn=get('#block-clear-selection');
+  const list=get('#command-block-list');
+  const card=sequence=>list.children.find(item=>item.dataset.sequence===String(sequence));
+
+  assert.equal(bar.dataset.selection,undefined);
+  assert.equal(clearBtn.hidden,true);
+
+  blocks.navigateCommandBlocks('previous');
+  assert.equal(card(7).dataset.current,'true');
+  assert.equal(bar.dataset.selection,'single');
+  assert.equal(clearBtn.hidden,true);
+  assert.match(count.title,/Shift\+↑\/↓.*Ctrl\+Enter.*Delete/);
+
+  const press=(target,key,extra={})=>{
+    let prevented=false;
+    target.events.keydown({key,preventDefault(){prevented=true;},...extra});
+    return prevented;
+  };
+  assert.equal(press(card(7).querySelector('summary'),'ArrowUp',{shiftKey:true}),true);
+  assert.equal(bar.dataset.selection,'multi');
+  assert.equal(clearBtn.hidden,false);
+  assert.equal(clearBtn.disabled,false);
+  assert.equal(card(6).dataset.current,'true');
+  assert.equal(card(6).dataset.included,'true');
+  assert.equal(card(7).dataset.included,'true');
+  assert.match(count.title,/Esc to clear selection/);
+  assert.equal(get('#command-block-status').textContent,'Selected 2 commands.');
+
+  // First Escape clears multi-selection while keeping focus on the current block summary.
+  assert.equal(press(card(6).querySelector('summary'),'Escape'),true);
+  assert.equal(live,0,'first Escape clears range selection without leaving history');
+  assert.equal(bar.dataset.selection,'single');
+  assert.equal(clearBtn.hidden,true);
+  assert.equal(card(6).dataset.current,'true');
+  assert.equal(card(6).dataset.included,'false');
+  assert.equal(card(7).dataset.included,'false');
+
+  // Re-extend and clear via the toolbar Clear button, restoring focus to the current summary.
+  assert.equal(press(card(6).querySelector('summary'),'ArrowUp',{shiftKey:true}),true);
+  assert.equal(bar.dataset.selection,'multi');
+  clearBtn.click();
+  assert.equal(bar.dataset.selection,'single');
+  assert.equal(clearBtn.hidden,true);
+  assert.equal(focused(),card(5).querySelector('summary'));
+
+  // Re-extend and clear via list-level Escape (e.g. when focus is on a row action or <pre>).
+  assert.equal(press(card(5).querySelector('summary'),'ArrowUp',{shiftKey:true}),true);
+  assert.equal(bar.dataset.selection,'multi');
+  assert.equal(press(list,'Escape',{target:card(4).querySelector('pre')}),true);
+  assert.equal(bar.dataset.selection,'single');
+  assert.equal(focused(),card(4).querySelector('summary'));
+
+  // Second Escape (with no range selection) returns to live terminal.
+  assert.equal(press(card(4).querySelector('summary'),'Escape'),true);
+  assert.equal(live,1);
+  assert.equal(bar.dataset.selection,undefined);
+});
+
+test('Unified card actions expose keyboard shortcut hints and align quick-rerun eligibility with Ctrl+Enter',async()=>{
+  const {get,document}=commandBlockDom();
+  const rows=[
+    {...block,sequence:'7',revision:'7'.repeat(64),exit:1,command:'make test',output:{kind:'text',text:'FAIL\n'}},
+    {...block,sequence:'6',revision:'6'.repeat(64),exit:0,command:'echo one\necho two'},
+    {...block,sequence:'5',revision:'5'.repeat(64),exit:0,command:'echo restored'},
+  ];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,
+    read:async()=>({...snapshot,blocks:rows,restored:['5']}),
+    returnToTerminal(){},
+    copyText:async()=>{},
+    reviewRerun:async()=>true,
+    filterOutput:async()=>({record:{sequence:'7',revision:'7'.repeat(64)},ranges:[]}),
+    correct(){},
+    askBlock(){},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'7','unified');
+  await new Promise(resolve=>setImmediate(resolve));
+
+  const [restoredCard,multilineCard,failedCard]=get('#command-block-list').children;
+  assert.equal(restoredCard.querySelector('.command-block-quick-rerun'),null,'restored commands omit quick-rerun');
+  assert.equal(multilineCard.querySelector('.command-block-quick-rerun'),null,'multiline commands omit quick-rerun to match Ctrl+Enter');
+
+  const quickRerun=failedCard.querySelector('.command-block-quick-rerun');
+  const fold=failedCard.querySelector('.command-block-fold');
+  const pin=failedCard.querySelector('.command-block-bookmark');
+  const filterBtn=failedCard.querySelector('.command-block-filter-lines');
+  const copyOut=failedCard.querySelector('.command-block-copy');
+  const correctBtn=failedCard.querySelector('.command-block-correction');
+  const askBtn=failedCard.querySelector('.command-block-ask');
+  const rerunBtn=failedCard.querySelector('.command-block-rerun');
+
+  assert.equal(quickRerun.attributes['aria-keyshortcuts'],'Control+Enter');
+  assert.equal(rerunBtn.attributes['aria-keyshortcuts'],'Control+Enter');
+  assert.equal(fold.attributes['aria-keyshortcuts'],'Control+Alt+Z');
+  assert.equal(pin.attributes['aria-keyshortcuts'],'Control+Shift+B');
+  assert.match(pin.title,/Ctrl\+Shift\+B/);
+  assert.equal(filterBtn.attributes['aria-keyshortcuts'],'Alt+Shift+F');
+  assert.match(filterBtn.title,/Alt\+Shift\+F/);
+  assert.equal(copyOut.attributes['aria-keyshortcuts'],'Control+Shift+Alt+C');
+  assert.match(copyOut.title,/Ctrl\+Shift\+Alt\+C/);
+  assert.equal(correctBtn.attributes['aria-keyshortcuts'],'Control+Alt+X');
+  assert.match(correctBtn.title,/Ctrl\+Alt\+X/);
+  assert.equal(askBtn.attributes['aria-keyshortcuts'],'Control+Shift+Q');
+});
+
+test('running pill state transitions and Unified mode tooltips update cleanly without redundant writes',async()=>{
+  const {installTerminalChat}=await import('../web/terminal-chat.js');
+  const elements=new Map();
+  let titleWrites=0,stateWrites=0;
+  const get=id=>{
+    if(!elements.has(id)){
+      let title='';
+      const dataset=new Proxy({},{
+        set(target,key,value){if(id==='#running-command'&&key==='state')stateWrites++;target[key]=value;return true;},
+        deleteProperty(target,key){if(id==='#running-command'&&key==='state')stateWrites++;delete target[key];return true;},
+      });
+      const node={
+        dataset,hidden:false,disabled:false,attributes:{},textContent:'',handlers:{},
+        get title(){return title;},
+        set title(value){if(id==='#terminal-unified-mode')titleWrites++;title=value;},
+        addEventListener(type,fn){this.handlers[type]=fn;},
+        append(){},
+        getAttribute(name){return this.attributes[name];},
+        setAttribute(name,value){this.attributes[name]=value;},
+      };
+      elements.set(id,node);
+    }
+    return elements.get(id);
+  };
+  let integrated=true,resolveInterrupt;
+  const currentOwner={session:'a'};
+  const chat=installTerminalChat({querySelector:get,activeElement:null},{
+    getOwner:()=>currentOwner,
+    blocks:{setChatPresentation(){},restorePosition(){}},
+    canSend:()=>true,focusTerminal(){},revealCursor(){},onModeChange(){},
+    integrated:()=>integrated,
+    interrupt:()=>new Promise(resolve=>{resolveInterrupt=resolve;}),
+    announce(){},
+  });
+  chat.updateOwner();chat.switchMode('unified');
+  assert.match(get('#terminal-unified-mode').title,/Ctrl\+Shift\+\[\/\]/);
+  assert.match(get('#terminal-unified-mode').title,/Ctrl\+Enter/);
+
+  const job={program:'cargo-test',started_at_ms:Date.now()-4000,token:'c'.repeat(64)};
+  const status={chat:{surface:'running',running:job,prompt:null,newest_completed:'1'}};
+  chat.showStatus(status,currentOwner);
+  assert.equal(get('#running-command').dataset.state,'active');
+  assert.equal(get('#running-name').title,'cargo-test');
+
+  const writesBefore=titleWrites+stateWrites;
+  for(let i=0;i<50;i++)chat.showStatus({...status,unsupported:i},currentOwner);
+  assert.equal(titleWrites+stateWrites,writesBefore,'streaming frames avoid redundant tooltip or state writes');
+
+  const pending=get('#running-stop').handlers.click();
+  assert.equal(get('#running-command').dataset.state,'stopping');
+  resolveInterrupt(true);
+  await pending;
+  assert.equal(get('#running-command').dataset.state,'sent');
+
+  chat.showStatus({chat:{surface:'prompt',prompt:'2',newest_completed:'1'}},currentOwner);
+  assert.equal(get('#running-command').dataset.state,undefined);
+  assert.equal(get('#running-name').title,'');
+
+  integrated=false;
+  chat.showStatus({chat:{surface:'passthrough',prompt:null,newest_completed:null}},currentOwner);
+  assert.match(get('#terminal-unified-mode').title,/requires a local jsh session/);
+});
+
+test('Wave 3 Unified CSS and HTML enforce running pill continuity, distinct selection states, filter contrast, and focus-visible rings',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const read=rel=>readFileSync(new URL(rel,import.meta.url),'utf8');
+  const workbench=read('../web/workbench.css');
+  const html=read('../web/index.html');
+
+  assert.match(html,/id="running-indicator"/);
+  assert.match(html,/id="block-clear-selection"[^>]*aria-keyshortcuts="Escape"/);
+  assert.match(html,/id="block-review"[^>]*Ctrl\+Shift\+I/);
+  assert.match(html,/id="block-older"[^>]*Shift\+↑/);
+  assert.match(html,/id="block-newer"[^>]*Shift\+↓/);
+  assert.match(html,/id="block-lines-copy"[^>]*aria-keyshortcuts="Control\+Enter"/);
+
+  assert.match(workbench,/@keyframes aether-running-pulse/);
+  assert.match(workbench,/#running-indicator\s*\{[^}]*animation:\s*aether-running-pulse/s);
+  assert.match(workbench,/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*#running-indicator\s*\{\s*animation:\s*none/s);
+  assert.match(workbench,/#running-time\s*\{[^}]*font-variant-numeric:\s*tabular-nums[^}]*border-radius:\s*999px/s);
+  assert.match(workbench,/#active-pane\[data-chat-surface="running"\]\s+#terminal-chat-dock\s*\{[^}]*border-color:\s*var\(--accent-border\)/s);
+
+  assert.match(workbench,/#block-bar\[data-selection="multi"\]/);
+  assert.match(workbench,/#block-bar\s+#block-clear-selection/);
+  assert.match(workbench,/#active-pane\[data-presentation="unified"\]\s+\.command-block\[data-outcome="failure"\]\[data-bookmarked="true"\]/);
+  assert.match(workbench,/#active-pane\[data-presentation="unified"\]\s+#command-block-list\s+\.command-block\[data-current="true"\]\[data-included="true"\]/);
+  assert.match(workbench,/#active-pane\[data-presentation="unified"\]\s+#block-lines-form\s*\{[^}]*--lines-surface:/s);
+
+  for(const pattern of [
+    /#block-bar\s+button:focus-visible/,
+    /#block-timeline:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/s,
+    /#active-pane\[data-presentation="unified"\]\s+#command-block-list:focus-visible/,
+    /#active-pane\[data-presentation="unified"\]\s+#command-block-list\s+\.command-block\s*>\s*summary:focus-visible/,
+    /#terminal-chat-transcript\s+\.command-block-row-actions\s*>\s*button:focus-visible/,
+    /#running-command\s+button:focus-visible/,
+  ])assert.match(workbench,pattern);
+});
+

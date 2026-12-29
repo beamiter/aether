@@ -23,6 +23,15 @@ export function installRunningCommand(document,{getOwner,canSend,focusTerminal,r
     const value = runningTime(active.start,Date.now());
     if (clock.textContent !== value) clock.textContent = value;
   }
+  function syncState(running) {
+    if (!bar.dataset) return;
+    const state = !running ? '' : active?.sent ? 'sent' : active?.pending ? 'stopping' : active ? 'active' : 'generic';
+    if (state) {
+      if (bar.dataset.state !== state) bar.dataset.state = state;
+    } else if (bar.dataset.state !== undefined) {
+      delete bar.dataset.state;
+    }
+  }
   function controls() {
     const hidden = !active || !interrupt;
     if (stop.hidden !== hidden) stop.hidden = hidden;
@@ -30,6 +39,7 @@ export function installRunningCommand(document,{getOwner,canSend,focusTerminal,r
     if (stop.textContent !== label) stop.textContent = label;
     const disabled = hidden || !!active.pending || !!active.sent || !canSend();
     if (stop.disabled !== disabled) stop.disabled = disabled;
+    syncState(!bar.hidden);
   }
 
   // A click can finish after the next job has already replaced this one.
@@ -73,10 +83,12 @@ export function installRunningCommand(document,{getOwner,canSend,focusTerminal,r
       clearInterval(timer);
       active = null;
       program.textContent = clock.textContent = '';
+      if (program.title) program.title = '';
     }
     if (job && !active) {
       active = {owner,token:job.token,start:job.started_at_ms};
       program.textContent = job.program;
+      if (program.title !== job.program) program.title = job.program;
       tick();
       timer = setInterval(tick,1000);
     }

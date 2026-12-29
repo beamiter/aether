@@ -241,6 +241,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(chat&&(!tools.open||tools.dataset.search))announce?.(message);
   }
   const list=document.querySelector('#command-block-list');
+  const blockBar=document.querySelector('#block-bar');
   const count=document.querySelector('#block-count'),empty=document.querySelector('#block-empty');
   const readingContext=document.querySelector('#block-reading-context');
   let readingRecord=null;
@@ -249,6 +250,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   const findButton=document.querySelector('#block-find');
   const quickReview=document.querySelector('#block-review'),quickUndo=document.querySelector('#block-undo');
   const removeSelected=document.querySelector('#block-remove');
+  const clearSelectionButton=document.querySelector('#block-clear-selection');
   const quickCompare=document.querySelector('#block-compare'),quickCopy=document.querySelector('#block-copy-command');
   const clearDialog=document.querySelector('#block-clear-review');
   const bookmarkFilter=document.querySelector('#command-block-bookmarked');
@@ -735,6 +737,20 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     empty.hidden=!!total||filter!=='all'||!!request||(!!startupWelcome&&!startupWelcome.hidden);
   }
 
+  function clearSelection(focus=false){
+    if(!selectedRecords.size)return;
+    batch?.invalidate?.();
+    const current=currentCommandBlock();
+    selectNavigationRecords([]);
+    rangeStart=current?{sequence:current.sequence,revision:current.revision}:null;
+    feedback('Selection cleared.');
+    if(focus){
+      const card=current&&searchCard(current);
+      if(card&&!card.hidden)card.querySelector('summary')?.focus({preventScroll:true});
+      else returnToTerminal();
+    }
+  }
+
   function goLive(){resumeLive(true);}
   function resumeLive(alignOutput){
     lines?.close();
@@ -775,6 +791,20 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     quickCopy.disabled=!canCopyCommands();
     removeSelected.hidden=!changeVisibility||!visibility?.enabled||!selectedRecords.size&&!current;
     removeSelected.disabled=!canRemove();
+    if(clearSelectionButton){
+      clearSelectionButton.hidden=!selectedRecords.size;
+      clearSelectionButton.disabled=!available||!selectedRecords.size;
+    }
+    if(blockBar?.dataset){
+      const mode=selectedRecords.size?'multi':current?'single':'';
+      if(mode){
+        if(blockBar.dataset.selection!==mode)blockBar.dataset.selection=mode;
+      }else if(blockBar.dataset.selection!==undefined)delete blockBar.dataset.selection;
+    }
+    const countHint=!unified?'':selectedRecords.size
+      ?'Shift+↑/↓ to adjust range · Esc to clear selection · Delete to remove'
+      :current?'Shift+↑/↓ to select range · Ctrl+Enter to run again · Delete to remove · Esc for live':'';
+    if(count.title!==countHint)count.title=countHint;
     const target=resolveComparison();
     quickCompare.hidden=!compare||selectedRecords.size!==2&&!target.records;
     quickCompare.disabled=!available||!!reviewOperation||!target.records;
@@ -891,7 +921,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       return true;
     }
     revealBlock(card,['top','bottom'].includes(action)?action:null);
-    status.textContent=`Selected command ${target.sequence}.`;
+    status.textContent=extend&&selectedRecords.size>1
+      ?`Selected ${selectedRecords.size} commands.`
+      :`Selected command ${target.sequence}.`;
     return true;
   }
 
@@ -1422,7 +1454,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     card.dataset.bookmarked=String(bookmarked);
     const pin=card.querySelector('.command-block-bookmark');
     pin.setAttribute('aria-pressed',String(bookmarked));
-    pin.title=bookmarked?'Remove bookmark':'Bookmark command';
+    pin.title=bookmarked?'Remove bookmark (Ctrl+Shift+B)':'Bookmark command (Ctrl+Shift+B)';
     const row=navigationRows.find(item=>sameRecord(item,card.dataset));
     if(row)row.bookmarked=bookmarked;
   }
@@ -1480,6 +1512,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const rowActions=element('span',undefined,'command-block-row-actions');
     const fold=element('button',undefined,'command-block-fold');
     fold.type='button';
+    fold.setAttribute('aria-keyshortcuts','Control+Alt+Z');
     const foldSvg=svgIcon('icon-chevron');
     if(foldSvg)fold.append(foldSvg);
     const syncFold=()=>{
@@ -1502,6 +1535,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const pin=element('button',undefined,'command-block-bookmark');
     pin.type='button';
     pin.setAttribute('aria-label','Bookmark command');
+    pin.setAttribute('aria-keyshortcuts','Control+Shift+B');
     const starSvg=svgIcon('icon-star');
     if(starSvg)pin.append(starSvg);
     pin.append(element('span','Bookmark','command-block-bookmark-label'));
@@ -1552,10 +1586,13 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       });
       rowActions.append(quickCopy);
     }
-    if(reviewRerun&&!restored){
+    const canOfferRerun=!!reviewRerun&&!restored&&block.provenance==='shell_reported'&&block.command.trim()&&
+      !/[\u0000-\u001f\u007f-\u009f]/.test(block.command);
+    if(canOfferRerun){
       const quickRerun=element('button',undefined,'command-block-quick-rerun');
       quickRerun.type='button';
       quickRerun.setAttribute('aria-label','Run command again');
+      quickRerun.setAttribute('aria-keyshortcuts','Control+Enter');
       quickRerun.title='Run again… (Ctrl+Enter)';
       const rerunSvg=svgIcon('icon-refresh');
       if(rerunSvg)quickRerun.append(rerunSvg);
@@ -1610,7 +1647,14 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         event.preventDefault();if(!event.repeat)void reviewCommandBatch();return;
       }
       if(!event.shiftKey&&!chat)return;
-      if(event.key==='Escape'&&chat){event.preventDefault();goLive();return;}
+      if(event.key==='Escape'&&!event.shiftKey&&chat){
+        event.preventDefault();
+        if(!event.repeat){
+          if(selectedRecords.size)clearSelection();
+          else goLive();
+        }
+        return;
+      }
       const action=event.key==='ArrowUp'?(chat?'previous':'next'):event.key==='ArrowDown'?(chat?'next':'previous'):null;
       if(!action||!canBrowseBlocks())return;
       if(!sameRecord(currentCommandBlock(),block)&&!rememberCommandBlock(block))return;
@@ -1707,11 +1751,15 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       if(lines){
         const filterButton=element('button','Filter output','command-block-filter-lines');
         filterButton.type='button';
+        filterButton.title='Filter lines in this output (Alt+Shift+F)';
+        filterButton.setAttribute('aria-keyshortcuts','Alt+Shift+F');
         filterButton.addEventListener('click',()=>showOutputFilter(block));
         actions.append(filterButton);
       }
       const copy=element('button',block.output.truncated?'Copy retained output':'Copy output','command-block-copy');
       copy.type='button';
+      copy.title=(block.output.truncated?'Copy retained output':'Copy output')+' (Ctrl+Shift+Alt+C)';
+      copy.setAttribute('aria-keyshortcuts','Control+Shift+Alt+C');
       copy.addEventListener('click',async()=>{
         if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
         try{
@@ -1761,6 +1809,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(correct&&!restored&&commandFailed(block.exit)&&completeText){
       const correction=element('button','Suggest correction');
       correction.type='button';correction.className='command-block-correction';
+      correction.title='Review a correction for this failure (Ctrl+Alt+X)';
+      correction.setAttribute('aria-keyshortcuts','Control+Alt+X');
       correction.addEventListener('click',()=>{
         if(getOwner()===attachment&&!panel.hidden)correct(block,attachment);
       });
@@ -1770,6 +1820,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       const ask=element('button','Ask about command…','command-block-ask');
       ask.type='button';
       ask.title='Review this command in a new API conversation (Ctrl+Shift+Q)';
+      ask.setAttribute('aria-keyshortcuts','Control+Shift+Q');
       ask.addEventListener('click',()=>{
         if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
         if(!canAskBlock()){feedback('Return to the active local shell prompt to review this command.');return;}
@@ -1786,11 +1837,11 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       });
       actions.append(insert);
     }
-    if(reviewRerun&&!restored&&block.provenance==='shell_reported'&&block.command.trim()&&
-        !/[\u0000-\u001f\u007f-\u009f]/.test(block.command)){
+    if(canOfferRerun){
       const rerun=element('button','Run again…','command-block-rerun');
       rerun.type='button';
       rerun.title='Review and run this command once in the current shell directory (Ctrl+Enter)';
+      rerun.setAttribute('aria-keyshortcuts','Control+Enter');
       rerun.addEventListener('click',()=>{
         if(owner!==attachment||searchCard(block)!==card||card.hidden||!canBrowseBlocks())return;
         if(!canRerun()){feedback('Return to an idle local jsh prompt to run a command.');return;}
@@ -2002,9 +2053,16 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   });
   quickCopy.addEventListener('click',()=>copyCommands());
   removeSelected.addEventListener('click',()=>askClear(true));
+  clearSelectionButton?.addEventListener('click',()=>clearSelection(true));
   list.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||
-        event.shiftKey||event.altKey||event.key!=='Delete'||lines?.contains(event.target)||!canRemove())return;
+        event.shiftKey||event.altKey||lines?.contains(event.target))return;
+    if(event.key==='Escape'&&chat&&selectedRecords.size&&canBrowseBlocks()){
+      event.preventDefault();
+      if(!event.repeat)clearSelection(true);
+      return;
+    }
+    if(event.key!=='Delete'||!canRemove())return;
     const card=event.target?.closest?.('.command-block');
     if(!card||!batchRecords().some(record=>searchCard(record)===card))return;
     event.preventDefault();
