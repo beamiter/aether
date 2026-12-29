@@ -68,6 +68,7 @@ struct Reader {
     sheet: gtk::EventBox,
     previous_focus: Option<glib::WeakRef<gtk::Widget>>,
     scroll: gtk::ScrolledWindow,
+    line: LineJump,
     find: gtk::Button,
     find_row: gtk::Box,
     query: gtk::Entry,
@@ -96,23 +97,38 @@ enum Command {
     First,
     Last,
     Jump,
+    GoToLine,
+    NextMatch,
+    PreviousMatch,
     Find,
-    HideFind,
+    HideBar,
     Reload,
     Open,
     Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bar {
+    Closed,
+    Find,
+    Line,
 }
 
 fn shortcut(
     key: gdk::keys::Key,
     modifiers: gdk::ModifierType,
     can_jump: bool,
-    finding: bool,
+    bar: Bar,
 ) -> Option<Command> {
     use gdk::keys::constants as key;
     match (key, modifiers) {
-        (key::Escape, _) if finding => Some(Command::HideFind),
+        (key::Escape, _) if bar != Bar::Closed => Some(Command::HideBar),
         (key::Escape, _) => Some(Command::Close),
+        (key::F3, mods) if bar == Bar::Find && mods.is_empty() => Some(Command::NextMatch),
+        (key::F3, gdk::ModifierType::SHIFT_MASK) if bar == Bar::Find => {
+            Some(Command::PreviousMatch)
+        }
+        (key::g | key::G, gdk::ModifierType::CONTROL_MASK) => Some(Command::GoToLine),
         (key::f | key::F, gdk::ModifierType::CONTROL_MASK) => Some(Command::Find),
         (key::o | key::O, gdk::ModifierType::CONTROL_MASK) => Some(Command::Open),
         (key::r | key::R, gdk::ModifierType::CONTROL_MASK) => Some(Command::Reload),
@@ -251,6 +267,106 @@ fn action(icon: &str, hint: &str) -> gtk::Button {
     button
 }
 
+// Display one-based coordinates, but use GtkTextBuffer's logical lines and
+// character offsets. Soft wrapping and UTF-8 byte lengths do not affect either.
+fn line_position(input: &str) -> Option<(i32, i32)> {
+    fn index(part: &str) -> Option<i32> {
+        let part = part.trim();
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<i32>().ok().filter(|&n| n > 0).map(|n| n - 1)
+    }
+    let (line, column) = input.split_once([':', '：']).unwrap_or((input, "1"));
+    Some((index(line)?, index(column)?))
+}
+
+fn line_target(buffer: &gtk::TextBuffer, input: &str) -> Result<gtk::TextIter, String> {
+    let (line, column) = line_position(input).ok_or("Use 12 or 12:5")?;
+    if line >= buffer.line_count() {
+        return Err(format!("Line 1–{}", buffer.line_count()));
+    }
+    let mut end = buffer.iter_at_line(line);
+    if column == 0 {
+        return Ok(end);
+    }
+    // On an empty line forward_to_line_end would advance to the next line.
+    if !end.ends_line() {
+        end.forward_to_line_end();
+    }
+    if column > end.line_offset() {
+        return Err(format!("Col 1–{}", end.line_offset() + 1));
+    }
+    Ok(buffer.iter_at_line_offset(line, column))
+}
+
+struct LineJump {
+    button: gtk::Button,
+    row: gtk::Box,
+    input: gtk::Entry,
+    range: gtk::Label,
+    cancel: gtk::Button,
+}
+
+impl LineJump {
+    fn new() -> Self {
+        let button = action("go-jump-symbolic", "Go to line or line:column (Ctrl+G)");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let input = gtk::Entry::new();
+        input.set_width_chars(6);
+        input.set_placeholder_text(Some("Line or line:column"));
+        input.set_tooltip_text(Some("Line or line:column · Enter to go · Esc to cancel"));
+        input.connect_changed(|entry| entry.style_context().remove_class("error"));
+        let range = gtk::Label::new(None);
+        let go = action("go-next-symbolic", "Go to position (Enter)");
+        let cancel = action("window-close-symbolic", "Cancel (Esc)");
+        let entry = input.clone();
+        go.connect_clicked(move |_| entry.emit_activate());
+        row.pack_start(&range, false, false, 0);
+        row.pack_start(&input, true, true, 0);
+        row.pack_start(&go, false, false, 0);
+        row.pack_start(&cancel, false, false, 0);
+        Self {
+            button,
+            row,
+            input,
+            range,
+            cancel,
+        }
+    }
+
+    fn show(&self, buffer: &gtk::TextBuffer) {
+        let at = buffer.iter_at_offset(buffer.cursor_position());
+        self.range
+            .set_text(&format!("Line 1–{}", buffer.line_count()));
+        self.input
+            .set_text(&format!("{}:{}", at.line() + 1, at.line_offset() + 1));
+        self.input.style_context().remove_class("error");
+        self.row.show();
+        self.input.grab_focus();
+        self.input.select_region(0, -1);
+    }
+
+    fn submit(&self, view: &gtk::TextView) {
+        let Some(buffer) = view.buffer() else { return };
+        let mut target = match line_target(&buffer, &self.input.text()) {
+            Ok(target) => target,
+            Err(hint) => {
+                self.range.set_text(&hint);
+                self.input.style_context().add_class("error");
+                self.input.error_bell();
+                self.input.grab_focus();
+                self.input.select_region(0, -1);
+                return;
+            }
+        };
+        self.row.hide();
+        buffer.place_cursor(&target);
+        view.grab_focus();
+        view.scroll_to_iter(&mut target, 0.1, true, 0.25, 0.4);
+    }
+}
+
 impl Reader {
     fn mount(
         native: &gtk::ApplicationWindow,
@@ -277,10 +393,12 @@ impl Reader {
         let dismiss = action("window-close-symbolic", "Close preview (Esc)");
         let refresh = action("view-refresh-symbolic", "Reload file (Ctrl+R)");
         let find = action("edit-find-symbolic", "Find on this page (Ctrl+F)");
+        let line = LineJump::new();
         header.pack_start(&name, true, true, 0);
         header.pack_end(&dismiss, false, false, 0);
         header.pack_end(&refresh, false, false, 0);
         header.pack_end(&find, false, false, 0);
+        header.pack_end(&line.button, false, false, 0);
         panel.pack_start(&header, false, false, 0);
 
         let status = gtk::Label::new(None);
@@ -318,8 +436,8 @@ impl Reader {
             "Exact text · Enter next · Shift+Enter previous · Esc close",
         ));
         let count = gtk::Label::new(None);
-        let up = action("go-up-symbolic", "Previous match (Shift+Enter)");
-        let down = action("go-down-symbolic", "Next match (Enter)");
+        let up = action("go-up-symbolic", "Previous match (Shift+F3 or Shift+Enter)");
+        let down = action("go-down-symbolic", "Next match (F3 or Enter)");
         let hide = action("window-close-symbolic", "Close find (Esc)");
         find_row.pack_start(&query, true, true, 0);
         for button in [&up, &down, &hide] {
@@ -327,6 +445,7 @@ impl Reader {
         }
         find_row.pack_end(&count, false, false, 0);
         panel.pack_start(&find_row, false, false, 0);
+        panel.pack_start(&line.row, false, false, 0);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_shadow_type(gtk::ShadowType::In);
         panel.pack_start(&scroll, true, true, 0);
@@ -361,6 +480,7 @@ impl Reader {
             sheet,
             previous_focus: native.focused_widget().map(|w| w.downgrade()),
             scroll,
+            line,
             find,
             find_row,
             query,
@@ -390,8 +510,10 @@ impl Reader {
             }
         });
         for (button, command) in [
+            (&reader.line.button, Command::GoToLine),
+            (&reader.line.cancel, Command::HideBar),
             (&reader.find, Command::Find),
-            (&hide, Command::HideFind),
+            (&hide, Command::HideBar),
             (&reader.previous, Command::Previous),
             (&reader.next, Command::Next),
             (&reader.refresh, Command::Reload),
@@ -405,6 +527,16 @@ impl Reader {
                 }
             });
         }
+        let weak = Rc::downgrade(&reader);
+        reader.line.input.connect_activate(move |entry| {
+            if let Some(reader) = weak.upgrade() {
+                if entry.is_mapped() && reader.navigation.get().target.is_none() {
+                    if let Some(View::Text(view)) = reader.content.borrow().as_ref() {
+                        reader.line.submit(view);
+                    }
+                }
+            }
+        });
         let weak = Rc::downgrade(&reader);
         reader.query.connect_changed(move |_| {
             if let Some(reader) = weak.upgrade() {
@@ -488,12 +620,14 @@ impl Reader {
             };
             let navigation = reader.navigation.get();
             let can_jump = reader.page_input.is_mapped() || navigation.awaiting_count();
-            if let Some(command) = shortcut(
-                event.keyval(),
-                modifiers,
-                can_jump,
-                reader.find_row.is_visible(),
-            ) {
+            let bar = if reader.find_row.is_visible() {
+                Bar::Find
+            } else if reader.line.row.is_visible() {
+                Bar::Line
+            } else {
+                Bar::Closed
+            };
+            if let Some(command) = shortcut(event.keyval(), modifiers, can_jump, bar) {
                 reader.command(command);
                 return glib::Propagation::Stop;
             }
@@ -504,6 +638,8 @@ impl Reader {
         // overlap the toolbar in a narrow window), below the full stage.
         overlay.reorder_overlay(&reader.sheet, 1);
         reader.sheet.show_all();
+        reader.line.row.hide();
+        reader.line.button.hide();
         reader.find_row.hide();
         reader.find.hide();
         reader.mode.hide();
@@ -551,9 +687,26 @@ impl Reader {
     fn command(self: &Rc<Self>, command: Command) {
         let navigation = self.navigation.get();
         match command {
-            Command::HideFind => self.hide_find(),
+            Command::GoToLine if navigation.target.is_none() => {
+                if let Some(buffer) = self.text_buffer() {
+                    if self.find_row.is_visible() {
+                        self.hide_find();
+                    }
+                    self.line.show(&buffer);
+                }
+            }
+            Command::HideBar if self.line.row.is_visible() => {
+                self.line.row.hide();
+                if let Some(View::Text(view)) = self.content.borrow().as_ref() {
+                    view.grab_focus();
+                }
+            }
+            Command::HideBar => self.hide_find(),
+            Command::NextMatch => self.select_match(1),
+            Command::PreviousMatch => self.select_match(-1),
             Command::Close => self.close(true),
             Command::Find if self.find.is_mapped() => {
+                self.line.row.hide();
                 self.find_row.show();
                 self.query.grab_focus();
                 self.search();
@@ -581,6 +734,7 @@ impl Reader {
             }
             Command::Reload if navigation.target.is_none() => self.load(navigation.shown),
             Command::Jump => {
+                self.line.row.hide();
                 self.submit_on_load.set(false);
                 if navigation.pages == 0 {
                     self.page_count.set_text("/ …");
@@ -620,8 +774,12 @@ impl Reader {
             return;
         };
         if self.query.text().is_empty() {
-            self.matches.replace(PageMatches::default());
-            self.select_match(0);
+            // Opening a blank Find bar should keep the last line jump.
+            if self.matches.take().offsets.is_empty() {
+                self.count.set_text("");
+            } else {
+                self.select_match(0);
+            }
             return;
         }
         let (begin, end) = buffer.bounds();
@@ -654,7 +812,7 @@ impl Reader {
                 matches.current + 1,
                 matches.offsets.len()
             ));
-        } else {
+        } else if step == 0 {
             buffer.place_cursor(&buffer.start_iter());
             self.count.set_text(if self.query.text().is_empty() {
                 ""
@@ -733,6 +891,7 @@ impl Reader {
         let state = self.navigation.get();
         let multi = state.pages > 1;
         self.refresh.set_sensitive(state.target.is_none());
+        self.line.button.set_sensitive(state.target.is_none());
         if !multi && self.page_input.has_focus() {
             self.dismiss.grab_focus();
         }
@@ -758,6 +917,7 @@ impl Reader {
 
     fn load(self: &Rc<Self>, page: usize) {
         let mut state = self.navigation.get();
+        self.line.row.hide();
         let start = state.request(page);
         self.navigation.set(state);
         // Move focus only in response to a gesture, never when a background
@@ -858,6 +1018,7 @@ impl Reader {
         self.scroll.show_all();
         self.scroll.vadjustment().set_value(0.);
         self.scroll.hadjustment().set_value(0.);
+        self.line.button.set_visible(!image);
         self.find.set_visible(!image);
         if image {
             if self.query.has_focus() {
@@ -1042,19 +1203,54 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_find_before_the_panel() {
+    fn line_jump_uses_strict_positive_coordinates() {
+        assert_eq!(line_position(" 012 "), Some((11, 0)));
+        assert_eq!(line_position("8:4"), Some((7, 3)));
+        assert_eq!(line_position(" 8 ： 4 "), Some((7, 3)));
+        for input in [
+            "",
+            "0",
+            "1:",
+            ":2",
+            "+1",
+            "-1",
+            "1:0",
+            "1:-1",
+            "2:2:3",
+            "2:4z",
+            "2147483648",
+            "1:2147483648",
+        ] {
+            assert_eq!(line_position(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_active_bar_before_the_panel() {
         use gdk::{keys::constants as key, ModifierType as Mods};
         for jump in [true, false] {
             assert_eq!(
-                shortcut(key::Escape, Mods::empty(), jump, true),
-                Some(Command::HideFind)
+                shortcut(key::Escape, Mods::empty(), jump, Bar::Line),
+                Some(Command::HideBar)
+            );
+            for (mods, command) in [
+                (Mods::empty(), Command::NextMatch),
+                (Mods::SHIFT_MASK, Command::PreviousMatch),
+            ] {
+                assert_eq!(shortcut(key::F3, mods, jump, Bar::Find), Some(command));
+                assert_eq!(shortcut(key::F3, mods, jump, Bar::Closed), None);
+                assert_eq!(shortcut(key::F3, mods, jump, Bar::Line), None);
+            }
+            assert_eq!(
+                shortcut(key::Escape, Mods::empty(), jump, Bar::Find),
+                Some(Command::HideBar)
             );
             assert_eq!(
-                shortcut(key::Escape, Mods::empty(), jump, false),
+                shortcut(key::Escape, Mods::empty(), jump, Bar::Closed),
                 Some(Command::Close)
             );
             assert_eq!(
-                shortcut(key::f, Mods::CONTROL_MASK, jump, true),
+                shortcut(key::f, Mods::CONTROL_MASK, jump, Bar::Find),
                 Some(Command::Find)
             );
         }
@@ -1065,12 +1261,17 @@ mod tests {
         use gdk::{keys::constants as key, ModifierType as Mods};
         for key in [key::j, key::J] {
             assert_eq!(
-                shortcut(key, Mods::CONTROL_MASK, true, false),
+                shortcut(key, Mods::CONTROL_MASK, true, Bar::Closed),
                 Some(Command::Jump)
             );
-            assert_eq!(shortcut(key, Mods::CONTROL_MASK, false, false), None);
+            assert_eq!(shortcut(key, Mods::CONTROL_MASK, false, Bar::Closed), None);
             assert_eq!(
-                shortcut(key, Mods::CONTROL_MASK | Mods::SHIFT_MASK, true, false),
+                shortcut(
+                    key,
+                    Mods::CONTROL_MASK | Mods::SHIFT_MASK,
+                    true,
+                    Bar::Closed
+                ),
                 None
             );
         }
@@ -1088,10 +1289,11 @@ mod tests {
             (key::KP_End, alt, Command::Last),
             (key::o, ctrl, Command::Open),
             (key::f, ctrl, Command::Find),
+            (key::g, ctrl, Command::GoToLine),
             (key::R, ctrl, Command::Reload),
             (key::Escape, Mods::empty(), Command::Close),
         ] {
-            assert_eq!(shortcut(key, mods, true, false), Some(command));
+            assert_eq!(shortcut(key, mods, true, Bar::Closed), Some(command));
         }
         for key in [
             key::Page_Up,
@@ -1102,13 +1304,17 @@ mod tests {
             key::f,
             key::o,
             key::j,
+            key::g,
         ] {
-            assert_eq!(shortcut(key, Mods::empty(), true, false), None);
-            assert_eq!(shortcut(key, Mods::SHIFT_MASK, true, false), None);
-            assert_eq!(shortcut(key, ctrl | alt, true, false), None);
+            assert_eq!(shortcut(key, Mods::empty(), true, Bar::Closed), None);
+            assert_eq!(shortcut(key, Mods::SHIFT_MASK, true, Bar::Closed), None);
+            assert_eq!(shortcut(key, ctrl | alt, true, Bar::Closed), None);
         }
-        assert_eq!(shortcut(key::a, ctrl, true, false), None);
-        assert_eq!(shortcut(key::o, ctrl | Mods::SHIFT_MASK, true, false), None);
+        assert_eq!(shortcut(key::a, ctrl, true, Bar::Closed), None);
+        assert_eq!(
+            shortcut(key::o, ctrl | Mods::SHIFT_MASK, true, Bar::Closed),
+            None
+        );
     }
 
     #[test]
@@ -1127,6 +1333,34 @@ mod tests {
         assert!(!view.is_editable());
         text.configure(true);
         assert_eq!(view.wrap_mode(), gtk::WrapMode::WordChar);
+        buffer.set_text("甲🚞e\u{301}\r\n\n尾\n");
+        let line = LineJump::new();
+        line.show(&buffer);
+        assert_eq!(line.input.text(), "4:1");
+        for (wrong, hint) in [
+            ("1:", "Use 12 or 12:5"),
+            ("1:6", "Col 1–5"),
+            ("2:2", "Col 1–1"),
+            ("4:2", "Col 1–1"),
+            ("5", "Line 1–4"),
+            ("2147483647:1", "Line 1–4"),
+            ("1:2147483647", "Col 1–5"),
+        ] {
+            line.input.set_text(wrong);
+            line.submit(view);
+            assert!(line.row.is_visible());
+            assert_eq!(line.range.text(), hint);
+            assert!(line.input.style_context().has_class("error"));
+            assert_eq!(buffer.cursor_position(), 9);
+        }
+        for (input, offset) in [("1:3", 2), ("1:5", 4), ("2", 6), ("3：2", 8), ("4", 9)] {
+            line.input.set_text(input);
+            assert!(!line.input.style_context().has_class("error"));
+            line.submit(view);
+            assert!(!line.row.is_visible());
+            assert_eq!(buffer.cursor_position(), offset);
+            line.show(&buffer);
+        }
         let image = View::new(Content::Image {
             width: 8,
             height: 4,
