@@ -89,17 +89,19 @@ enum Command {
     Next,
     First,
     Last,
+    Jump,
     Reload,
     Open,
     Close,
 }
 
-fn shortcut(key: gdk::keys::Key, modifiers: gdk::ModifierType) -> Option<Command> {
+fn shortcut(key: gdk::keys::Key, modifiers: gdk::ModifierType, can_jump: bool) -> Option<Command> {
     use gdk::keys::constants as key;
     match (key, modifiers) {
         (key::Escape, _) => Some(Command::Close),
         (key::o | key::O, gdk::ModifierType::CONTROL_MASK) => Some(Command::Open),
         (key::r | key::R, gdk::ModifierType::CONTROL_MASK) => Some(Command::Reload),
+        (key::j | key::J, gdk::ModifierType::CONTROL_MASK) if can_jump => Some(Command::Jump),
         (key::Page_Up | key::KP_Page_Up, gdk::ModifierType::MOD1_MASK) => Some(Command::Previous),
         (key::Page_Down | key::KP_Page_Down, gdk::ModifierType::MOD1_MASK) => Some(Command::Next),
         (key::Home | key::KP_Home, gdk::ModifierType::MOD1_MASK) => Some(Command::First),
@@ -168,7 +170,7 @@ impl Reader {
         page_input.set_width_chars(5);
         page_input.set_input_purpose(gtk::InputPurpose::Digits);
         page_input.set_tooltip_text(Some(
-            "Jump to page (Enter) · First (Alt+Home) · Last (Alt+End)",
+            "Jump to page (Ctrl+J, then Enter) · First (Alt+Home) · Last (Alt+End)",
         ));
         let page_count = gtk::Label::new(None);
         info.pack_start(&status, true, true, 0);
@@ -292,10 +294,12 @@ impl Reader {
         // Ordinary editing, selection and scrolling stay with the focused widget.
         reader.sheet.connect_key_press_event(move |_, event| {
             let modifiers = event.state() & gtk::accelerator_get_default_mod_mask();
-            if let Some(command) = shortcut(event.keyval(), modifiers) {
-                if let Some(reader) = weak.upgrade() {
-                    reader.command(command);
-                }
+            let Some(reader) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let can_jump = reader.page_input.is_mapped() && reader.page_input.is_sensitive();
+            if let Some(command) = shortcut(event.keyval(), modifiers, can_jump) {
+                reader.command(command);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -371,6 +375,10 @@ impl Reader {
                 });
             }
             Command::Reload => self.load(page),
+            Command::Jump => {
+                self.page_input.grab_focus();
+                self.page_input.select_region(0, -1);
+            }
             Command::Previous if page > 0 => self.load(page - 1),
             Command::Next if page + 1 < pages => self.load(page + 1),
             Command::First if page > 0 => self.load(0),
@@ -458,13 +466,14 @@ impl Reader {
             let Some(reader) = weak.upgrade() else { return };
             if reader.current().await {
                 let path = reader.path.clone();
-                let result =
-                    tauri::async_runtime::spawn_blocking(move || codex_document::load(&path, page))
-                        .await
-                        .unwrap_or_else(|_| Err("Preview worker unavailable.".into()));
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    codex_document::load_current(&path, page)
+                })
+                .await
+                .unwrap_or_else(|_| Err("Preview worker unavailable.".into()));
                 if reader.current().await {
                     match result {
-                        Ok(document) => reader.render(document, page),
+                        Ok((index, document)) => reader.render(document, index),
                         Err(error) if reader.content.borrow().is_some() => reader
                             .status
                             .set_text(&format!("{error}\nShowing last preview.")),
@@ -608,6 +617,19 @@ mod tests {
     }
 
     #[test]
+    fn page_jump_only_claims_ctrl_j_when_the_entry_is_available() {
+        use gdk::{keys::constants as key, ModifierType as Mods};
+        for key in [key::j, key::J] {
+            assert_eq!(shortcut(key, Mods::CONTROL_MASK, true), Some(Command::Jump));
+            assert_eq!(shortcut(key, Mods::CONTROL_MASK, false), None);
+            assert_eq!(
+                shortcut(key, Mods::CONTROL_MASK | Mods::SHIFT_MASK, true),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn preview_shortcuts_leave_text_selection_and_plain_navigation_alone() {
         use gdk::{keys::constants as key, ModifierType as Mods};
         let alt = Mods::MOD1_MASK;
@@ -621,7 +643,7 @@ mod tests {
             (key::R, ctrl, Command::Reload),
             (key::Escape, Mods::empty(), Command::Close),
         ] {
-            assert_eq!(shortcut(key, mods), Some(command));
+            assert_eq!(shortcut(key, mods, true), Some(command));
         }
         for key in [
             key::Page_Up,
@@ -630,13 +652,14 @@ mod tests {
             key::End,
             key::r,
             key::o,
+            key::j,
         ] {
-            assert_eq!(shortcut(key, Mods::empty()), None);
-            assert_eq!(shortcut(key, Mods::SHIFT_MASK), None);
-            assert_eq!(shortcut(key, ctrl | alt), None);
+            assert_eq!(shortcut(key, Mods::empty(), true), None);
+            assert_eq!(shortcut(key, Mods::SHIFT_MASK, true), None);
+            assert_eq!(shortcut(key, ctrl | alt, true), None);
         }
-        assert_eq!(shortcut(key::a, ctrl), None);
-        assert_eq!(shortcut(key::o, ctrl | Mods::SHIFT_MASK), None);
+        assert_eq!(shortcut(key::a, ctrl, true), None);
+        assert_eq!(shortcut(key::o, ctrl | Mods::SHIFT_MASK, true), None);
     }
 
     #[test]
