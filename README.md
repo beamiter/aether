@@ -556,8 +556,10 @@ into its cache. It looks up tile positions directly and can draw adjacent
 wide and narrow characters together. Across consecutive full rows, the
 default canvas can draw unfamiliar glyphs directly and reuse the cached
 plain text around them. Each row needs at least three cache hits per miss,
-with at most 16 misses across the update. Small surfaces and styled runs
-keep the full-line fallback.
+with at most 16 misses across the update. At 1×, if a new glyph appears
+beside styled text, the canvas can draw the styled glyphs in place and
+count them toward the same limit. Fully cached rows still use the cache.
+Small surfaces keep the full-line fallback when new glyphs appear.
 
 Edits on the active text grid can also mix cached plain text with new
 glyphs. At 1×, edited spans may be separated by unchanged rows or by
@@ -756,6 +758,9 @@ physical rows, use literal search. Invalid patterns or captures and matches
 exceeding resource limits show an error. Pattern matching runs in a cancellable
 worker with a 250 ms scan budget and a 65,536-match cache limit. **Older match**
 and **Newer match** navigate the same immutable search source from cached offsets.
+For wrapped output, Aether reuses the captured text when the selected rows
+have the same copy boundaries. If cutting the page can change trailing
+spaces, the terminal engine supplies that page separately.
 If navigation reaches the match or text limit, the current result stays
 available to copy. Retrying reports the limit again without skipping the
 next result. Narrow the query to continue.
@@ -2051,8 +2056,10 @@ to pick individual messages across pages. **Select page** checks the
 confirmed messages on this page or clears just this page when all are
 checked. **Selected only** brings your choices together for review.
 Move with ↑ and ↓, toggle with Space and change pages with Page Up or
-Page Down. The preview follows
-conversation order and skips unconfirmed input. **Copy preview** copies
+Page Down. Check the first message and Shift-click the last to select
+a range across pages. Shift+↑ and Shift+↓ extend or shrink the range
+while keeping earlier individual choices. The preview follows conversation
+order and skips unconfirmed input. **Copy preview** copies
 exactly the text shown, up to 100 messages and 64 KiB. If the selection
 becomes stale, refresh and review the excerpts again before copying.
 
@@ -2873,13 +2880,19 @@ phrase in any letter case. The label shows the first match in context.
 Press Enter or ↓ to focus the first available match, then Space to select it.
 Press Esc in the field to clear the filter. Checked records stay visible
 and count toward the batch even when they fall outside the results.
-This field filters only the picker. The timeline's **Select all** still
-uses the timeline filter.
+
+**Select matches** checks all retained commands matching the phrase and
+the current timeline filter. A dash means some are already checked.
+Unchecking the box clears only the matches. You can repeat this with
+another phrase to build one batch. The timeline's **Select all** still
+uses the timeline filter alone. If adding the matches would exceed 64
+commands, the selection stays unchanged.
 
 The same selection supports **Collapse selected output** and **Expand selected
 output**. These change only the retained cards in the current pane; captured
-output and shell input stay intact. Refresh and select again if a selected
-record is no longer retained.
+output and shell input stay intact. If some selected records are no longer
+retained, review them and use **Uncheck unavailable** to keep the remaining
+selection. Export stays disabled until all selected records are available.
 
 Select commands and press Delete on a selected card, or choose **Remove
 selected commands**. Review the list before confirming. **Clear completed
