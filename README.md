@@ -2050,6 +2050,11 @@ If the first reply has three hits, message 2 starts at match 4. Type a
 number or preview with ↑ and ↓. Page Up and Page Down move 20 at a time.
 Press Enter to jump or Esc to stay where you are.
 
+Choose **Context** or press `Alt+X` in the jump window to see more of
+the match, the original question and nearby messages from the same
+turn. Neighbors can fall outside the search filters. Only the matching
+message contributes to the excerpt when you copy it.
+
 Press Alt+B to bookmark the current message. Use **Saved** or Alt+S to
 filter the search to bookmarked messages. Clear the search and choose
 **Saved** to browse them all. Bookmarks stay in memory while their messages
@@ -2174,7 +2179,9 @@ narrower windows first. Versions without a path view, including
 也可以直接单击回复里的 `sandbox:/mnt/data/…` 文件。Aether 会在右侧显示
 GTK 预览，原会话保持打开。在图片或 PDF 页按 `Ctrl++`、`Ctrl+-` 或按住 Ctrl 滚动滚轮，
 可按档缩放预览快照（5% 至 400%）。按 `Ctrl+1` 查看 **1:1** 快照，
-点击百分比或按 `Ctrl+0` 恢复适应窗口。翻到下一张图时保留倍率。在文本页用 **Wrap** 切换自动换行。
+点击百分比或按 `Ctrl+0` 恢复适应窗口。双击图片可放大查看，按住左键拖动可以平移，
+再次双击恢复适应窗口。按住 Ctrl 滚动滚轮时，预览尽量保留鼠标指向的位置。
+翻到下一张图时保留倍率。在文本页用 **Wrap** 切换自动换行。
 聚焦预览后，可以用箭头按钮或 `Alt+PageUp`、`Alt+PageDown` 翻页，用 `Alt+Home`、
 `Alt+End` 跳到首页或末页。页数显示后，连续翻页会从最新目标页继续计数。
 首次读取时也可以按 `Ctrl+J`，输入页码后按回车，预览会在取得页数后校验并跳转。
@@ -2201,7 +2208,9 @@ CSV、TSV、TAB、PSV、XLSX、ODS 和 SQLite 每页最多显示 200 条记录�
 in-window preview. On an image or PDF page, use `Ctrl++`, `Ctrl+-` or
 Ctrl and the mouse wheel to zoom the preview snapshot from 5% to 400%.
 Press `Ctrl+1` for **1:1** snapshot pixels. Click the percentage or press
-`Ctrl+0` to fit the panel. The next image keeps your zoom level.
+`Ctrl+0` to fit the panel. Double-click an area to zoom in, drag to pan
+and double-click again to fit. Ctrl and the mouse wheel zoom around
+the pointer. The next image keeps your zoom level.
 On text pages, use **Wrap** to wrap long lines.
 With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
 to change pages. Press `Alt+Home` or `Alt+End` for the first or last page.
