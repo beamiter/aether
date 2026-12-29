@@ -14,6 +14,7 @@ use std::{
 };
 use tauri::Manager;
 
+mod image_pointer;
 mod image_zoom;
 mod line_numbers;
 use image_zoom::Zoom;
@@ -630,21 +631,6 @@ impl Reader {
                 }
             });
         }
-        let weak = Rc::downgrade(&reader);
-        reader.scroll.connect_scroll_event(move |_, event| {
-            let mods = event.state() & gtk::accelerator_get_default_mod_mask();
-            if mods == gdk::ModifierType::CONTROL_MASK {
-                if let Some(reader) = weak.upgrade() {
-                    if reader.zoom.bar.is_mapped() {
-                        if let Some(command) = reader.zoom.wheel(event) {
-                            reader.zoom_image(command);
-                        }
-                        return glib::Propagation::Stop;
-                    }
-                }
-            }
-            glib::Propagation::Proceed
-        });
         for (button, command) in [
             (&reader.line.button, Command::GoToLine),
             (&reader.line.cancel, Command::HideBar),
@@ -1178,14 +1164,18 @@ impl Reader {
     }
 
     fn zoom_image(&self, command: Zoom) {
+        self.zoom_at(command, None);
+    }
+
+    fn zoom_at(&self, command: Zoom, pointer: Option<(f64, f64)>) {
         if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
-            pic.apply(command, &self.scroll);
+            pic.apply(command, &self.scroll, pointer);
             self.zoom.update(pic.percent());
             self.mode.set_active(pic.percent() == Some(100));
         }
     }
 
-    fn render(&self, doc: Document, same_page: bool) {
+    fn render(self: &Rc<Self>, doc: Document, same_page: bool) {
         let center = same_page.then(|| image_zoom::viewport_center(&self.scroll));
         if let Some(child) = self.scroll.child() {
             self.scroll.remove(&child);
@@ -1202,7 +1192,7 @@ impl Reader {
         }
         self.mode.set_label(if image { "1:1" } else { "Wrap" });
         self.mode.set_tooltip_text(Some(if image {
-            "Snapshot pixels (Ctrl+1) / fit to panel (Ctrl+0)"
+            "Snapshot pixels (Ctrl+1) / fit to panel (Ctrl+0)\nDouble-click to zoom or fit · Drag to pan · Ctrl+wheel to zoom here"
         } else {
             "Wrap long lines"
         }));
@@ -1219,6 +1209,7 @@ impl Reader {
                     pic.restore(&previous, center);
                 }
                 self.zoom.update(pic.percent());
+                image_pointer::bind(self, pic);
                 self.scroll.add(&pic.area);
             }
         }
@@ -1629,13 +1620,17 @@ mod tests {
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.hadjustment().set_page_size(4.);
         scroll.vadjustment().set_page_size(4.);
-        pic.apply(Zoom::Actual, &scroll);
-        pic.apply(Zoom::Fit, &scroll);
-        pic.apply(Zoom::In, &scroll);
+        pic.apply(Zoom::Actual, &scroll, None);
+        pic.apply(Zoom::Fit, &scroll, None);
+        pic.apply(Zoom::In, &scroll, None);
         assert_eq!(pic.percent(), Some(67));
-        pic.apply(Zoom::Fit, &scroll);
-        pic.apply(Zoom::Out, &scroll);
+        pic.apply(Zoom::Fit, &scroll, None);
+        pic.apply(Zoom::Out, &scroll, None);
         assert_eq!(pic.percent(), Some(33));
+        pic.apply(Zoom::DoubleClick, &scroll, None);
+        assert_eq!(pic.percent(), None);
+        pic.apply(Zoom::DoubleClick, &scroll, None);
+        assert_eq!(pic.percent(), Some(100));
     }
 
     #[test]

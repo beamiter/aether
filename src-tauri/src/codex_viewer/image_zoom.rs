@@ -14,6 +14,7 @@ pub(super) enum Zoom {
     Out,
     Fit,
     Actual,
+    DoubleClick,
 }
 
 pub(super) fn shortcut(key: gdk::keys::Key, mods: gdk::ModifierType) -> Option<Zoom> {
@@ -42,6 +43,7 @@ fn step(current: f64, command: Zoom) -> Option<u16> {
             .copied()
             .find(|&n| f64::from(n) < current),
         Zoom::Actual => Some(100),
+        Zoom::DoubleClick => Some(if current >= 100. { 200 } else { 100 }),
         Zoom::Fit => None,
     }
 }
@@ -61,7 +63,7 @@ impl Controls {
         let smaller = action("zoom-out-symbolic", "Zoom out (Ctrl+−)");
         let larger = action("zoom-in-symbolic", "Zoom in (Ctrl++)");
         let reset = gtk::Button::with_label("Fit");
-        reset.set_tooltip_text(Some("Fit to panel (Ctrl+0)"));
+        reset.set_tooltip_text(Some("Fit to panel (Ctrl+0) · Drag the image to pan"));
         for button in [&smaller, &reset, &larger] {
             button.set_focus_on_click(false);
             bar.pack_start(button, false, false, 0);
@@ -121,13 +123,53 @@ pub(super) struct Snapshot {
     width: i32,
     height: i32,
     percent: Rc<Cell<Option<u16>>>,
-    pending: Rc<Cell<Option<(f64, f64)>>>,
+    pending: Rc<Cell<Option<Anchor>>>,
 }
 
 fn fit(w: i32, h: i32, width: i32, height: i32) -> f64 {
     (w as f64 / width as f64)
         .min(h as f64 / height as f64)
         .min(1.)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Anchor {
+    // Coordinates are normalized separately. A point one third of the way
+    // across the image need not be one third of the way across the viewport.
+    image: (f64, f64),
+    viewport: (f64, f64),
+}
+
+impl Anchor {
+    fn centered(image: (f64, f64)) -> Self {
+        Self {
+            image,
+            viewport: (0.5, 0.5),
+        }
+    }
+
+    fn at_pointer(
+        point: (f64, f64),
+        canvas: (f64, f64),
+        scaled: (f64, f64),
+        offset: (f64, f64),
+        page: (f64, f64),
+    ) -> Option<Self> {
+        // Use the same rounded margins as the Cairo drawing code. Empty
+        // space outside the image falls back to centered zoom.
+        let axis = |p: f64, extent: f64, size: f64, start: f64, visible: f64| {
+            let image = (p - ((extent - size) / 2.).floor()) / size;
+            let viewport = (p - start) / visible;
+            ((0.0..=1.0).contains(&image) && (0.0..=1.0).contains(&viewport))
+                .then_some((image, viewport))
+        };
+        let (x, u) = axis(point.0, canvas.0, scaled.0, offset.0, page.0)?;
+        let (y, v) = axis(point.1, canvas.1, scaled.1, offset.1, page.1)?;
+        Some(Self {
+            image: (x, y),
+            viewport: (u, v),
+        })
+    }
 }
 
 fn center(adj: &gtk::Adjustment) -> f64 {
@@ -181,16 +223,19 @@ impl Snapshot {
 
         // GtkViewport updates both adjustments during allocation. A burst
         // of zoom keys before that allocation shares the same focal point.
-        let pending = Rc::new(Cell::new(None::<(f64, f64)>));
+        let pending = Rc::new(Cell::new(None::<Anchor>));
         let anchor = pending.clone();
         area.connect_size_allocate(move |area, _| {
-            let Some((x, y)) = anchor.take() else { return };
+            let Some(point) = anchor.take() else { return };
             let Some(port) = area.parent().and_downcast::<gtk::Viewport>() else {
                 return;
             };
-            for (axis, position) in [(port.hadjustment(), x), (port.vadjustment(), y)] {
+            for (axis, fraction, target) in [
+                (port.hadjustment(), point.image.0, point.viewport.0),
+                (port.vadjustment(), point.image.1, point.viewport.1),
+            ] {
                 if let Some(axis) = axis {
-                    axis.set_value(position * axis.upper() - axis.page_size() / 2.);
+                    axis.set_value(fraction * axis.upper() - target * axis.page_size());
                 }
             }
         });
@@ -217,13 +262,22 @@ impl Snapshot {
 
     pub fn restore(&self, previous: &Self, center: Option<(f64, f64)>) {
         if let Some(percent) = previous.percent() {
-            self.pending
-                .set(center.map(|p| previous.pending.get().unwrap_or(p)));
+            self.pending.set(center.map(|p| {
+                previous
+                    .pending
+                    .get()
+                    .unwrap_or_else(|| Anchor::centered(p))
+            }));
             self.set(Some(percent));
         }
     }
 
-    pub fn apply(&self, command: Zoom, scroll: &gtk::ScrolledWindow) {
+    pub fn apply(&self, command: Zoom, scroll: &gtk::ScrolledWindow, pointer: Option<(f64, f64)>) {
+        let command = if command == Zoom::DoubleClick && self.percent().is_some() {
+            Zoom::Fit
+        } else {
+            command
+        };
         let current = self.percent().map_or_else(
             || {
                 // A rapid Fit followed by + can arrive before the old,
@@ -246,9 +300,24 @@ impl Snapshot {
             return;
         }
         if command == Zoom::Fit {
-            self.pending.set(Some((0.5, 0.5)));
+            self.pending.set(Some(Anchor::centered((0.5, 0.5))));
         } else if self.pending.get().is_none() {
-            self.pending.set(Some(viewport_center(scroll)));
+            let anchor = pointer
+                .and_then(|point| {
+                    let (x, y) = (scroll.hadjustment(), scroll.vadjustment());
+                    Anchor::at_pointer(
+                        point,
+                        (x.upper(), y.upper()),
+                        (
+                            self.width as f64 * current / 100.,
+                            self.height as f64 * current / 100.,
+                        ),
+                        (x.value(), y.value()),
+                        (x.page_size(), y.page_size()),
+                    )
+                })
+                .unwrap_or_else(|| Anchor::centered(viewport_center(scroll)));
+            self.pending.set(Some(anchor));
         }
         self.set(target);
     }
@@ -273,6 +342,38 @@ mod tests {
             assert_eq!(step(pair[0].into(), Zoom::In), Some(pair[1]));
             assert_eq!(step(pair[1].into(), Zoom::Out), Some(pair[0]));
         }
+    }
+
+    #[test]
+    fn pointer_zoom_distinguishes_the_image_from_the_viewport() {
+        // A scrolled image with the pointer in the upper right of the view.
+        let anchor = Anchor::at_pointer(
+            (800., 400.),
+            (1000., 800.),
+            (1000., 800.),
+            (500., 350.),
+            (400., 200.),
+        )
+        .unwrap();
+        assert_eq!(anchor.image, (0.8, 0.5));
+        assert_eq!(anchor.viewport, (0.75, 0.25));
+        // The same source pixel must land back under the pointer at 150%.
+        assert_eq!(anchor.image.0 * 1500. - anchor.viewport.0 * 400., 900.);
+        assert_eq!(anchor.image.1 * 1200. - anchor.viewport.1 * 200., 550.);
+    }
+
+    #[test]
+    fn pointer_zoom_accounts_for_rounded_margins_and_unallocated_pages() {
+        let locate =
+            |point| Anchor::at_pointer(point, (320., 401.), (320., 180.), (0., 0.), (320., 401.));
+        let hit = locate((80., 155.)).unwrap();
+        assert_eq!(hit.image, (0.25, 0.25));
+        assert_eq!(hit.viewport, (0.25, 155. / 401.));
+        assert!(locate((80., 109.)).is_none());
+        assert!(locate((80., 291.)).is_none());
+        assert!(Anchor::at_pointer((0., 0.), (1., 1.), (1., 1.), (0., 0.), (0., 0.)).is_none());
+        assert_eq!(step(33., Zoom::DoubleClick), Some(100));
+        assert_eq!(step(100., Zoom::DoubleClick), Some(200));
     }
 
     #[test]
