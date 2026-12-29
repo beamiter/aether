@@ -129,6 +129,25 @@ class TabCloseEvidence(unittest.TestCase):
                 self.attempt(self.before, refused, refused, {"tabs": [["g1", "3", True]]})
                 self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
 
+    def test_last_pane_inspection_refusal_must_be_fresh_exact_and_for_the_same_shell(self):
+        message = "Closed 0 of 1 pane. 1 still open. Terminal work changed during close. Review this pane again."
+        refused = dict(self.before, status=message)
+        self.attempt(self.before, refused, refused, dict(self.before, tabs=[["g1", "3", True]]))
+        self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+        for states in [
+            (refused, refused),
+            (self.before, refused, dict(refused, tabs=[["g1", "3", False], ["g2", "5", True]])),
+            (self.before, dict(refused, status=message.replace("0 of 1 pane. 1", "0 of 2 panes. 2"))),
+            (self.before, dict(refused, status=message.replace("0 of 1 pane", "1 of 2 panes"))),
+            (self.before, dict(refused, status=message.replace("still open", "closure unconfirmed"))),
+            (self.before, dict(refused, status=message + " Another failure.")),
+        ]:
+            with self.subTest(states=states):
+                self.driver.reset_mock()
+                with self.assertRaises(AssertionError):
+                    self.attempt(*states)
+                self.assertEqual(self.driver.click.call_args_list, [self.close])
+
     def test_old_commit_refusal_or_partial_result_never_repeats_close(self):
         refused = dict(self.before, status=WORKBENCH["WORK_CHANGED_CLOSE"])
         partial = dict(self.before, status="Closed 0 workspace tabs. 1 panes could not close. " + refused["status"])
@@ -143,9 +162,12 @@ class TabCloseEvidence(unittest.TestCase):
 
     def test_second_request_cannot_retry_or_confirm_a_new_review(self):
         self.driver.execute.return_value = False
-        with self.assertRaisesRegex(AssertionError, "original plain shell did not resume"):
-            self.attempt(self.before, self.refused, self.refused, dict(self.refused, review=True))
-        self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
+        for refused in (self.refused, dict(self.before, status=WORKBENCH["PANE_CHANGED_CLOSE"])):
+            with self.subTest(status=refused["status"]):
+                self.driver.reset_mock()
+                with self.assertRaisesRegex(AssertionError, "original plain shell did not resume"):
+                    self.attempt(self.before, refused, refused, dict(refused, review=True))
+                self.assertEqual(self.driver.click.call_args_list, [self.close, self.close])
 
     def test_stale_refusal_or_changed_target_never_repeats_close(self):
         changed = dict(self.refused, tabs=[["g1", "3", False], ["g2", "5", True]])

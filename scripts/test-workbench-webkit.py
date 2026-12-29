@@ -2335,6 +2335,7 @@ def exercise_first_remote(driver, owned):
 TIMED_OUT_CLOSE = "Close workspace tabs: Terminal process inspection timed out. Prepare again."
 STALE_CLOSE = "Close workspace tabs: Terminal activity changed during close inspection. Prepare again."
 WORK_CHANGED_CLOSE = "Close workspace tabs: Selected terminal work changed. No terminals closed; prepare again."
+PANE_CHANGED_CLOSE = "Closed 0 of 1 pane. 1 still open. Terminal work changed during close. Review this pane again."
 
 
 def tab_close_state(driver):
@@ -2374,9 +2375,10 @@ def close_added_tab(driver, identity, original, *, original_mode="terminal", all
         if state["review"] or len(state["tabs"]) == 1:
             return state
         assert state["tabs"] == tabs, "tab selection changed during close"
-        # The local batch can refuse at initial inspection or at commit,
-        # before any target is closed. Never infer this from a partial result.
-        if (state["ready"] and state["status"] in (STALE_CLOSE, WORK_CHANGED_CLOSE, TIMED_OUT_CLOSE)
+        # The final local pane check can also refuse before closing anything.
+        # Accept only the exact zero-of-one receipt, never a partial result
+        # or an unconfirmed remote close.
+        if (state["ready"] and state["status"] in (STALE_CLOSE, WORK_CHANGED_CLOSE, TIMED_OUT_CLOSE, PANE_CHANGED_CLOSE)
                 and state["status"] != before["status"]):
             return state
 
