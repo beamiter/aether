@@ -16,7 +16,7 @@ export function installMatchJump(document, get, getHits, jump) {
   // Keep a tombstone until the corresponding click arrives. A held Space
   // can outlive the dialog, but must not retain a closed conversation.
   function retire() {
-    for (const button of pressed.keys()) pressed.set(button, null);
+    for (const resolve of pressed.keys()) pressed.set(resolve, null);
   }
 
   function limit() {
@@ -51,15 +51,18 @@ export function installMatchJump(document, get, getHits, jump) {
       number.setAttribute('aria-invalid', String(invalid));
     if (accept.disabled !== !next) accept.disabled = !next;
     if (unit.disabled !== input.composing) unit.disabled = first.disabled = last.disabled = input.composing;
+    const previous = current;
+    current = next;
+    // First and Last have independent destinations. Check them even when
+    // the preview stays put, so a replaced endpoint cannot become live again.
+    for (const [resolve, start] of pressed) {
+      if (start && (input.composing || !same(start, resolve()))) pressed.set(resolve, null);
+    }
     if (!next) {
-      retire();
-      if (current) preview.replaceChildren();
-      current = null;
+      if (previous) preview.replaceChildren();
       return;
     }
-    if (same(current, next)) return;
-    retire();
-    current = next;
+    if (same(previous, next)) return;
     const {row, matches, question, saved, ordinal} = next;
     const title = document.createElement('small');
     title.textContent = (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) +
@@ -143,15 +146,15 @@ export function installMatchJump(document, get, getHits, jump) {
   toggle.addEventListener('click', open);
   // Space and pointer presses may span a unit change or a streamed result.
   function bindJump(button, resolve) {
-    function arm() { pressed.set(button, resolve()); }
+    function arm() { pressed.set(resolve, resolve()); }
     button.addEventListener('pointerdown', arm);
-    button.addEventListener('pointercancel', () => pressed.delete(button));
+    button.addEventListener('pointercancel', () => pressed.delete(resolve));
     button.addEventListener('keydown', event => {
       if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) arm();
     });
     button.addEventListener('click', event => {
-      const start = pressed.get(button);
-      pressed.delete(button);
+      const start = pressed.get(resolve);
+      pressed.delete(resolve);
       if (!dialog.open || button.disabled || input.composing) return;
       const next = resolve();
       if (start === undefined ? event?.detail > 0 : !same(start, next)) return;

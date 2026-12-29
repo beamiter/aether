@@ -4638,3 +4638,43 @@ test('Message jumps count only bookmarked rows with Saved on, including a query-
  find(j,'');j.open();change('message');j.type('２');assert.equal(j.hint(),'Message 2/2 · Match 2/2');
  j.press('Enter');assert.equal(j.status(),'2 / 2');assert(j.items.children[2].dataset.findCurrent);
 });
+
+test('Held First and Last jumps survive unrelated streamed previews in either unit',()=>{
+ const a=message(1,'x one'),b=message(2,'xx two');
+ for(const unit of ['match','message']){
+  const j=jumpByMessage([a,b]),first=j.get('match-first'),last=j.get('match-last');
+  j.change(unit);j.type('2');first.handlers.pointerdown();
+  const longer=message(2,'xxx two');
+  j.render(2,[a,longer]);first.handlers.click({detail:1});
+  assert(!j.dialog.open);assert.equal(j.status(),'1 / 4');
+  j.open();j.change(unit);last.handlers.keydown({key:' '});
+  j.render(3,[message(1,'x first updated'),longer]);last.handlers.click({detail:0});
+  assert(!j.dialog.open);assert.equal(j.status(),unit==='match'?'4 / 4':'2 / 4');
+ }
+});
+
+test('Enabled jump endpoints work through an invalid number refresh but not through composition',()=>{
+ const entries=[message(1,'x one'),message(2,'x two')];
+ const j=jumpByMessage(entries),last=j.get('match-last');
+ j.type('99');assert(j.accept.disabled&&!last.disabled);last.handlers.pointerdown();
+ j.render(2,entries);last.handlers.click({detail:1});
+ assert(!j.dialog.open);assert.equal(j.status(),'2 / 2');
+ j.open();const first=j.get('match-first');first.handlers.keydown({key:' '});
+ j.number.handlers.compositionstart();j.number.handlers.compositionend({data:'２'});
+ first.handlers.click({detail:0});assert(j.dialog.open);assert.equal(j.status(),'2 / 2');
+});
+
+test('A held jump stays retired if its endpoint changes and returns while the preview stays put',()=>{
+ const a=message(1,'x one'),b=message(2,'x two');
+ const j=jumpByMessage([a,b]),last=j.get('match-last'),preview=j.preview.children[1];
+ last.handlers.keydown({key:' '});
+ j.render(2,[a,b,message(3,'x three')]);j.render(3,[a,b]);
+ assert.equal(j.preview.children[1],preview);
+ last.handlers.click({detail:0});assert(j.dialog.open);assert.equal(j.status(),'1 / 2');
+ last.handlers.pointerdown();last.handlers.click({detail:1});
+ assert(!j.dialog.open);assert.equal(j.status(),'2 / 2');
+ j.open();j.change('message');
+ const first=j.get('match-first');first.handlers.pointerdown();
+ j.render(4,[message(1,'x replacement'),b]);first.handlers.click({detail:1});
+ assert(j.dialog.open);assert.equal(j.status(),'2 / 2');
+});
