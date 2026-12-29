@@ -2055,6 +2055,11 @@ from the current message, this page or all matching messages. Use **Choose**
 to pick individual messages across pages. **Select page** checks the
 confirmed messages on this page or clears just this page when all are
 checked. **Selected only** brings your choices together for review.
+Choose **Bookmark** to add checked messages from every page to **Saved**.
+This keeps existing bookmarks and leaves the clipboard untouched, even
+when the excerpts exceed the copy limit. After closing the dialog, press
+Alt+S to search the saved messages in this conversation.
+
 Switch to **Current**, **This page** or **All results** to compare previews.
 **Choose (N)** shows how many messages you kept. Select it to return to
 your previous row and reading position. Closing the dialog clears the checks.
@@ -2162,7 +2167,8 @@ GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗�
 首次读取时也可以按 `Ctrl+J`，输入页码后按回车，预览会在取得页数后校验并跳转。
 在文本页按 `Ctrl+G`，输入 `12` 或 `12:5`，按回车跳到当前页第 12 行或该行第 5 列。
 行列从 1 开始，按 Unicode 码点计列，自动换行不影响行号。
-按 `Ctrl+F` 查找，按 `F3` 或 `Shift+F3` 跳到下一处或上一处。
+按 `Ctrl+F` 从光标处查找，按 `F3` 或 `Shift+F3` 跳到下一处或上一处。
+查找栏内按 `Ctrl+I` 切换大小写匹配，按 `Ctrl+B` 切换整词匹配。
 按 `Ctrl+R` 重新读取文件。若文件缩短，原页码已超出范围，预览会自动回到第一页。
 按 `Esc` 返回终端。若查找栏或行列跳转栏已打开，第一次 `Esc` 会先收起该栏。
 
@@ -2184,7 +2190,9 @@ Press `Ctrl+J` to select the page number, type the destination and press Enter.
 On a text page, press `Ctrl+G`, enter a line or a position such as `12:5`
 and press Enter. Lines and columns start at 1 on each page. Each Unicode
 code point counts as one column. Wrapping leaves line numbers unchanged.
-Use `Ctrl+F` to find text and `F3` or `Shift+F3` to cycle through matches.
+Use `Ctrl+F` to find text from the cursor and `F3` or `Shift+F3` to cycle
+through matches on the page. While Find is open, toggle **Match case**
+with `Ctrl+I` and **Whole word** with `Ctrl+B`. Search starts case-sensitive.
 `Ctrl+R` reloads the file. If the current page no longer exists, the preview
 returns to the first page. `Esc` dismisses the active search or line entry
 first, then returns to the terminal.
