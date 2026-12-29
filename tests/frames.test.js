@@ -1601,7 +1601,7 @@ test('active scrolling draws isolated misses natively without joining strips acr
  assert.equal(scroll({cold:3,compact:true}).ink(),9,'few ink hits amid blanks keep the native path');
 });
 
-test('owned neutral background bands merge only adjacent complete uniform dirty spans',()=>{
+test('owned neutral background bands merge only adjacent complete spans with identical background patterns',()=>{
  function model(alpha=1){
   let pixels=new Uint32Array(),scale=1;const fills=[];
   const canvas={width:0,height:0,style:{},getContext:()=>g};
@@ -1629,7 +1629,8 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
    if((kind==='gap'&&y===5)||(kind==='small'&&y>=7)||(kind==='pair'&&y>=2))continue;
    const first=kind==='shifted'&&y===5?11:10;
    const cells=base.rows[y].map((cell,x)=>x>=first&&x<first+16?{...cell,background:kind==='tail'&&y===23?'#778899':'#445566'}:cell);
-   if(kind==='mixed'&&y===5)cells[16]={...cells[16],background:'#778899'};
+   if((kind==='mixed'&&y===5)||kind==='rail'||kind==='break')cells[16]={...cells[16],background:'#778899'};
+   if(kind==='break'&&y===5)cells[23]={...cells[23],background:'#aabbcc'};
    edits.push({index:y,cells});
   }
   const next=acceptUpdate(base,{kind:'delta',frame:{...raw,revision:base.revision+1,base_revision:base.revision,rows:edits}});
@@ -1638,7 +1639,7 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
  }
  for(const [kind,expected]of [
   ['column',[24,1]],['pair',[2,1]],['small',[7,1]],['gap',[23,2]],
-  ['mixed',[26,5]],['short',[25,4]],['shifted',[24,3]],['tail',[24,2]],
+  ['mixed',[26,5]],['short',[25,4]],['shifted',[24,3]],['tail',[24,2]],['rail',[72,3]],['break',[74,11]],
  ]){
   const a=model(),b=model(),next=updated(kind);
   paint(a.canvas,base,1);paint(b.canvas,base,1,undefined,{ownedOpaqueContext:true});a.fills.length=b.fills.length=0;
@@ -1646,6 +1647,8 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
   assert.deepEqual([a.fills.length,b.fills.length],expected,kind);
   assert.deepEqual(a.pixels(),b.pixels(),kind+' exact pixels');
   if(kind==='gap')assert.deepEqual(b.fills,[[120,0,192,120],[120,144,192,432]]);
+  if(kind==='rail')assert.deepEqual(b.fills,[[120,0,72,576],[192,0,12,576],[204,0,108,576]]);
+  if(kind==='break')assert.deepEqual(b.fills.slice(3,8),a.fills.slice(15,20),'a late interior mismatch must split all columns');
   if(kind==='mixed')assert.deepEqual(b.fills.slice(1,4),a.fills.slice(5,8),'mixed row retains its individual colors');
  }
  const mixed=updated('mixed'),options={ownedOpaqueContext:true};
@@ -1663,6 +1666,13 @@ test('owned neutral background bands merge only adjacent complete uniform dirty 
   const edges=[120*scale-1,120*scale,192*scale-1,192*scale,204*scale-1,204*scale];
   assert.deepEqual(edges.map(x=>wallpaper.pixels()[row+x]),[0x112233,0,0,0x778899,0x778899,0]);
   assert.deepEqual(wallpaper.pixels(),reference.pixels(),scale+'x wallpaper clears stop on each side of the accent');
+  const rail=updated('rail');
+  paint(reference.canvas,rail,scale);
+  paint(wallpaper.canvas,base,scale,undefined,options);
+  clears.length=0;
+  paint(wallpaper.canvas,rail,scale,undefined,options);
+  assert.deepEqual(clears,[[120,0,72,576],[204,0,108,576]]);
+  assert.deepEqual(wallpaper.pixels(),reference.pixels(),scale+'x repeated rail keeps paper transparent');
  }
  for(const [scale,alpha,effect]of [[1,.5,{}],[1.25,1,{}],[1,1,{filter:'blur(1px)'}],[1,1,{shadowBlur:2}]]){
   const a=model(alpha),b=model(alpha);Object.assign(a.g,effect);Object.assign(b.g,effect);

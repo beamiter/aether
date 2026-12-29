@@ -934,21 +934,25 @@ function paintBackgrounds(g, frame, damage, merge, paper, covered, bands) {
     const {y,first,last} = damage[index];
     const row = frame.rows[y];
     const limit = Math.min(last,row.length);
+    let height = 1;
     for (let start=first; start<limit;) {
       const background = row[start].background;
       let end = start+1;
       if (merge) while (end<limit && row[end].background === background) end++;
-      // Join complete uniform spans only. A gap, different extent or mixed
-      // row ends this rectangle without disabling later independent bands.
-      let height = 1;
-      if (bands && start === first && end === last) {
+      // Matching rows share every horizontal run, including wallpaper
+      // gaps. Prove equality across the full span before drawing any run.
+      if (bands && start === first && limit === last) {
         while (index+1 < damage.length) {
           const next = damage[index+1];
           if (next.y !== y+height || next.first !== first || next.last !== last) break;
           const cells = frame.rows[next.y];
-          if (cells.length < last || cells[last-1].background !== background) break;
+          if (cells.length < last || cells[last-1].background !== row[last-1].background) break;
           let x = first;
-          while (x < last-1 && cells[x].background === background) x++;
+          if (end === last) {
+            while (x < last-1 && cells[x].background === background) x++;
+          } else {
+            while (x < last-1 && cells[x].background === row[x].background) x++;
+          }
           if (x < last-1) break;
           index++;
           height++;
