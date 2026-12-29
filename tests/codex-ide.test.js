@@ -4756,3 +4756,42 @@ test('Invalid preview, IME and thread closure never retain the prior context',()
  number.handlers.compositionend({data:'１'});assert(before.textContent);assert(!context.disabled);
  j.render(2,[]);assert(!j.dialog.open);assert.equal(before.textContent,'');
 });
+
+test('An expanding neighbor keeps the hit visible unless the user scrolled away to inspect the context',()=>{
+ const reply=message(2,'x'),j=jumpByMessage([message(1,'Question','user'),reply]);
+ const pane=j.get('match-pane'),before=j.get('match-before');
+ pane.getBoundingClientRect=()=>({top:0,bottom:80,height:80});
+ j.preview.querySelector=()=>({getBoundingClientRect(){
+  const top=before.textContent.length*2-pane.scrollTop;
+  return {top,bottom:top+16,height:16};
+ }});
+ j.get('match-context').click();assert.equal(pane.scrollTop,0);
+ const original=j.preview.children[1];
+ j.render(2,[message(1,'a'.repeat(150),'user'),reply]);
+ assert.equal(j.preview.children[1],original);assert(pane.scrollTop>0);
+ assert.equal(j.preview.querySelector('mark').getBoundingClientRect().top,32);
+ pane.scrollTop=0;j.render(3,[message(1,'b'.repeat(150),'user'),reply]);
+ assert.equal(pane.scrollTop,0);assert.equal(j.preview.children[1],original);
+});
+
+test('Window resize follows a visible jump mark and preserves a manual context scroll',()=>{
+ const listeners=new Map(),win={
+  addEventListener(name,fn){listeners.set(name,fn);},
+  removeEventListener(name,fn){if(listeners.get(name)===fn)listeners.delete(name);},
+ };
+ const h=transcriptHarness(undefined,win),{get,api}=h;
+ api.render(view({entries:[message(1,'Question','user'),message(2,'x')]}));
+ get('find-toggle').click();find(h,'x');
+ const j=matchJump(h),pane=get('match-pane');
+ let height=280;
+ pane.getBoundingClientRect=()=>({top:0,bottom:height,height});
+ j.preview.querySelector=()=>({getBoundingClientRect(){
+  const top=170-pane.scrollTop;
+  return {top,bottom:top+16,height:16};
+ }});
+ j.open();get('match-context').click();
+ height=80;listeners.get('resize')();assert.equal(pane.scrollTop,138);
+ pane.scrollTop=0;pane.handlers.scroll();height=100;listeners.get('resize')();
+ assert.equal(pane.scrollTop,0);
+ j.press('Escape');assert(!listeners.has('resize'));
+});

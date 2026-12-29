@@ -38,7 +38,7 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
   const pressed = new Map();
   const context = get('match-context'), pane = get('match-pane');
   const before = get('match-before'), after = get('match-after');
-  let expanded = false;
+  let expanded = false, followMark = true;
 
   function setContext(enabled) {
     expanded = enabled;
@@ -82,6 +82,24 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
     return a && b && a.at === b.at && a.message === b.message && a.matches === b.matches &&
       a.question === b.question && a.saved === b.saved && a.ordinal === b.ordinal;
   }
+  // Keep scrolling confined to the preview pane. A changed neighbor
+  // should not pull the reader back if they scrolled away from the hit.
+  function markPosition() {
+    if (!pane.getBoundingClientRect) return null;
+    const box = pane.getBoundingClientRect(), mark = preview.querySelector('mark').getBoundingClientRect();
+    return {visible:mark.bottom > box.top && mark.top < box.bottom,
+      delta:mark.top - box.top - Math.max(0, (box.height - mark.height) / 2)};
+  }
+  function revealMark() {
+    const position = markPosition();
+    if (position && !position.visible) pane.scrollTop += position.delta;
+  }
+  pane.addEventListener('scroll', () => {
+    if (expanded && current) followMark = markPosition()?.visible;
+  });
+  function resize() {
+    if (expanded && current && followMark) revealMark();
+  }
   function render(force = false) {
     if (!dialog.open) return;
     const next = input.composing ? null : destination(target());
@@ -100,26 +118,28 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
       if (start && (input.composing || !same(start, resolve()))) pressed.set(resolve, null);
     }
     const surroundings = next && expanded ? neighbors(getRows(), getHits()[next.message]) : null;
+    const stable = !force && same(previous, next);
+    const keepVisible = stable && surroundings &&
+      (before.textContent !== surroundings.before || after.textContent !== surroundings.after) &&
+      markPosition()?.visible;
     setLabel(before, surroundings?.before ?? '');
     setLabel(after, surroundings?.after ?? '');
     if (!next) {
       if (previous) preview.replaceChildren();
       return;
     }
-    if (!force && same(previous, next)) return;
+    if (stable) {
+      if (keepVisible) revealMark();
+      return;
+    }
     const {row, matches, question, saved, ordinal} = next;
     const title = document.createElement('small');
     title.textContent = (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) +
       ' · ' + (ordinal + 1) + '/' + matches.count;
     preview.replaceChildren(title, excerpt(document, matches, ordinal, expanded));
+    followMark = true;
     pane.scrollTop = 0;
-    // Reveal the hit within this dialog only. scrollIntoView can move
-    // the conversation underneath the modal on narrow screens.
-    if (expanded && pane.getBoundingClientRect) {
-      const box = pane.getBoundingClientRect(), mark = preview.querySelector('mark').getBoundingClientRect();
-      if (mark.bottom > box.bottom)
-        pane.scrollTop = mark.top - box.top - Math.max(0, (box.height - mark.height) / 2);
-    }
+    if (expanded) revealMark();
   }
   function edit(position) {
     number.value = String(position + 1);
@@ -145,6 +165,7 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
     if (!total || toggle.disabled || input.composing) return;
     if (!dialog.open) {
       setUnit(false);
+      document.defaultView?.addEventListener?.('resize', resize);
       dialog.showModal();
       edit(index);
     } else {
@@ -154,6 +175,7 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
   }
   function close(restore = true) {
     if (!dialog.open) return;
+    document.defaultView?.removeEventListener?.('resize', resize);
     dialog.close();
     input.reset();
     retire();
