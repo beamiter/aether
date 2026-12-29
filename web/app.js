@@ -724,35 +724,45 @@ function localEditorTitle(){
   const current=localView();
   if(!current||current===exitedOwner||startupSettings?.safeMode||remoteShellTabs.has(epoch)||
       terminalPanel.hidden||workspaceTools.dataset.center||state?.screen!=='alternate'||
-      state.session!==current.session||state.epoch!==current.epoch||localTabOwners.get(epoch)?.session!==current.session)return '';
+      state.session!==current.session||state.epoch!==current.epoch||localTabOwners.get(epoch)?.session!==current.session)return null;
   const group=paneGroup(epoch);
   if(!group||group.id!==displayedPaneGroup||group.selected!==epoch||privateGroup(group)||
-      group.metadata.title||localTabMetadata.get(epoch)?.title)return '';
+      group.metadata.title||localTabMetadata.get(epoch)?.title)return null;
   const title=localTabTitles.get(epoch);
-  if(!title||title==='JVide')return title||'';
-  const match=/^JVide (?:\[(?:[+*]|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})$/u.exec(title);
-  const file=match?.[1].trim();
-  if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return '';
-  return title;
+  if(!title)return null;
+  if(title==='JVide')return {title};
+  const match=/^JVide (?:\[(\+|\*|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})$/u.exec(title);
+  const file=match?.[2].trim();
+  if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return null;
+  const mark=match[1];
+  const status=mark==='+'?'Unsaved changes in this file':mark==='*'?'Unsaved changes in another file':
+    mark==='RO'?'Read-only file':'';
+  return {title,mark,status,file:match[2]};
 }
 let alternateScreen=false;
 function renderLocationLabel(text,editor){
-  if(terminalLocation.textContent===text)return;
-  const separator=editor.indexOf(' · ');
-  if(separator<0){
+  const label=editor?.file?'JVide · '+editor.file+(editor.status?', '+editor.status:''):null;
+  if(terminalLocation.textContent===text&&terminalLocation.getAttribute('aria-label')===label)return;
+  if(!label){
+    terminalLocation.removeAttribute('aria-label');
     terminalLocation.textContent=text;
     return;
   }
-  // The prefix stays readable while the browser elides the leading
-  // part of a long basename. Keep the logical text intact for readers.
-  const row=document.createElement('span'),prefix=document.createElement('span');
+  // Fold the brand independently of the marker. Keep the filename's
+  // own direction, even when the available width only fits its suffix.
+  const row=document.createElement('span'),brand=document.createElement('span');
+  const marker=document.createElement('span'),divider=document.createElement('span');
   const tail=document.createElement('span'),file=document.createElement('bdi');
   row.className='editor-location';
-  prefix.textContent=editor.slice(0,separator+3);
-  file.textContent=editor.slice(separator+3);
+  brand.textContent='JVide ';
+  marker.className='editor-marker';
+  marker.textContent=editor.mark?'['+editor.mark+'] ':'';
+  divider.textContent='· ';
+  file.textContent=editor.file;
   tail.append(file);
-  row.append(prefix);row.append(tail);
+  row.append(brand);row.append(marker);row.append(divider);row.append(tail);
   terminalLocation.replaceChildren(row);
+  terminalLocation.setAttribute('aria-label',label);
 }
 function renderTerminalLocation(){
   gitReview?.sync();
@@ -762,10 +772,10 @@ function renderTerminalLocation(){
       remoteShellTabs.has(epoch)?localTabMetadata.get(epoch)?.title||remoteLabel(epoch):localTabDirectories.get(epoch);
   const shell=location?(sshSession!==null||remoteShellTabs.has(epoch)?location:`Local · ${location}`):'';
   alternateScreen=state?.screen==='alternate';
-  const editor=localEditorTitle(),text=editor||shell;
-  const heading=editor?'Aether · '+editor:'Aether';
+  const editor=localEditorTitle(),text=editor?.title||shell;
+  const heading=editor?'Aether · '+editor.title:'Aether';
   if(document.title!==heading)document.title=heading;
-  const tooltip=editor&&shell?editor+'\n'+shell:text;
+  const tooltip=editor?[editor.title,editor.status,shell].filter(Boolean).join('\n'):shell;
   if(terminalLocation.title!==tooltip)terminalLocation.title=tooltip;
   terminalLocation.hidden=!text;
   renderLocationLabel(text,editor);

@@ -187,8 +187,15 @@
 @container workbench (width < 77rem) {
   .terminal-actions > button, .terminal-actions > .toolbar-menu > summary {padding-inline: 6px;}
 }
+@container workbench (width < 63rem) {
+  .terminal-toolbar:has(.editor-location) #git-changes-open span {display: none;}
+}
+@container workbench (width >= 63rem) {
+  .terminal-toolbar:has(.editor-location) #git-changes-open {flex-shrink: 1;}
+  #terminal-location:has(.editor-location) {min-width: 14ch;}
+}
 @container workbench (width < 58rem) {
-  #git-changes-open:not([hidden]) + #terminal-location {display: none;}
+  #git-changes-open:not([hidden]) + #terminal-location:not(:has(.editor-location)) {display: none;}
   .terminal-toolbar:has(#git-changes-open:not([hidden])) .terminal-actions:not(.terminal-utilities) {margin-inline-start: auto;}
 }
 @container workbench (width < 53rem) {
@@ -200,10 +207,13 @@
 @container workbench (width < 39rem) {
   #git-changes-open span {display: none;}
   #git-changes-open {padding: 4px; gap: 2px;}
-  #terminal-location {display: none;}
+  #terminal-location:not(:has(.editor-location)) {display: none;}
   #split-focused-columns, #pane-menu > summary {margin-inline-start: 0;}
   #split-focused-columns::before,#pane-menu > summary::before,.terminal-utilities::before {display: none;}
   .terminal-utilities {margin-inline-start: auto;}
+}
+@container workbench (width < 35rem) {
+  #terminal-location {display: none;}
 }
 @container workbench (width < 400px) {
   .terminal-actions > button, .terminal-actions > .toolbar-menu > summary {padding-inline: 2px;}

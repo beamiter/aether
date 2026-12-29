@@ -1755,9 +1755,16 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   font: 500 .9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--muted);
 }
+#terminal-location:has(.editor-location) {container: editor / inline-size;}
 #terminal-location .editor-location {display: flex; white-space: pre; color: var(--ui-text);}
-#terminal-location .editor-location > :first-child {flex: none; color: var(--accent);}
-/* Apply ellipsis on the left. The nested bdi preserves the filename's own direction. */
+#terminal-location .editor-location > :not(:last-child) {flex: none; color: var(--accent);}
+#terminal-location .editor-marker {font-weight: 700;}
+/* Keep the marker and suffix together as Git, panes and tools resize the slot. */
+@container editor (width < 23ch) {
+  #terminal-location .editor-location > :not(.editor-marker,:last-child) {display: none;}
+}
+/* Elide the logical start of the isolated basename. For an RTL name
+   the extension is on the left, so the ellipsis belongs on the right. */
 #terminal-location .editor-location > :last-child {
   min-width: 0;
   overflow: hidden;
@@ -1765,6 +1772,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   text-align: left;
   text-overflow: ellipsis;
 }
+#terminal-location .editor-location > :last-child:has(> bdi:dir(rtl)) {direction: ltr;}
 .private-tab-title .pane-directory {display: none;}
 .terminal-actions button[aria-pressed="true"] {
   background: var(--accent-soft);

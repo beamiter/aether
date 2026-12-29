@@ -2403,9 +2403,12 @@ The active tab shows the local filename and a `[+]` for pending edits.
 While JVide owns the alternate screen, the terminal toolbar and the
 desktop window switcher also show that label, for example
 `Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
-the left to keep the status marker and filename ending visible. Hover over
-the label to see the full public title and shell directory. Very narrow
-toolbars hide the label. Switching tabs or leaving the editor clears the
+the left to keep the status marker and filename ending visible. As space
+gets tight, the toolbar drops the JVide prefix or shows Git as an icon.
+Hover over the filename to see the full public title, the meaning of its
+marker and the shell directory. Screen readers get the filename and status
+in words. Very narrow toolbars hide the label to keep controls accessible.
+Switching tabs or leaving the editor clears the
 window label. A manual tab or group name and **Hide title details**
 take priority. An explicit `--title` keeps the native window title fixed.
 Safe mode, remote sessions, the native IDE and explicit commands do not

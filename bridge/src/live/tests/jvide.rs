@@ -215,8 +215,8 @@ fn desktop_jvide_focus_edit_save_and_return() {
     bridge.write(epoch, b":quit\r").unwrap();
     wait_title(&mut bridge, epoch, "project");
 
-    // A pipe supplies the build log. The same PTY must still accept Vim
-    // keys, hide the log title and restore the shell on the second exit.
+    // The same PTY must accept keys after reading a pipe. Only fixed
+    // panel names may reach the title, never the build command or output.
     std::fs::write(home.path().join("preview.txt"), "preview\n").unwrap();
     write_owned_line(
         &mut bridge,
@@ -226,8 +226,14 @@ fn desktop_jvide_focus_edit_save_and_return() {
     );
     wait_title(&mut bridge, epoch, "JVide · test.txt");
     write_owned_line(&mut bridge, epoch, b":JVideBuildLog\r");
-    wait_title(&mut bridge, epoch, "JVide");
-    write_owned_line(&mut bridge, epoch, b"2G\r");
+    wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
+    bridge.write(epoch, b"\x17j").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [RO] · 终端诊断");
+    bridge.write(epoch, b"\x17k").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
+    bridge.write(epoch, b"]qq").unwrap();
+    wait_title(&mut bridge, epoch, "JVide · test.txt");
+    write_owned_line(&mut bridge, epoch, b" vB]q\r");
     wait_title(&mut bridge, epoch, "JVide · preview.txt");
     write_owned_line(&mut bridge, epoch, b":qa\r");
     wait_title(&mut bridge, epoch, "project");
