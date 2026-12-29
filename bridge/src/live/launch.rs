@@ -9,6 +9,36 @@ use std::{collections::BTreeMap, time::Instant};
 const JVIDE_TUI: &str = "JTERM_JVIDE_TUI";
 const JVIDE_BACKGROUND: &str = "JTERM_JVIDE_BACKGROUND";
 
+// The family PTY accepts an overlay. Clear only nonempty inherited
+// identities of the outer PTY. Explicit child settings take priority.
+fn detach_parent(env: &mut Vec<(&str, &str)>, inherited: impl Fn(&str) -> bool) {
+    let remote = ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"]
+        .iter()
+        .any(|&name| {
+            env.iter()
+                .rev()
+                .find(|(key, _)| *key == name)
+                .map_or_else(|| inherited(name), |(_, value)| !value.is_empty())
+        });
+    if remote {
+        return;
+    }
+    for name in [
+        "VIM_TERMINAL",
+        "VIM_SERVERNAME",
+        "NVIM",
+        "TMUX",
+        "TMUX_PANE",
+        "STY",
+        "ZELLIJ",
+        "ZELLIJ_SESSION_NAME",
+    ] {
+        if inherited(name) && !env.iter().any(|(key, _)| *key == name) {
+            env.push((name, ""));
+        }
+    }
+}
+
 enum CommandDirectory<'a> {
     Startup(&'a std::path::Path),
     Local(std::os::fd::BorrowedFd<'a>),
@@ -33,6 +63,9 @@ impl LiveBridge {
             }
         }
         let background = if offer {
+            detach_parent(&mut env, |name| {
+                std::env::var_os(name).is_some_and(|value| !value.is_empty())
+            });
             let colors = self.desktop_colors.unwrap_or(crate::WIRE_COLOR_DEFAULTS);
             match jterm_engine::colors::ColorState::new(colors).color_scheme_report() {
                 2 => "light",
@@ -510,5 +543,32 @@ impl LiveBridge {
         self.focus_state = None;
         self.focus_retiring = false;
         Ok(epoch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_shell_detaches_only_inherited_pty_markers() {
+        let inherited = |key: &str| matches!(key, "NVIM" | "TMUX" | "STY" | "VIM_TERMINAL");
+        let mut env = vec![("NVIM", "override"), ("TMUX_PLUGIN", "keep")];
+        let mut remote = env.clone();
+        remote.push(("SSH_CONNECTION", "remote"));
+        let before = remote.clone();
+        detach_parent(&mut remote, inherited);
+        assert_eq!(remote, before);
+        detach_parent(&mut env, inherited);
+        assert_eq!(
+            env,
+            [
+                ("NVIM", "override"),
+                ("TMUX_PLUGIN", "keep"),
+                ("VIM_TERMINAL", ""),
+                ("TMUX", ""),
+                ("STY", "")
+            ]
+        );
     }
 }

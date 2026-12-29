@@ -2410,6 +2410,11 @@ Safe mode, remote sessions, the native IDE and explicit commands do not
 offer this integration. Title text is for display only. It never selects
 a directory or starts a process.
 
+When you start `aether --terminal` from tmux, screen, Zellij or an
+editor terminal, the new local shell clears inherited markers for the outer PTY.
+JVide can then follow the new window's title and colors. SSH sessions,
+explicit child settings and commands keep their own environment.
+
 With a recent JVide, `[+]` marks edits in the current file. If you switch
 to a clean file, `[*]` means another local file still has unsaved changes.
 The title only names the current file. To hide the second marker, add
