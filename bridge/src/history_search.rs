@@ -552,6 +552,12 @@ impl HistorySearch {
             start: found.range.start as u32,
             end: found.range.end as u32,
         });
+        // Once the final range is safely indexed, navigation and projection
+        // retries only need the saved pages. Don't hold the full capture
+        // until an extra request past the last match.
+        if matches!(&self.search, SearchCursor::Pattern(scan) if scan.exhausted()) {
+            self.search = SearchCursor::Complete;
+        }
         Ok(Target::Index(index))
     }
 
@@ -596,7 +602,7 @@ impl HistorySearch {
                     }
                 }
                 Target::End if oldest => return Ok(Target::Index(self.matches.len() - 1)),
-                Target::Index(_) if oldest => {
+                Target::Index(_) if oldest && !matches!(self.search, SearchCursor::Complete) => {
                     if step % SEEK_QUANTUM == 0 && started.elapsed() >= SCAN_BUDGET {
                         break;
                     }
@@ -963,6 +969,104 @@ mod tests {
                 } if page_id == page && found == count
             ));
         }
+    }
+
+    #[test]
+    fn final_pattern_match_drops_scanner_and_keeps_cached_navigation() {
+        let mut terminal = Terminal::new(2, 64).unwrap();
+        terminal.feed(&b"filler\r\n".repeat(257)).unwrap();
+        terminal.feed("🙂 step step\r\n\r\n".as_bytes()).unwrap();
+        let owner = Attachment {
+            session: "final".into(),
+            epoch: 1,
+            generation: 1,
+        };
+        let projection = Some((owner, crate::protocol_v4::IMAGE_VERSION, true));
+        for (match_case, regex, whole_word) in [
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let mut search = HistorySearch::start(&HistorySearchRequest {
+                id: 1,
+                query: "step".into(),
+                restart: true,
+                direction: SearchDirection::Older,
+                match_case,
+                regex,
+                whole_word,
+                reuse_page: None,
+            })
+            .unwrap();
+            let HistorySearchResponse::Match {
+                snapshot,
+                page_id: Some(page),
+                position: 1,
+                found: 1,
+                complete: false,
+                ..
+            } = ready_with_projection(&mut search, &terminal, projection.clone())
+            else {
+                panic!("missing newest result")
+            };
+            assert!(matches!(search.search, SearchCursor::Pattern(_)));
+            for (direction, position, start) in [
+                (SearchDirection::Older, 2, 3),
+                (SearchDirection::Newer, 1, 8),
+                (SearchDirection::Oldest, 2, 3),
+            ] {
+                let hit = search
+                    .navigate(&terminal, 1, projection.clone(), direction, Some(page))
+                    .unwrap();
+                assert!(matches!(search.search, SearchCursor::Complete));
+                assert!(matches!(hit, HistorySearchResponse::PageMatch {
+                    page_id, position: index, start: from, end: to, found: 2, complete: true, ..
+                } if page_id == page && index == position && (from, to) == (start, start + 4)));
+                assert_eq!(
+                    search
+                        .copy_window(
+                            &terminal,
+                            1,
+                            position as u32,
+                            snapshot.revision.parse().unwrap(),
+                            start as u32,
+                            start as u32 + 4
+                        )
+                        .unwrap(),
+                    "step"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sole_pattern_match_reports_a_final_count_without_an_extra_request() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed(b"one\r\n\r\n").unwrap();
+        let mut search = HistorySearch::with_options(1, "one".into(), false, false).unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::Match {
+                position: 1,
+                found: 1,
+                complete: true,
+                ..
+            }
+        ));
+        terminal.feed(b"one\r\n").unwrap();
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchResponse::End {
+                found: 1,
+                complete: true,
+                ..
+            }
+        ));
+        terminal.feed(b"\x1b[3J").unwrap();
+        assert_eq!(
+            search.step(&terminal, 1, None).unwrap_err(),
+            HISTORY_CHANGED
+        );
     }
 
     #[test]

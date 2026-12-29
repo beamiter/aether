@@ -262,6 +262,15 @@ impl HistorySearch {
         })
     }
 
+    // The worker returns all ranges together. A pending worker and a
+    // declined, unconsumed range must never look like a finished scan.
+    pub(super) fn exhausted(&self) -> bool {
+        self.source
+            .as_ref()
+            .and_then(|source| source.matches.as_ref())
+            .is_some_and(Vec::is_empty)
+    }
+
     pub fn step(
         &mut self,
         terminal: &Terminal,
