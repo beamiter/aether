@@ -300,13 +300,13 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                         bridge.text(epoch, "p")?;
                     }
                 }
-                Ok(Some((preview, feedback, frame, action)))
+                Ok(Some((preview, feedback, frame, action, pid)))
             },
         );
         if reused != 0 {
             return Receipt::Handled(reused);
         }
-        let Ok(Some((mut preview, feedback, initial, action))) = start else {
+        let Ok(Some((mut preview, feedback, initial, action, child))) = start else {
             return Receipt::Pass;
         };
         if let Some(feedback) = feedback {
@@ -416,7 +416,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                     host.preview_notice(owner.session, message);
                 }
                 Ok(Poll::Restore(None)) => {
-                    host.preview_notice(owner.session, "Could not verify the Codex file path.");
+                    host.preview_notice(owner.session, "Could not verify the Codex file path. Reopen the file and try again.");
                 }
                 Ok(Poll::Restore(Some(Target::Copy { text, message }))) => {
                     return Receipt::Feedback {
@@ -425,9 +425,29 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                         feedback: Feedback::Copy { text, message },
                     };
                 }
+                // The deadline can also elapse inside poll() or restored().
+                Ok(Poll::Cancel) if preview.expired() => break,
                 _ => {}
             }
-            break;
+            return Receipt::Handled(consumed);
+        }
+
+        // Never try a blind path toggle after a timeout. A slow Codex may
+        // still process the initial key. Only advise the originating reader
+        // while the same window, attachment, child and job are still active.
+        if crate::codex_document::native_open(action)
+            && with_active_window(&sessions, &mut blurs, |local| {
+                local.check_folder_source(Some(&owner))?;
+                local.input_pty(&owner, |owned, _| {
+                    Ok(owned.bridge.focused_alternate_frame().is_some_and(|(_, pid)| {
+                        pid == child && crate::codex_preview::foreground_codex(pid)
+                            .is_some_and(|job| preview.matches_foreground(job))
+                    }))
+                })
+            }).unwrap_or(false)
+        {
+            host.preview_notice(owner.session,
+                "Codex preview timed out. If the file path is showing, press p to return, then retry with o.");
         }
         Receipt::Handled(consumed)
     })

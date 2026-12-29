@@ -2156,6 +2156,8 @@ GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗�
 即使预览失败，也可以尝试打开。如果系统未能打开文件，侧栏会显示错误提示。
 [支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
 
+XLSX、ODS 和 SQLite 支持在同一张表内翻页。每页最多显示 200 条记录并重复表头，翻过最后一页进入下一张表。按 `Ctrl+J` 可直接跳到指定页。文本预览中按 `Ctrl+F` 可查找当前页，按 `Enter` 或 `Shift+Enter` 切换匹配项。
+
 侧栏还可以用翻页键切换 OBJ、STL 和 ASCII PLY 的四个视角，或在 GPX、KML 和 GeoJSON 的离线图形与原文之间切换。NPY、NPZ 可查看数组形状、类型和数值样本，ICS、IFB 与 vCard 文件按日程或联系人翻页。
 
 **Native sidebar** — Press `o` or double-click the tab filename for an
