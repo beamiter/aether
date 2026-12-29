@@ -205,6 +205,22 @@ EXERCISE = r"""
   const numberKey = key => !number.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
   check(findKey('g',{ctrlKey:true}) && matchDialog.open && document.activeElement === number &&
         number.value === '1' && number.selectionEnd === 1, 'Ctrl+G lost the selected match number');
+  const unit = get('match-unit'), jumpHint = get('match-hint');
+  const changeUnit = value => { unit.value = value; unit.dispatchEvent(new Event('change')); };
+  typeNumber('3810');
+  changeUnit('message');
+  check(number.value === '21' && number.selectionEnd === 2 && document.activeElement === number &&
+        destination.querySelector('small').textContent === '#21 · Reply · 1/190' &&
+        jumpHint.textContent === 'Message 21/80 · Match 3801/15200', 'wrong match to message conversion');
+  check(numberKey('ArrowUp') && number.value === '20' && numberKey('PageDown') && number.value === '40' &&
+        get('find-status').textContent === '1 / 15200' && matchDialog.scrollWidth <= matchDialog.clientWidth + 1 &&
+        matchDialog.scrollHeight <= matchDialog.clientHeight + 1, 'message stepping moved Find or clipped the picker');
+  typeNumber('８０');
+  check(numberKey('Enter') && !matchDialog.open && get('find-status').textContent === '15011 / 15200',
+        'fullwidth message number lost its first match');
+  checkResult('#80 · Reply · 1/190');
+  check(findKey('g',{ctrlKey:true}) && unit.value === 'match' && number.value === '15011',
+        'jump unit did not reset on open');
   typeNumber('15201');
   check(get('match-accept').disabled && numberKey('Enter') && matchDialog.open &&
         !destination.textContent && number.getAttribute('aria-invalid') === 'true', 'invalid number activated');

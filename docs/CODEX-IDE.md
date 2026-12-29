@@ -167,18 +167,27 @@ or Enter and Shift+Enter in the search field to step through individual
 matches. Select a snippet to read it in the conversation and keep the
 query. Esc closes the list first, then returns to your previous position.
 
-To jump straight to an occurrence, click the **#** counter or press
-Ctrl+G in the search field or on the selected result. Enter a number
-from 1 to the current total, including full-width digits such as `１２３`.
-The preview shows the destination before you move. Press Enter or choose
-**Jump** to confirm, **First** or **Last** to go to either end, or Esc
-to cancel. The query and **Results** stay open.
+Click the **#** counter or press Ctrl+G in the search field or on the
+selected result to preview a jump. The picker shows both positions in
+the current filtered results.
 
-Numbers count individual matches in the loaded, filtered messages.
-For example, if the first reply contains three hits, number 4 goes to
-the next matching message. When the conversation updates, the preview
-and total follow the latest results while the number you typed stays
-in place. If all matches disappear, the jump window closes.
+- **Match** counts each occurrence. If the first reply contains three
+  hits, number 4 goes to the next matching message.
+- **Message** counts each matching message once, in Results order.
+  Choose this to skip a long reply or command log with many hits.
+  Message 2 in the example starts at match 4. Switching to Message
+  previews the first match in the message you were viewing.
+
+Enter a number, including full-width digits such as `１２３`. In the
+number field, ↑ and ↓ move the preview one step, and Page Up and Page
+Down move it 20 steps. The preview stops at either end. Enter or
+**Jump** takes you there. **First** and **Last** immediately jump to
+either end in the selected unit. Esc cancels without moving.
+
+The query and **Results** stay open. Each new jump starts in Match mode.
+When the conversation updates, the preview and totals follow the latest
+results while the number you typed stays in place. If all matches
+disappear, the jump window closes.
 
 Choose **Go to match** or press Alt+Enter in the search field to leave
 search and keep reading there. The selected activity stays open and new

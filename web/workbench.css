@@ -2655,7 +2655,9 @@ select:not([multiple]) {
 #codex-ide-match-dialog :is(header,div) {display:flex;align-items:center;gap:5px}
 #codex-ide-match-dialog button {padding-inline:8px}
 #codex-ide-match-cancel {margin-left:auto}
-#codex-ide-match-hint {color:var(--muted);font-size:12px}
+#codex-ide-match-unit {flex:none;padding-block:4px;padding-left:6px}
+#codex-ide-match-hint, #codex-ide-match-keys {color:var(--muted);font-size:12px}
+#codex-ide-match-hint {font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin-left:auto;text-align:right}
 #codex-ide-match-number {min-width:0;flex:1;font-variant-numeric:tabular-nums}
 #codex-ide-match-number[aria-invalid=true] {border-color:var(--failure)}
 #codex-ide-match-accept:enabled, #codex-ide-match-preview mark {background:var(--accent);color:var(--accent-ink)}

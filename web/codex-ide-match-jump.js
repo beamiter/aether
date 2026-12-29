@@ -1,71 +1,120 @@
 import {bindFilterInput} from './filter-input.js';
-import {excerpt, label} from './codex-ide-results.js';
+import {firstIndex} from './codex-ide-navigation.js';
+import {excerpt, label, PAGE} from './codex-ide-results.js';
 import {setLabel} from './codex-ide-render.js';
 
-// Numbers refer to occurrences in the current filtered conversation. Preview
-// one destination only. A snapshot may change its ordinal while editing.
-export function installMatchJump(document, get, lookup, jump) {
+// Only the preview changes until the user commits. Message numbers refer to
+// the same filtered rows as Results. Search navigation always uses occurrences.
+export function installMatchJump(document, get, getHits, jump) {
   const toggle = get('find-jump'), query = get('find'), dialog = get('match-dialog');
   const number = get('match-number'), hint = get('match-hint'), preview = get('match-preview');
   const first = get('match-first'), last = get('match-last'), accept = get('match-accept');
-  const input = bindFilterInput(number, render, render);
-  let total = 0, index = 0, current = null, pressed = null;
+  const unit = get('match-unit'), input = bindFilterInput(number, render, render);
+  let total = 0, index = 0, current = null, byMessage = false;
+  const pressed = new Map();
 
+  // Keep a tombstone until the corresponding click arrives. A held Space
+  // can outlive the dialog, but must not retain a closed conversation.
+  function retire() {
+    for (const button of pressed.keys()) pressed.set(button, null);
+  }
+
+  function limit() {
+    return byMessage ? getHits().length : total;
+  }
   function target() {
     const value = number.value.trim().replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xff10));
     const position = /^\d+$/.test(value) ? Number(value) : 0;
-    return position > 0 && position <= total ? position - 1 : -1;
+    return position > 0 && position <= limit() ? position - 1 : -1;
+  }
+  function messageAt(at) {
+    return firstIndex(getHits(), hit => hit.offset > at) - 1;
+  }
+  function destination(position) {
+    if (position < 0 || position >= limit()) return null;
+    const message = byMessage ? position : messageAt(position);
+    const {row, offset, question, saved} = getHits()[message];
+    const at = byMessage ? offset : position;
+    return {at, message, matches:row.matches, ordinal:at - offset, question, saved, row};
+  }
+  function same(a, b) {
+    return a && b && a.at === b.at && a.message === b.message && a.matches === b.matches &&
+      a.question === b.question && a.saved === b.saved && a.ordinal === b.ordinal;
   }
   function render() {
     if (!dialog.open) return;
-    const at = input.composing ? -1 : target();
-    const invalid = at < 0 && !input.composing;
-    setLabel(hint, (invalid ? 'Enter a number from 1 to ' : 'Current search · 1–') + total);
+    const next = input.composing ? null : destination(target());
+    const invalid = !next && !input.composing;
+    setLabel(hint, next ? 'Message ' + (next.message + 1) + '/' + getHits().length +
+      ' · Match ' + (next.at + 1) + '/' + total : (invalid ? 'Enter a number from 1 to ' : '1–') + limit());
     if (number.getAttribute('aria-invalid') !== String(invalid))
       number.setAttribute('aria-invalid', String(invalid));
-    if (accept.disabled !== (at < 0)) accept.disabled = at < 0;
-    if (first.disabled !== input.composing) first.disabled = last.disabled = input.composing;
-    if (at < 0) {
+    if (accept.disabled !== !next) accept.disabled = !next;
+    if (unit.disabled !== input.composing) unit.disabled = first.disabled = last.disabled = input.composing;
+    if (!next) {
+      retire();
       if (current) preview.replaceChildren();
       current = null;
       return;
     }
-    const {row, offset, question, saved} = lookup(at);
-    const ordinal = at - offset, matches = row.matches;
-    if (at === current?.at && current.matches === matches && current.question === question &&
-        current.ordinal === ordinal) return;
-    current = {at, matches, ordinal, question};
+    if (same(current, next)) return;
+    retire();
+    current = next;
+    const {row, matches, question, saved, ordinal} = next;
     const title = document.createElement('small');
     title.textContent = (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) +
       ' · ' + (ordinal + 1) + '/' + matches.count;
     preview.replaceChildren(title, excerpt(document, matches, ordinal));
+    preview.scrollTop = 0;
   }
+  function edit(position) {
+    number.value = String(position + 1);
+    render();
+    number.focus();
+    number.select();
+  }
+  function setUnit(messages) {
+    retire();
+    byMessage = messages;
+    unit.value = messages ? 'message' : 'match';
+    number.setAttribute('aria-label', messages ? 'Message number' : 'Match number');
+    first.title = messages ? 'Jump to first matching message' : 'Jump to first match';
+    last.title = messages ? 'Jump to last matching message' : 'Jump to last match';
+  }
+  unit.addEventListener('change', () => {
+    if (!dialog.open || input.composing) return;
+    const at = current?.at ?? index;
+    setUnit(unit.value === 'message');
+    edit(byMessage ? messageAt(at) : at);
+  });
   function open() {
     if (!total || toggle.disabled || input.composing) return;
     if (!dialog.open) {
-      number.value = String(index + 1);
+      setUnit(false);
       dialog.showModal();
-      render();
+      edit(index);
+    } else {
+      number.focus();
+      number.select();
     }
-    number.focus();
-    number.select();
   }
   function close(restore = true) {
     if (!dialog.open) return;
     dialog.close();
     input.reset();
-    current = pressed = null;
+    retire();
+    current = null;
     preview.replaceChildren();
     number.value = hint.textContent = '';
     if (restore) query.focus({preventScroll:true});
   }
-  function choose(at) {
-    if (!dialog.open || input.composing || at < 0 || at >= total) return;
+  function choose(next) {
+    if (!dialog.open || input.composing || !next) return;
     close();
-    jump(at);
+    jump(next.at);
   }
-  function submit() {
-    if (current && target() === current.at) choose(current.at);
+  function reviewed() {
+    return current && target() === (byMessage ? current.message : current.at) ? current : null;
   }
   function keydown(event) {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
@@ -82,20 +131,36 @@ export function installMatchJump(document, get, lookup, jump) {
       if (!event.repeat) open();
     } else if (key === 'Enter' && event.target === number) {
       event.preventDefault();
-      if (!event.repeat) submit();
+      if (!event.repeat) choose(reviewed());
     } else if (key === 'F3') event.preventDefault();
+    else if (event.target === number && ['ArrowUp','ArrowDown','PageUp','PageDown'].includes(key)) {
+      event.preventDefault();
+      const step = key.startsWith('Page') ? PAGE : 1;
+      const at = target();
+      if (at >= 0) edit(Math.max(0, Math.min(limit() - 1, at + (key.endsWith('Up') ? -step : step))));
+    }
   }
   toggle.addEventListener('click', open);
-  first.addEventListener('click', () => choose(0));
-  last.addEventListener('click', () => choose(total - 1));
-  // Do not activate a replacement preview under a pending pointer press.
-  accept.addEventListener('pointerdown', () => { pressed = current; });
-  accept.addEventListener('pointercancel', () => { pressed = null; });
-  accept.addEventListener('click', event => {
-    const same = !event?.detail || pressed === current;
-    pressed = null;
-    if (same) submit();
-  });
+  // Space and pointer presses may span a unit change or a streamed result.
+  function bindJump(button, resolve) {
+    function arm() { pressed.set(button, resolve()); }
+    button.addEventListener('pointerdown', arm);
+    button.addEventListener('pointercancel', () => pressed.delete(button));
+    button.addEventListener('keydown', event => {
+      if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) arm();
+    });
+    button.addEventListener('click', event => {
+      const start = pressed.get(button);
+      pressed.delete(button);
+      if (!dialog.open || button.disabled || input.composing) return;
+      const next = resolve();
+      if (start === undefined ? event?.detail > 0 : !same(start, next)) return;
+      choose(next);
+    });
+  }
+  bindJump(first, () => destination(0));
+  bindJump(last, () => destination(limit() - 1));
+  bindJump(accept, reviewed);
   get('match-cancel').addEventListener('click', () => close());
   dialog.addEventListener('cancel', event => {
     event.preventDefault();

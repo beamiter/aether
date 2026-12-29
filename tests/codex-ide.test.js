@@ -4561,3 +4561,80 @@ test('Unsave can review a full 100-message batch even when its text exceeds the 
  assert.equal(h.saved.textContent,'Saved 0');
  assert.equal(h.get('find-status').textContent,'No bookmarks');assert.deepEqual(writes,[]);
 });
+
+function jumpByMessage(entries){
+ const h=transcriptHarness(),{get,api}=h;
+ const render=(revision,items)=>api.render(view({revision,entries:items}));
+ render(1,entries);get('find-toggle').click();find(h,'x');get('find-results-toggle').click();
+ const unit=get('match-unit'),j=matchJump(h);
+ const change=value=>{unit.value=value;unit.handlers.change();};
+ j.open();change('message');
+ return {...h,...j,render,change,unit,hint:()=>get('match-hint').textContent};
+}
+
+test('Message jumps follow Results order and reach the first match after a dense message',()=>{
+ const entries=[message(1,'x'.repeat(150000)),message(2,'xx second'),message(3,'x third')];
+ const j=jumpByMessage(entries),{get,number,preview}=j;
+ assert.equal(j.hint(),'Message 1/3 · Match 1/150003');
+ assert.equal(number.getAttribute('aria-label'),'Message number');
+ j.type('４');assert(j.accept.disabled);assert.equal(preview.textContent,'');
+ j.type(' ０２ ');assert.equal(j.hint(),'Message 2/3 · Match 150001/150003');
+ assert.equal(preview.children[0].textContent,'Reply · 1/2');
+ j.change('match');assert.equal(number.value,'150001');assert.equal(number.getAttribute('aria-label'),'Match number');
+ j.press('ArrowDown');assert.equal(number.value,'150002');
+ j.change('message');assert.equal(number.value,'2');assert.equal(j.status(),'1 / 150003');
+ assert(j.press('Enter'));assert.equal(j.status(),'150001 / 150003');
+ assert.equal(get('find-list').children[1].getAttribute('aria-current'),'true');
+ j.open();assert.equal(j.unit.value,'match');assert.equal(number.value,'150001');
+});
+
+test('Preview arrows and page keys clamp in the chosen unit, keep the conversation still and respect modifier keys',()=>{
+ const j=jumpByMessage(Array.from({length:46},(_,i)=>message(i+1,'xx '+i)));
+ const {number,get,items}=j;
+ const top=items.scrollTop;
+ for(const [key,value] of [['ArrowUp',1],['PageDown',21],['ArrowDown',22],['PageDown',42],['PageDown',46],['PageUp',26]]){
+  assert(j.press(key));assert.equal(number.value,String(value));assert.equal(j.status(),'1 / 92');
+  assert.equal(items.scrollTop,top);assert.equal(get('find-page').textContent,'1–20 of 46 messages');
+ }
+ for(const opts of [{shiftKey:true},{altKey:true},{ctrlKey:true},{metaKey:true},{isComposing:true}]){
+  assert(!j.press('ArrowUp',opts));assert.equal(number.value,'26');
+ }
+ j.change('match');assert.equal(number.value,'51');j.press('PageUp');assert.equal(number.value,'31');
+ j.press('Escape');assert.equal(j.status(),'1 / 92');assert.equal(items.scrollTop,top);
+});
+
+test('Message jumps track streamed offsets, hold the typed number on shrink and reject stale endpoint activations',()=>{
+ const a=message(1,'x one'),b=message(2,'xx two'),c=message(3,'xx three');
+ const j=jumpByMessage([a,b]),{get,accept,number}=j;
+ j.type('2');accept.handlers.keydown({key:' '});
+ j.render(2,[message(1,'xxxx one'),b,c]);
+ assert.equal(j.hint(),'Message 2/3 · Match 5/8');
+ accept.handlers.keydown({key:' ',repeat:true});accept.handlers.click({detail:0});assert(j.dialog.open);
+ j.render(3,[a]);assert(accept.disabled&&number.value==='2');assert.equal(j.preview.textContent,'');
+ j.render(4,[a,b]);assert(!accept.disabled&&number.value==='2');
+ const last=get('match-last');last.handlers.pointerdown();
+ j.render(5,[a,b,c]);last.handlers.click({detail:1});assert(j.dialog.open);
+ last.click();assert.equal(j.status(),'4 / 5');
+ j.open();last.click();assert.equal(j.status(),'5 / 5');
+});
+
+test('Message jump ignores stale input across unit switches, composition, close and reopen',()=>{
+ const j=jumpByMessage([message(1,'x'),message(2,'xx')]),{accept,number,unit}=j;
+ accept.handlers.pointerdown();j.change('match');accept.handlers.click({detail:1});assert(j.dialog.open);
+ j.change('message');number.handlers.compositionstart();assert(unit.disabled&&accept.disabled);
+ j.type('２');assert(!j.press('ArrowUp',{isComposing:true}));assert.equal(number.value,'２');
+ number.handlers.compositionend({data:'２'});assert(!unit.disabled&&!accept.disabled);
+ accept.handlers.keydown({key:' '});j.press('Escape');j.open();j.change('message');j.type('2');
+ accept.handlers.click({detail:0});assert(j.dialog.open);accept.click();assert.equal(j.status(),'2 / 3');
+});
+
+test('Message jumps count only bookmarked rows with Saved on, including a query-free browse',()=>{
+ const j=jumpByMessage([message(1,'xx'),message(2,'xxxx'),message(3,'xxx')]);
+ const {get,change,number}=j;
+ j.press('Escape');get('find-bookmark').click();get('find-prev').click();get('find-bookmark').click();
+ get('find-saved').click();j.open();change('message');
+ assert.equal(j.hint(),'Message 2/2 · Match 3/5');assert.equal(number.value,'2');
+ assert(j.preview.textContent.startsWith('★ '));j.press('Enter');assert.equal(j.status(),'3 / 5');
+ find(j,'');j.open();change('message');j.type('２');assert.equal(j.hint(),'Message 2/2 · Match 2/2');
+ j.press('Enter');assert.equal(j.status(),'2 / 2');assert(j.items.children[2].dataset.findCurrent);
+});

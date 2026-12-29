@@ -104,7 +104,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
   const excerpts = installResultCopy(document, get, () => ({hits, message, index, savedOnly}),
     bookmarkChoices, removeBookmarks);
-  const picker = installMatchJump(document, get, at => containing(hits, at), at => {
+  const picker = installMatchJump(document, get, () => hits, at => {
     justJumped = true;
     index = at;
     show(true);
@@ -114,7 +114,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
-    'Ctrl+G jumps to a match number. Alt+C matches case. Alt+W matches whole words. ' +
+    'Ctrl+G jumps by match or message number. Alt+C matches case. Alt+W matches whole words. ' +
     'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+Y opens excerpt copying and batch bookmarks. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
   scope.value = 'all';
   go.disabled = true;
