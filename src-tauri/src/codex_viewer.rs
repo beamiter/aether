@@ -4,7 +4,7 @@ use crate::{
     codex_document::{self, Content, Document},
     Attachment, LocalSessions,
 };
-use gtk::{gdk_pixbuf, glib, prelude::*};
+use gtk::{gdk, gdk_pixbuf, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -71,11 +71,49 @@ struct Reader {
     previous: gtk::Button,
     next: gtk::Button,
     refresh: gtk::Button,
+    dismiss: gtk::Button,
+    page_input: gtk::Entry,
+    page_count: gtk::Label,
+    open_error: gtk::Label,
+    pending_open: RefCell<Option<codex_document::OpenRequest>>,
     mode: gtk::ToggleButton,
     content: RefCell<Option<View>>,
     status: gtk::Label,
     page: Cell<usize>,
     pages: Cell<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Previous,
+    Next,
+    First,
+    Last,
+    Reload,
+    Open,
+    Close,
+}
+
+fn shortcut(key: gdk::keys::Key, modifiers: gdk::ModifierType) -> Option<Command> {
+    use gdk::keys::constants as key;
+    match (key, modifiers) {
+        (key::Escape, _) => Some(Command::Close),
+        (key::o | key::O, gdk::ModifierType::CONTROL_MASK) => Some(Command::Open),
+        (key::r | key::R, gdk::ModifierType::CONTROL_MASK) => Some(Command::Reload),
+        (key::Page_Up | key::KP_Page_Up, gdk::ModifierType::MOD1_MASK) => Some(Command::Previous),
+        (key::Page_Down | key::KP_Page_Down, gdk::ModifierType::MOD1_MASK) => Some(Command::Next),
+        (key::Home | key::KP_Home, gdk::ModifierType::MOD1_MASK) => Some(Command::First),
+        (key::End | key::KP_End, gdk::ModifierType::MOD1_MASK) => Some(Command::Last),
+        _ => None,
+    }
+}
+
+fn page_index(text: &str, pages: usize) -> Option<usize> {
+    let page = text.trim().parse::<usize>().ok()?;
+    if page > pages {
+        return None;
+    }
+    page.checked_sub(1)
 }
 
 fn sidebar_width(width: i32) -> i32 {
@@ -111,10 +149,10 @@ impl Reader {
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         name.set_xalign(0.);
         name.set_max_width_chars(16);
-        let close = action("window-close-symbolic", "Close preview (Esc)");
-        let refresh = action("view-refresh-symbolic", "Reload file");
+        let dismiss = action("window-close-symbolic", "Close preview (Esc)");
+        let refresh = action("view-refresh-symbolic", "Reload file (Ctrl+R)");
         header.pack_start(&name, true, true, 0);
-        header.pack_end(&close, false, false, 0);
+        header.pack_end(&dismiss, false, false, 0);
         header.pack_end(&refresh, false, false, 0);
         panel.pack_start(&header, false, false, 0);
 
@@ -125,18 +163,46 @@ impl Reader {
         status.set_width_chars(1);
         status.set_max_width_chars(32);
         status.style_context().add_class("dim-label");
-        panel.pack_start(&status, false, false, 0);
+        let info = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let page_input = gtk::Entry::new();
+        page_input.set_width_chars(5);
+        page_input.set_input_purpose(gtk::InputPurpose::Digits);
+        page_input.set_tooltip_text(Some(
+            "Jump to page (Enter) · First (Alt+Home) · Last (Alt+End)",
+        ));
+        let page_count = gtk::Label::new(None);
+        info.pack_start(&status, true, true, 0);
+        info.pack_start(&page_input, false, false, 0);
+        info.pack_start(&page_count, false, false, 0);
+        panel.pack_start(&info, false, false, 0);
+        let open_error = gtk::Label::new(None);
+        open_error.set_xalign(0.);
+        open_error.set_line_wrap(true);
+        open_error.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        open_error.set_max_width_chars(32);
+        open_error.style_context().add_class("error");
+        open_error.set_no_show_all(true);
+        panel.pack_start(&open_error, false, false, 0);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_shadow_type(gtk::ShadowType::In);
         panel.pack_start(&scroll, true, true, 0);
 
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let previous = action("go-previous-symbolic", "Previous page");
-        let next = action("go-next-symbolic", "Next page");
+        let previous = action(
+            "go-previous-symbolic",
+            "Previous page (Alt+Page Up) · First (Alt+Home)",
+        );
+        let next = action(
+            "go-next-symbolic",
+            "Next page (Alt+Page Down) · Last (Alt+End)",
+        );
         let mode = gtk::ToggleButton::new();
         let open = gtk::Button::with_label("Open in default app");
-        open.set_tooltip_text(path.to_str());
+        open.set_tooltip_text(Some(&format!(
+            "Open in default app (Ctrl+O)\n{}",
+            path.display()
+        )));
         controls.pack_start(&previous, false, false, 0);
         controls.pack_start(&next, false, false, 0);
         controls.pack_start(&mode, false, false, 0);
@@ -154,6 +220,11 @@ impl Reader {
             previous,
             next,
             refresh,
+            dismiss,
+            page_input,
+            page_count,
+            open_error,
+            pending_open: RefCell::new(None),
             mode,
             content: RefCell::new(None),
             status,
@@ -168,47 +239,62 @@ impl Reader {
                 }
             }
         });
-        let weak = Rc::downgrade(&reader);
-        close.connect_clicked(move |_| {
-            if let Some(reader) = weak.upgrade() {
-                reader.close(true);
-            }
-        });
-        let weak = Rc::downgrade(&reader);
-        open.connect_clicked(move |_| {
-            if let Some(reader) = weak.upgrade() {
-                glib::MainContext::default().spawn_local(async move {
-                    if reader.current().await {
-                        if let Err(error) = codex_document::open_default(&reader.path) {
-                            reader.status.set_text(&error);
-                        }
-                    }
-                });
-            }
-        });
-        for (button, delta) in [
-            (&reader.previous, -1),
-            (&reader.next, 1),
-            (&reader.refresh, 0),
+        for (button, command) in [
+            (&reader.previous, Command::Previous),
+            (&reader.next, Command::Next),
+            (&reader.refresh, Command::Reload),
+            (&reader.dismiss, Command::Close),
+            (&open, Command::Open),
         ] {
             let weak = Rc::downgrade(&reader);
-            let close = close.clone();
             button.connect_clicked(move |_| {
                 if let Some(reader) = weak.upgrade() {
-                    if let Some(page) = reader.page.get().checked_add_signed(delta) {
-                        // Loading disables the invoking button. Keep Escape
-                        // in the reader even on the first or last page.
-                        close.grab_focus();
-                        reader.load(page);
-                    }
+                    reader.command(command);
                 }
             });
         }
+        // A first click replaces the current page number. Subsequent clicks
+        // keep ordinary entry selection and caret positioning.
+        reader
+            .page_input
+            .connect_button_press_event(|entry, event| {
+                if event.button() == 1 && !entry.has_focus() {
+                    entry.grab_focus();
+                    entry.select_region(0, -1);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        reader.page_input.connect_changed(|entry| {
+            entry.style_context().remove_class("error");
+        });
         let weak = Rc::downgrade(&reader);
+        reader.page_input.connect_activate(move |entry| {
+            if let Some(reader) = weak.upgrade() {
+                if let Some(page) = page_index(&entry.text(), reader.pages.get()) {
+                    reader.load(page);
+                } else {
+                    entry.style_context().add_class("error");
+                    entry.error_bell();
+                    entry.select_region(0, -1);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&reader);
+        reader.page_input.connect_focus_out_event(move |entry, _| {
+            if let Some(reader) = weak.upgrade() {
+                entry.set_text(&(reader.page.get() + 1).to_string());
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&reader);
+        // Only key events from the preview and its children reach the sheet.
+        // Ordinary editing, selection and scrolling stay with the focused widget.
         reader.sheet.connect_key_press_event(move |_, event| {
-            if event.keyval() == gtk::gdk::keys::constants::Escape {
+            let modifiers = event.state() & gtk::accelerator_get_default_mod_mask();
+            if let Some(command) = shortcut(event.keyval(), modifiers) {
                 if let Some(reader) = weak.upgrade() {
-                    reader.close(true);
+                    reader.command(command);
                 }
                 return glib::Propagation::Stop;
             }
@@ -222,7 +308,8 @@ impl Reader {
         reader.mode.hide();
         reader.previous.hide();
         reader.next.hide();
-        close.grab_focus();
+        reader.page_input.hide();
+        reader.page_count.hide();
         reader.load(0);
 
         // Bind the lifetime to the local attachment, including its epoch.
@@ -231,9 +318,13 @@ impl Reader {
             let Some(parent) = reader.sheet.parent() else {
                 return glib::ControlFlow::Break;
             };
-            if reader.still_attached() == Some(false) {
-                reader.close(false);
-                return glib::ControlFlow::Break;
+            match reader.still_attached() {
+                Some(false) => {
+                    reader.close(false);
+                    return glib::ControlFlow::Break;
+                }
+                Some(true) => reader.poll_open(),
+                None => {}
             }
             // The overlay may already be wider than its parent if GTK's
             // minimum button widths don't fit. Measure the two groups against
@@ -254,6 +345,57 @@ impl Reader {
             reader.sheet.set_width_request(width);
             glib::ControlFlow::Continue
         });
+    }
+
+    fn command(self: &Rc<Self>, command: Command) {
+        let page = self.page.get();
+        let pages = self.pages.get();
+        match command {
+            Command::Close => self.close(true),
+            Command::Open => {
+                let reader = self.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    if reader.current().await {
+                        // An older viewer may stay alive indefinitely. Only
+                        // the latest explicit launch owns this reader's error.
+                        reader.open_error.hide();
+                        *reader.pending_open.borrow_mut() =
+                            match codex_document::open_default(&reader.path) {
+                                Ok(request) => Some(request),
+                                Err(error) => {
+                                    reader.show_open_error(&error);
+                                    None
+                                }
+                            };
+                    }
+                });
+            }
+            Command::Reload => self.load(page),
+            Command::Previous if page > 0 => self.load(page - 1),
+            Command::Next if page + 1 < pages => self.load(page + 1),
+            Command::First if page > 0 => self.load(0),
+            Command::Last if page + 1 < pages => self.load(pages - 1),
+            _ => {}
+        }
+    }
+
+    fn poll_open(&self) {
+        let result = self
+            .pending_open
+            .borrow()
+            .as_ref()
+            .and_then(|request| request.poll());
+        if let Some(result) = result {
+            self.pending_open.take();
+            if let Err(error) = result {
+                self.show_open_error(&error);
+            }
+        }
+    }
+
+    fn show_open_error(&self, error: &str) {
+        self.open_error.set_text(error);
+        self.open_error.show();
     }
 
     fn still_attached(&self) -> Option<bool> {
@@ -301,6 +443,12 @@ impl Reader {
     }
 
     fn load(self: &Rc<Self>, page: usize) {
+        if !self.refresh.is_sensitive() {
+            return;
+        }
+        // Keep Escape inside the reader while navigation controls are disabled.
+        self.dismiss.grab_focus();
+        self.page_input.set_sensitive(false);
         self.previous.set_sensitive(false);
         self.next.set_sensitive(false);
         self.refresh.set_sensitive(false);
@@ -325,6 +473,7 @@ impl Reader {
                 }
             }
             reader.refresh.set_sensitive(true);
+            reader.page_input.set_sensitive(true);
             reader.previous.set_sensitive(reader.page.get() > 0);
             reader
                 .next
@@ -336,11 +485,11 @@ impl Reader {
         if let Some(child) = self.scroll.child() {
             self.scroll.remove(&child);
         }
-        self.status.set_text(&if doc.pages > 1 {
-            format!("{}  ·  {} / {}", doc.label, page + 1, doc.pages)
-        } else {
-            doc.label
-        });
+        self.status.set_text(&doc.label);
+        self.page_input.set_text(&(page + 1).to_string());
+        self.page_count.set_text(&format!("/ {}", doc.pages));
+        self.page_input.set_visible(doc.pages > 1);
+        self.page_count.set_visible(doc.pages > 1);
         self.page.set(page);
         self.pages.set(doc.pages);
         self.previous.set_visible(doc.pages > 1);
@@ -447,6 +596,48 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_input_is_one_based_and_cannot_leave_the_snapshot() {
+        assert_eq!(page_index("1", 4), Some(0));
+        assert_eq!(page_index(" 04 ", 4), Some(3));
+        assert_eq!(page_index("1", 0), None);
+        for input in ["", "0", "5", "-1", "1.5", "1a", "18446744073709551616"] {
+            assert_eq!(page_index(input, 4), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn preview_shortcuts_leave_text_selection_and_plain_navigation_alone() {
+        use gdk::{keys::constants as key, ModifierType as Mods};
+        let alt = Mods::MOD1_MASK;
+        let ctrl = Mods::CONTROL_MASK;
+        for (key, mods, command) in [
+            (key::Page_Up, alt, Command::Previous),
+            (key::Page_Down, alt, Command::Next),
+            (key::Home, alt, Command::First),
+            (key::KP_End, alt, Command::Last),
+            (key::o, ctrl, Command::Open),
+            (key::R, ctrl, Command::Reload),
+            (key::Escape, Mods::empty(), Command::Close),
+        ] {
+            assert_eq!(shortcut(key, mods), Some(command));
+        }
+        for key in [
+            key::Page_Up,
+            key::Page_Down,
+            key::Home,
+            key::End,
+            key::r,
+            key::o,
+        ] {
+            assert_eq!(shortcut(key, Mods::empty()), None);
+            assert_eq!(shortcut(key, Mods::SHIFT_MASK), None);
+            assert_eq!(shortcut(key, ctrl | alt), None);
+        }
+        assert_eq!(shortcut(key::a, ctrl), None);
+        assert_eq!(shortcut(key::o, ctrl | Mods::SHIFT_MASK), None);
+    }
 
     #[test]
     fn gtk_content_is_read_only_and_sizing_stays_local_to_the_preview() {

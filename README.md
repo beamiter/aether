@@ -2132,16 +2132,25 @@ narrower windows first. Versions without a path view, including
 
 **原生侧栏预览**　在本机 Codex CLI 的文件预览中按 `o`，或双击标签文件名。
 也可以直接单击回复里的 `sandbox:/mnt/data/…` 文件。Aether 会在右侧显示
-GTK 预览，原会话保持打开。可用箭头翻页，点击 **1:1** 查看原尺寸或恢复
-适应窗口，用 **Wrap** 切换自动换行，点击刷新按钮重新读取文件。按 `Esc` 或点击关闭按钮回到终端。
-要用系统默认应用打开原文件，点击 **Open in default app**。预览失败时
-也可以使用此按钮。[支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
+GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗口，用 **Wrap** 切换自动换行。
+聚焦预览后，可以用箭头按钮或 `Alt+PageUp`、`Alt+PageDown` 翻页，用 `Alt+Home`、
+`Alt+End` 跳到首页或末页，也可以在页码框输入页码并按回车。
+`Ctrl+R` 重新读取文件，`Esc` 返回终端。
+
+点击 **Open in default app** 或按 `Ctrl+O`，即可用系统默认应用打开原文件。
+即使预览失败，也可以尝试打开。如果系统未能打开文件，侧栏会显示错误提示。
+[支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
 
 **Native sidebar** — Press `o` or double-click the tab filename for an
-in-window preview. Use the arrows for multi-page documents, **1:1** to
-toggle actual size, **Wrap** to wrap long lines, and Reload to read a new snapshot. Click **Open in
-default app** to hand the local file to your desktop, even if previewing
-failed. Use Close or press `Esc` with focus in the sidebar to return.
+in-window preview. Use **1:1** to toggle actual size and **Wrap** to wrap long lines.
+With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
+to change pages. Press `Alt+Home` or `Alt+End` for the first or last page, or type
+a page number in the page field and press Enter. `Ctrl+R` reloads the file and
+`Esc` returns to the terminal.
+
+Click **Open in default app** or press `Ctrl+O` to open the original file in
+the system application, even if previewing failed. The sidebar reports any
+launch error returned by the desktop.
 
 **HTML preview** — In the focused source pane, press `o` or double-click
 the tab filename to render a local `.html`, `.htm` or `.xhtml` in a separate
