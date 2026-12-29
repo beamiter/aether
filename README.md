@@ -2156,6 +2156,8 @@ GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗�
 即使预览失败，也可以尝试打开。如果系统未能打开文件，侧栏会显示错误提示。
 [支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
 
+侧栏还可以用翻页键切换 OBJ、STL 和 ASCII PLY 的四个视角，或在 GPX、KML 和 GeoJSON 的离线图形与原文之间切换。NPY、NPZ 可查看数组形状、类型和数值样本，ICS、IFB 与 vCard 文件按日程或联系人翻页。
+
 **Native sidebar** — Press `o` or double-click the tab filename for an
 in-window preview. Use **1:1** to toggle actual size and **Wrap** to wrap long lines.
 With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
