@@ -1488,7 +1488,7 @@ test('active scrolling draws isolated misses natively without joining strips acr
  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',layout:'1',revision:'1',screen:'primary',
   cursor_col:0,cursor_row:7,cursor_shape:'block',cursor_visible:false,pending_wrap:false};
  const options={ownedOpaqueContext:true,cursorLayer:true};
- function scroll({scale=1,software=false,style=0,cold=1,compact=false,lines=1,partial=false,lost=false}={}){
+ function scroll({scale=1,software=false,style=0,cold=1,compact=false,lines=1,partial=false,lost=false,cachedRows=0}={}){
   const row=()=>({wrapped:false,cells:[...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ界 文 '.repeat(2)].map((text,x)=>({
    text,style:x===1?style:0,width:text===' '?0:/[界文]/.test(text)?2:1,foreground:'#ffffff',
    background:text===' '?'#aabbcc':'#112233',
@@ -1504,7 +1504,8 @@ test('active scrolling draws isolated misses natively without joining strips acr
   line.cells[79].background='#efabcd';
   if(partial)line.cells[0].text='?';
   const edits=Array.from({length:lines},(_,i)=>({index:8-lines+i,row:i===lines-1?line:row()}));
-  for(const edit of edits.slice(0,-1))edit.row.cells[2].text='!';
+  for(const edit of edits.slice(cachedRows,-1))edit.row.cells[2].text='!';
+  if(cachedRows===lines)edits.at(-1).row=row();
   const after=acceptChannelFrame(base,JSON.stringify({kind:'delta',stamp:{...stamp,revision:'2'},
    base_revision:'1',moves:[{from:lines,to:0,count:8-lines}],rows:edits}),owner);
   const h=atlasModel();
@@ -1536,7 +1537,19 @@ test('active scrolling draws isolated misses natively without joining strips acr
  assert.equal(scroll({lines:3,cold:12}).ink(),16,'a band may include sixteen misses');
  assert.equal(scroll({lines:3,cold:13}).ink(),228,'the seventeenth miss across the band cancels reuse');
  assert.equal(scroll({lost:true}).ink(),76,'lost atlas storage disables direct position reuse');
- assert.equal(scroll({style:1}).ink(),76,'styled lines preserve native antialiasing');
+ for(const style of [1,2,8,16]){
+  const mixed=scroll({style}),native=scroll({style,software:true});
+  assert.equal(mixed.ink(),4,'the styled glyph and three misses use native ink');
+  assert.deepEqual(mixed.words(),native.words());
+  assert.equal(scroll({style,scale:2}).ink(),76,'mixed styled 2x rows keep their native fallback');
+  assert.equal(scroll({style,lines:3,cachedRows:3}).ink(),0,'fully cached styled bands keep their original tiles');
+ }
+ const late=scroll({style:1,lines:3,cachedRows:2});
+ assert.equal(late.ink(),6,'a late miss returns all three styled glyphs to native ink');
+ assert.deepEqual(late.words(),scroll({style:1,lines:3,cachedRows:2,software:true}).words());
+ assert.equal(scroll({style:1,lines:3,cold:10}).ink(),16,'a styled miss is counted only once');
+ assert.equal(scroll({style:1,lines:3,cold:11}).ink(),228,'the style budget applies across all rows');
+ assert.equal(scroll({style:1,compact:true}).ink(),9,'a styled hit cannot inflate the mixed hit ratio');
  assert.equal(scroll({cold:18}).ink(),76,'a cold prefix bounds extra cache probes');
  assert.equal(scroll({cold:3,compact:true}).ink(),9,'few ink hits amid blanks keep the native path');
 });

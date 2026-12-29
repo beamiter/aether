@@ -536,7 +536,7 @@ function canMixEditedInk(g, frame, damage, scale) {
   return eligible && damage.every(({y})=>!frame.rows[y].imageSlices?.length) && defaultInkContext(g);
 }
 
-function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit) {
+function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, activeEdit, nativeStyles = false) {
   const edit1x = activeEdit && scale === 1;
   if (edit1x && !canMixEditedInk(g,frame,damage,scale)) return null;
   const cache = glyphCanvases.get(canvas.ownerDocument);
@@ -565,7 +565,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
       // A styled hit can rasterize differently at the atlas origin. Keep it
       // in the native ink budget, leaving neighboring plain text eligible.
       const decorated = row[x].style !== 0 || !!row[x].underline;
-      const pos = edit1x && decorated ? undefined : layout.byKey.get(key);
+      const pos = (edit1x || nativeStyles) && decorated ? undefined : layout.byKey.get(key);
       if (pos === undefined) {
         if (++totalMisses > 16) return null;
         if (totalMisses === 1 && !edit1x) {
@@ -586,7 +586,14 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
     }
     // Require enough hits in every span. Styled glyphs and curved
     // underlines can differ at the atlas and destination coordinates.
-    if (hits < 3*misses || (styled && totalMisses)) return null;
+    if (hits < 3*misses) return null;
+    if (styled && totalMisses) {
+      // Keep fully cached scrolls intact. If a new glyph forces native
+      // ink, retry the small 1× band once with all styles drawn in place.
+      // Recount from the start so earlier rows also obey the miss limits.
+      if (!defaultScroll || scale !== 1 || nativeStyles) return null;
+      return warmGlyphPlan(canvas,g,frame,damage,scale,paper,defaultScroll,activeEdit,true);
+    }
   }
   if (!slots || cache.layout !== layout) return null;
   const texture = source.getContext('2d');
