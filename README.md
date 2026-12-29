@@ -2060,6 +2060,11 @@ This keeps existing bookmarks and leaves the clipboard untouched, even
 when the excerpts exceed the copy limit. After closing the dialog, press
 Alt+S to search the saved messages in this conversation.
 
+To remove several bookmarks, open **Manage…** in the **Saved** results
+or press Alt+Y. In **Choose**, check the messages across pages and select
+**Unsave…**. Review the count and choose **Remove**, or press Esc to keep
+the bookmarks. Your messages, draft and clipboard stay unchanged.
+
 Switch to **Current**, **This page** or **All results** to compare previews.
 **Choose (N)** shows how many messages you kept. Select it to return to
 your previous row and reading position. Closing the dialog clears the checks.
@@ -2167,6 +2172,8 @@ GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗�
 首次读取时也可以按 `Ctrl+J`，输入页码后按回车，预览会在取得页数后校验并跳转。
 在文本页按 `Ctrl+G`，输入 `12` 或 `12:5`，按回车跳到当前页第 12 行或该行第 5 列。
 行列从 1 开始，按 Unicode 码点计列，自动换行不影响行号。
+按 `Ctrl+L` 或点击 **Lines** 显示行号。单击行号选中整行，按住 Shift 单击另一行号可扩选。
+按 `Ctrl+C` 只复制正文。
 按 `Ctrl+F` 从光标处查找，按 `F3` 或 `Shift+F3` 跳到下一处或上一处。
 查找栏内按 `Ctrl+I` 切换大小写匹配，按 `Ctrl+B` 切换整词匹配。
 按 `Ctrl+R` 重新读取文件。若文件缩短，原页码已超出范围，预览会自动回到第一页。
@@ -2190,6 +2197,9 @@ Press `Ctrl+J` to select the page number, type the destination and press Enter.
 On a text page, press `Ctrl+G`, enter a line or a position such as `12:5`
 and press Enter. Lines and columns start at 1 on each page. Each Unicode
 code point counts as one column. Wrapping leaves line numbers unchanged.
+Toggle **Lines** with `Ctrl+L`. Click a number to select its entire line,
+then Shift-click another to extend the selection. Press `Ctrl+C` to copy
+the selected text without the line numbers.
 Use `Ctrl+F` to find text from the cursor and `F3` or `Shift+F3` to cycle
 through matches on the page. While Find is open, toggle **Match case**
 with `Ctrl+I` and **Whole word** with `Ctrl+B`. Search starts case-sensitive.
