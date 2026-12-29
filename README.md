@@ -2044,6 +2044,12 @@ move between messages or Enter in the search field to step through each
 match. Esc closes the list first. Press Alt+Enter in the search field to
 keep reading at the match or Esc to return to your previous position.
 
+In Find, press `Ctrl+G` or click the **#** counter. Choose **Match** to
+count every occurrence or **Message** to count each matching message once.
+If the first reply has three hits, message 2 starts at match 4. Type a
+number or preview with ↑ and ↓. Page Up and Page Down move 20 at a time.
+Press Enter to jump or Esc to stay where you are.
+
 Press Alt+B to bookmark the current message. Use **Saved** or Alt+S to
 filter the search to bookmarked messages. Clear the search and choose
 **Saved** to browse them all. Bookmarks stay in memory while their messages
@@ -2166,7 +2172,9 @@ narrower windows first. Versions without a path view, including
 
 **原生侧栏预览**　在本机 Codex CLI 的文件预览中按 `o`，或双击标签文件名。
 也可以直接单击回复里的 `sandbox:/mnt/data/…` 文件。Aether 会在右侧显示
-GTK 预览，原会话保持打开。点击 **1:1** 切换原尺寸与适应窗口，用 **Wrap** 切换自动换行。
+GTK 预览，原会话保持打开。在图片或 PDF 页按 `Ctrl++`、`Ctrl+-` 或按住 Ctrl 滚动滚轮，
+可按档缩放预览快照（5% 至 400%）。按 `Ctrl+1` 查看 **1:1** 快照，
+点击百分比或按 `Ctrl+0` 恢复适应窗口。翻到下一张图时保留倍率。在文本页用 **Wrap** 切换自动换行。
 聚焦预览后，可以用箭头按钮或 `Alt+PageUp`、`Alt+PageDown` 翻页，用 `Alt+Home`、
 `Alt+End` 跳到首页或末页。页数显示后，连续翻页会从最新目标页继续计数。
 首次读取时也可以按 `Ctrl+J`，输入页码后按回车，预览会在取得页数后校验并跳转。
@@ -2190,7 +2198,11 @@ CSV、TSV、TAB、PSV、XLSX、ODS 和 SQLite 每页最多显示 200 条记录�
 侧栏还可以用翻页键切换 OBJ、STL 和 ASCII PLY 的四个视角，或在 GPX、KML 和 GeoJSON 的离线图形与原文之间切换。NPY、NPZ 可查看数组形状、类型和数值样本，ICS、IFB 与 vCard 文件按日程或联系人翻页。
 
 **Native sidebar** — Press `o` or double-click the tab filename for an
-in-window preview. Use **1:1** to toggle actual size and **Wrap** to wrap long lines.
+in-window preview. On an image or PDF page, use `Ctrl++`, `Ctrl+-` or
+Ctrl and the mouse wheel to zoom the preview snapshot from 5% to 400%.
+Press `Ctrl+1` for **1:1** snapshot pixels. Click the percentage or press
+`Ctrl+0` to fit the panel. The next image keeps your zoom level.
+On text pages, use **Wrap** to wrap long lines.
 With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
 to change pages. Press `Alt+Home` or `Alt+End` for the first or last page.
 Press `Ctrl+J` to select the page number, type the destination and press Enter.
