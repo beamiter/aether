@@ -358,3 +358,101 @@ fn desktop_jvide_focus_edit_save_and_return() {
     wait_title(&mut bridge, epoch, "project");
     bridge.close(epoch).unwrap();
 }
+
+// Capture JVide's actual --view command in an isolated checkout, then give
+// its argv to the same fresh PTY owner as Aether's native --execute route.
+// An explicit command gets no shell title offer and no shell interpolation.
+#[test]
+#[ignore = "set JVIDE_ROOT to a matching JVide checkout and put Vim 9.1+ on PATH"]
+fn desktop_jvide_view_opens_the_disk_copy_at_a_utf8_byte_column() {
+    use std::os::unix::{
+        ffi::OsStringExt,
+        fs::{symlink, PermissionsExt},
+    };
+    let root = std::fs::canonicalize(std::env::var_os("JVIDE_ROOT").unwrap()).unwrap();
+    let home = tempfile::Builder::new()
+        .prefix("jvide-view-")
+        .tempdir()
+        .unwrap();
+    let project = home.path().join("shop # $(touch BAD)");
+    std::fs::create_dir(&project).unwrap();
+    let file = project.join("单价.txt");
+    let contents = "first\n中value\n";
+    std::fs::write(&file, contents).unwrap();
+    std::fs::write(
+        home.path().join(".vimrc.before"),
+        "set t_u7= t_RV= t_RF= t_RB= nomore\n",
+    )
+    .unwrap();
+    let utils = home.path().join("utils");
+    std::fs::create_dir(&utils).unwrap();
+    let launcher = utils.join("jvide");
+    std::fs::copy(root.join("utils/jvide"), &launcher).unwrap();
+    symlink(root.join(".vimrc"), home.path().join(".vimrc")).unwrap();
+    let host = utils.join("aether");
+    std::fs::write(&host, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n").unwrap();
+    std::fs::set_permissions(host, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = std::process::Command::new(launcher)
+        .args([
+            "--host",
+            "aether",
+            "--view",
+            "--at",
+            "2:4",
+            "--",
+            "单价.txt",
+        ])
+        .current_dir(&project)
+        .env("HOME", home.path())
+        .env(
+            "PATH",
+            format!("{}:{}", utils.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let args: Vec<_> = output
+        .stdout
+        .strip_suffix(&[0])
+        .unwrap()
+        .split(|c| *c == 0)
+        .map(|value| std::ffi::OsString::from_vec(value.to_vec()))
+        .collect();
+    assert_eq!(&args[..2], ["--no-restore", "--working-directory"]);
+    assert_eq!(Path::new(&args[2]), project);
+    assert_eq!(args[3], "--execute");
+    let mut command = vec![
+        "/usr/bin/env".into(),
+        format!("HOME={}", home.path().display()).into(),
+        "JTERM_VIM9_AUTO_GUI=0".into(),
+        "VIMRC_SKIP_UPDATE_CHECK=1".into(),
+    ];
+    command.extend_from_slice(&args[4..]);
+    let mut bridge = LiveBridge::local_desktop();
+    let epoch = bridge
+        .open_desktop_command(24, 100, &command, &project, None, "test")
+        .unwrap();
+    wait_title(&mut bridge, epoch, "JVide [RO] · 单价.txt");
+    write_owned_line(
+        &mut bridge,
+        epoch,
+        b":call writefile([line('.'),col('.'),&readonly,&modifiable,&swapfile,\
+          !!VimrcLocalTerminal(),!!VimrcNativeIde()], 'view.txt')\r:qa!\r",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bridge.pump_attached_io(epoch).unwrap() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    bridge.close(epoch).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join("view.txt")).unwrap(),
+        "2\n4\n1\n0\n0\n1\n0\n"
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), contents);
+    assert!(!project.join("BAD").exists());
+}
