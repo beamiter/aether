@@ -1374,6 +1374,40 @@ test('a single active edit reuses plain warm tiles inside the dirty span only',(
  assert.equal(edit({decorated:true,scale:2,cold:1}).ink(),39,'2x still falls back when mixing styles and misses');
 });
 
+test('warm glyph slots reset only the damaged cells, including short edits and blanks',t=>{
+ const options={ownedOpaqueContext:true,cursorLayer:true};
+ const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
+ const alphabet='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-';
+ const line=raw.rows[0].map((cell,x)=>({...cell,text:alphabet[x%64]}));
+ const base=acceptFull(null,{...raw,rows:Array(8).fill(line)});
+ const cells=line.slice();
+ cells[0]={...line[0],text:'!'};
+ for(let x=30;x<62;x++)cells[x]=line[(x+7)%64];
+ cells[40]={...line[40],text:' '};
+ cells[61]={...line[61],text:'?'};
+ const next=deltaFrom(base,{rows:[{index:7,cells}]});
+ const fast=atlasModel(),reference=atlasModel();
+ paint(reference.canvas,next,1);
+ paint(fast.canvas,base,1,undefined,options);
+ fast.draws.length=0;
+ const {fill,subarray}=Uint16Array.prototype;
+ let cleared=0,views=0;
+ t.mock.method(Uint16Array.prototype,'fill',function(value,start=0,end=this.length){
+  cleared+=end-start;
+  return fill.call(this,value,start,end);
+ });
+ t.mock.method(Uint16Array.prototype,'subarray',function(...args){
+  views++;
+  return subarray.apply(this,args);
+ });
+ paint(fast.canvas,next,1,undefined,options);
+ assert.deepEqual(fast.words(),reference.words(),'an old glyph cannot survive in a skipped slot');
+ assert.equal(fast.ink(),2,'short prefix and trailing miss draw natively');
+ assert.ok(fast.draws.length>0);
+ assert.ok(cleared<=33,'a small edit must not clear the entire 640-cell grid');
+ assert.equal(views,0);
+});
+
 for(const scale of [1,2])test(`active ${scale}x edits share a miss budget across different column ranges`,()=>{
  const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
  const alphabet='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-';

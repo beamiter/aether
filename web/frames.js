@@ -180,11 +180,25 @@ const scratchStyledSlots = new Uint32Array(WARM_GLYPH_MISS_LIMIT);
 let scratchIndices = new Uint32Array(0);
 const scratchRasterRows = [];
 
-function rentSlots(length) {
-  if (scratchSlots.length < length) scratchSlots = new Uint16Array(length);
-  const view = scratchSlots.subarray(0, length);
-  view.fill(0);
-  return view;
+function rentSlots(frame, damage) {
+  const {cols,rows} = frame, length = cols * rows.length;
+  if (scratchSlots.length < length) {
+    scratchSlots = new Uint16Array(length);
+    return scratchSlots;
+  }
+  if (damage) {
+    // Warm blits and strip lookahead read only these spans. Clear all of
+    // them, including short runs that stay native without probing the atlas.
+    for (const {y,first,last} of damage) {
+      const offset = y * cols;
+      scratchSlots.fill(0,offset+first,offset+last);
+    }
+    return scratchSlots;
+  }
+  // Frequency ranking walks the whole grid, including unoccupied cells.
+  const slots = scratchSlots.length === length ? scratchSlots : scratchSlots.subarray(0,length);
+  slots.fill(0);
+  return slots;
 }
 
 function rentIndices(length) {
@@ -556,8 +570,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
   let slots, totalMisses = 0, styled = 0;
   let canMixStyles = defaultScroll && scale === 1;
   for (const span of damage) {
-    // Untouched scratch slots are zero. Short spans keep native ink and
-    // cannot contribute hits or misses to a longer span's cache decision.
+    // Short spans stay native and cannot influence a longer span's hit ratio.
     if (edit1x && !warmSpan(span)) continue;
     const {y,first,last} = span;
     const row = frame.rows[y];
@@ -584,7 +597,7 @@ function warmGlyphPlan(canvas, g, frame, damage, scale, paper, defaultScroll, ac
         continue;
       }
       hits++;
-      slots ??= rentSlots(frame.cols * frame.rows.length);
+      slots ??= rentSlots(frame,damage);
       const index = y*frame.cols+x;
       slots[index] = pos+1;
       // Fully cached scrolls keep even dense styles. Remember only the
@@ -632,7 +645,7 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
   // Limit the raster to the size of a 16 by 16 atlas at 2x DPR.
   const atlasRows = Math.floor(GLYPH_ATLAS_COLUMNS * 4 / (scale * scale));
   const capacity = GLYPH_ATLAS_COLUMNS * atlasRows;
-  const slots = rentSlots(frame.cols * frame.rows.length);
+  const slots = rentSlots(frame);
   const geometry = {slots,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS,atlasRows};
   const tiles = [], keys = new Map();
   let sampled = 0, repeated = 0, used = 0;
