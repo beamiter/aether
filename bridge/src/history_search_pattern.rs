@@ -248,6 +248,7 @@ pub struct HistorySearch {
     overlapping: bool,
     max_window_bytes: usize,
     source: Option<Source>,
+    worker_error: Option<String>,
 }
 
 impl HistorySearch {
@@ -257,6 +258,7 @@ impl HistorySearch {
             overlapping,
             max_window_bytes,
             source: None,
+            worker_error: None,
         })
     }
 
@@ -267,6 +269,9 @@ impl HistorySearch {
     ) -> Result<HistorySearchProgress, String> {
         let extent = terminal.history_extent();
         if self.source.is_none() {
+            if let Some(error) = &self.worker_error {
+                return Err(error.clone());
+            }
             let rows = terminal.history_rows();
             if rows == 0 {
                 return Ok(HistorySearchProgress::End);
@@ -305,11 +310,21 @@ impl HistorySearch {
             return Err("History changed. Start a new search.".into());
         }
         if source.matches.is_none() {
-            match source.result.try_recv() {
-                Ok(result) => source.matches = Some(result?),
+            let result = match source.result.try_recv() {
+                Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return Ok(HistorySearchProgress::More),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("History search worker stopped.".into())
+                    Err("History search worker stopped.".into())
+                }
+            };
+            match result {
+                Ok(matches) => source.matches = Some(matches),
+                Err(error) => {
+                    // The worker sends exactly one result. Preserve its refusal
+                    // for this query, but release the capture and row index.
+                    self.source = None;
+                    self.worker_error = Some(error.clone());
+                    return Err(error);
                 }
             }
         }
@@ -675,6 +690,57 @@ mod tests {
         assert!(matches!(
             ready(&mut search, &terminal),
             HistorySearchProgress::End
+        ));
+    }
+
+    #[test]
+    fn failed_worker_releases_capture_and_repeats_the_original_error_after_append() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.feed(b"before\r\n\r\n").unwrap();
+        let windows = SearchWindows::default();
+        for failure in [
+            Some("History pattern exceeded its scan time budget. Refine the expression."),
+            Some("History pattern exceeds its 65,536-match limit. Refine the expression."),
+            None,
+        ] {
+            let mut search =
+                HistorySearch::new(Regex::new("after").unwrap(), false, 65536).unwrap();
+            // Hold the sender to exercise a pending poll, then terminate it
+            // deterministically with a refusal or an unexpected disconnect.
+            let (sender, result) = mpsc::sync_channel(1);
+            let (revision, text, row_offsets) =
+                capture(&terminal, terminal.history_rows(), Instant::now).unwrap();
+            let text: Arc<str> = Arc::from(text);
+            let retained = Arc::downgrade(&text);
+            search.source = Some(Source {
+                extent: terminal.history_extent(),
+                revision,
+                text,
+                row_offsets,
+                matches: None,
+                result,
+                canceled: Arc::new(AtomicBool::new(false)),
+            });
+            assert!(matches!(
+                search.step(&terminal, &windows).unwrap(),
+                HistorySearchProgress::More
+            ));
+            if let Some(reason) = failure {
+                sender.send(Err(reason.into())).unwrap();
+            }
+            drop(sender);
+            let expected = failure.unwrap_or("History search worker stopped.");
+            assert_eq!(search.step(&terminal, &windows).unwrap_err(), expected);
+            terminal.feed(b"after\r\n").unwrap();
+            for _ in 0..2 {
+                assert_eq!(search.step(&terminal, &windows).unwrap_err(), expected);
+            }
+            assert!(retained.upgrade().is_none());
+        }
+        let mut fresh = HistorySearch::new(Regex::new("after").unwrap(), false, 65536).unwrap();
+        assert!(matches!(
+            ready(&mut fresh, &terminal),
+            HistorySearchProgress::Match(hit) if &hit.text[hit.range.clone()] == "after"
         ));
     }
 
