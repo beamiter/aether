@@ -724,6 +724,10 @@ const editorStatus={
   RO:'Read-only file',
   E:'Terminal error in this file',
   W:'Terminal warning in this file',
+  'E+':'Terminal error in this file · Unsaved changes here',
+  'W+':'Terminal warning in this file · Unsaved changes here',
+  'E*':'Terminal error in this file · Unsaved changes in another file',
+  'W*':'Terminal warning in this file · Unsaved changes in another file',
 };
 // Only decorate the foreground local editor. Never use OSC text to infer a
 // working directory, select a session or change the input path.
@@ -745,7 +749,7 @@ function localEditorTitle(){
     return {title,shell:true,mark:dirty?'SH*':'SH',
       status:dirty?'Embedded shell · Unsaved changes in a file':'Embedded shell'};
   }
-  const match=/^JVide (?:\[([+*EW]|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFC-\uFFFF\u{E0000}-\u{10FFFF}/]{1,48})$/u.exec(title);
+  const match=/^JVide (?:\[([+*]|[EW][+*]?|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFC-\uFFFF\u{E0000}-\u{10FFFF}/]{1,48})$/u.exec(title);
   const file=match?.[2].trim();
   if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return null;
   const mark=match[1];
@@ -768,14 +772,16 @@ function renderLocationLabel(text,editor){
   row.className='editor-location';
   brand.textContent='JVide ';
   marker.className='editor-marker';
-  if(editor.mark==='+'||editor.mark==='*'||editor.mark==='SH*')marker.dataset.unsaved=editor.mark;
   row.append(brand);row.append(marker);
   if(editor.shell){
     marker.dataset.shell=editor.mark;
+    if(editor.mark==='SH*')marker.dataset.unsaved=editor.mark;
     marker.textContent='['+editor.mark+']';
   }else{
     const divider=document.createElement('span'),tail=document.createElement('span'),file=document.createElement('bdi');
-    if(editor.mark==='E'||editor.mark==='W')marker.dataset.diagnostic=editor.mark;
+    const severity=editor.mark?.[0],edit=editor.mark?.at(-1);
+    if(severity==='E'||severity==='W')marker.dataset.diagnostic=severity;
+    if(edit==='+'||edit==='*')marker.dataset.unsaved=edit;
     marker.textContent=editor.mark?'['+editor.mark+'] ':'';
     divider.textContent='· ';
     tail.className='editor-file';

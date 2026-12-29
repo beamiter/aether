@@ -344,7 +344,6 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #terminal-location {padding-inline: 0;}
 }
 @container workbench (width < 29rem) {
-  #terminal-location {display: none;}
   .terminal-actions {gap: 0;}
   .terminal-toolbar {padding-inline: 4px;}
 }

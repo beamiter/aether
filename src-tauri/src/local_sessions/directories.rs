@@ -204,7 +204,7 @@ mod tests {
             display_title("JVide [RO] · 结算.py", None, home),
             "JVide [RO] · 结算.py"
         );
-        for mark in ["[E]", "[W]"] {
+        for mark in ["[E]", "[W]", "[E+]", "[E*]", "[W+]", "[W*]"] {
             let title = format!("JVide {mark} · 结算.py");
             assert_eq!(display_title(&title, None, home), title);
             assert_eq!(

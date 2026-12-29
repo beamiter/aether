@@ -2407,9 +2407,8 @@ desktop window switcher also show that label, for example
 `Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
 the left to keep the status marker and filename ending visible. As space
 gets tight, the toolbar drops the JVide prefix or shows Git as an icon.
-An underline in the theme accent color highlights unsaved changes on
-`[+]`, `[*]` and `[SH*]`. Narrow toolbars can show just `+` or `*` beside
-the filename ending.
+An underline highlights unsaved changes. A narrow toolbar keeps
+`+` or `*` visible beside the filename ending.
 Hover over the filename to see the full public title, the meaning of its
 marker and the shell directory. Screen readers get the filename and status
 in words. Very narrow toolbars hide the label to keep controls accessible.
@@ -2426,7 +2425,8 @@ editor terminal, the new local shell clears inherited markers for the outer PTY.
 JVide can then follow the new window's title and colors. SSH sessions,
 explicit child settings and commands keep their own environment.
 
-In JVide, press `Space vT`, then `s` to open a local embedded shell.
+In JVide's file bar, click **终端** then **内嵌** or press `Space vT s`
+to open a local embedded shell.
 The title changes to `JVide [SH]` or, when a file eligible for title
 display has unsaved changes, `JVide [SH*]`.
 Neither title includes a filename, directory or command. A narrow toolbar
@@ -2436,8 +2436,10 @@ Press `F8` to hide the shell and restore the editor title.
 Set `let g:jvide_terminal_title_shell = 0` in `~/.vimrc.before` to hide
 both shell markers.
 
-In a diagnostics list imported from an embedded shell, press `s` to resume
-that shell. Press `F8` to return to the same list row. From the editor,
+After a build or test run, click **导入报错** in the embedded shell's
+title bar to import diagnostics. In the results bar, click **原终端** or
+press `s` to resume the shell. Press `F8` to return to the same list row.
+Click **刷新** to reread the output or **清除** to clear the list. From the editor,
 use `Space vj` to resume the shell behind the quickfix list, `Space vg`
 to refresh its results or `Space vx` to clear them. For the current
 window's location list, use `Space vJ`, `Space vG` or `Space vX`.
@@ -2450,17 +2452,20 @@ this file has unsaved edits. When the current file is clean, `[*]` signals
 unsaved edits in another public local file. If neither marker applies,
 `JVide [RO] · main.rs` means Vim has set `readonly` or `nomodifiable`.
 In `~/.vimrc.before`, use `let g:jvide_terminal_title_readonly = 0` to hide
-`[RO]` or `let g:jvide_terminal_title_others = 0` to hide `[*]` and the
-star in the embedded shell marker.
+`[RO]` or `let g:jvide_terminal_title_others = 0` to hide the star in every marker.
 
-If none of those markers apply, `JVide [E] · main.rs` indicates a terminal
-error in the current file. `[W]` indicates a warning. JVide checks terminal
-diagnostics in the active quickfix list and the current window’s location
-list. An error takes priority over a warning in the same file. A narrow
-toolbar can show just `E` or `W` beside the filename. Hover or use a screen
-reader for the meaning. The title never includes the diagnostic message.
-Set `let g:jvide_terminal_title_diagnostics = 0` in `~/.vimrc.before` to
-hide both diagnostic markers.
+`JVide [E] · main.rs` indicates a terminal error in the current file.
+`[W]` indicates a warning. JVide checks imported terminal diagnostics in
+the active quickfix list and the current window’s location list. Errors
+take priority over warnings. The title never includes diagnostic text.
+
+Editing keeps the diagnostic visible. `[E+]` and `[W+]` indicate unsaved
+edits in this file, while `[E*]` and `[W*]` indicate edits in another file.
+The toolbar uses color for severity and an underline for unsaved edits.
+It can shorten the marker to `E+` or `W*` and keeps the edit symbol when only
+one character fits. The tooltip and screen reader label explain both.
+Set `let g:jvide_terminal_title_diagnostics = 0` in `~/.vimrc.before`
+to hide the diagnostic letter and keep the edit symbol.
 
 Aether checks automatic JVide titles before displaying them. For a dotfile,
 a credential such as `id_ed25519` or a key such as `client.pem`, the label

@@ -215,9 +215,6 @@
 @container workbench (width < 35rem) {
   #terminal-location:not(:has(.editor-marker:is([data-diagnostic],[data-shell],[data-unsaved]))) {display: none;}
 }
-@container workbench (width < 32rem) {
-  #terminal-location:not(:has(.editor-marker[data-shell])) {display: none;}
-}
 @container workbench (width < 350px) {
   #terminal-location {display: none;}
 }

@@ -21,7 +21,6 @@ fn wait_title(bridge: &mut LiveBridge, epoch: u32, expected: &str) {
 // before the status row, and a wide glyph still occupies two wire cells.
 fn click_bar(bridge: &mut LiveBridge, epoch: u32, panel: &str, position: &str, button: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let glyph = button.trim_start_matches('[').chars().next().unwrap();
     let mut target = None;
     let (row, col, view) = loop {
         if let Some(frame) = bridge.poll(epoch).unwrap() {
@@ -32,10 +31,21 @@ fn click_bar(bridge: &mut LiveBridge, epoch: u32, panel: &str, position: &str, b
                     .filter(|cell| cell.width != 0)
                     .map(|cell| cell.text.as_str())
                     .collect();
-                if !text.contains(panel) || !text.contains(position) || !text.contains(button) {
+                if !text.contains(panel) || !text.contains(position) {
                     return None;
                 }
-                let col = cells.iter().position(|cell| cell.text.starts_with(glyph))?;
+                // Use the exact caption, even when its first character
+                // occurs earlier on the same line or is a space.
+                let start = text.find(button)?;
+                let mut offset = 0;
+                let col = cells.iter().position(|cell| {
+                    if cell.width == 0 {
+                        return false;
+                    }
+                    let hit = offset == start;
+                    offset += cell.text.len();
+                    hit
+                })?;
                 Some((row, col))
             });
         }
@@ -268,6 +278,19 @@ fn desktop_jvide_focus_edit_save_and_return() {
     wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
     // Older Vim 9.1 builds without KeyInputPre retain the keyboard guide.
     if key_input == "1" {
+        // Keep both pieces of status across an unsaved switch. Cancelling
+        // the preview restores the original selection and modified buffer.
+        bridge.write(epoch, b"A!\x1b").unwrap();
+        wait_title(&mut bridge, epoch, "JVide [E+] · test.txt");
+        click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[预览]");
+        click_bar(&mut bridge, epoch, "预览", "1/2", "›");
+        click_bar(&mut bridge, epoch, "预览", "2/2", "[返回]");
+        click_bar(&mut bridge, epoch, "终端诊断", "1/2", "[W 1]");
+        wait_title(&mut bridge, epoch, "JVide [W*] · preview.txt");
+        click_bar(&mut bridge, epoch, "终端诊断", "2/2", "[E 1]");
+        wait_title(&mut bridge, epoch, "JVide [E+] · test.txt");
+        bridge.write(epoch, b"u").unwrap();
+        wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
         click_bar(&mut bridge, epoch, "终端诊断", "1/2", "›");
         wait_title(&mut bridge, epoch, "JVide [W] · preview.txt");
         click_bar(&mut bridge, epoch, "终端诊断", "2/2", "‹");
@@ -306,13 +329,26 @@ fn desktop_jvide_focus_edit_save_and_return() {
         b"VIMRC_SKIP_PLUGINS=0 \"$JVIDE_ROOT/utils/jvide\" --tui test.txt\n",
     );
     wait_title(&mut bridge, epoch, "JVide · test.txt");
-    bridge.write(epoch, b" vTs").unwrap();
+    if key_input == "1" {
+        click_bar(&mut bridge, epoch, "[导航]", "[动作]", "[终端]");
+        click_bar(&mut bridge, epoch, "项目根目录", "[新窗]", "[内嵌]");
+    } else {
+        bridge.write(epoch, b" vTs").unwrap();
+    }
     wait_title(&mut bridge, epoch, "JVide [SH]");
-    bridge.write(epoch, b"\x1b[19~").unwrap();
+    if key_input == "1" {
+        click_bar(&mut bridge, epoch, "启动", "[导入报错]", "[ F8 隐藏 ]");
+    } else {
+        bridge.write(epoch, b"\x1b[19~").unwrap();
+    }
     wait_title(&mut bridge, epoch, "JVide · test.txt");
     bridge.write(epoch, b"A!\x1b").unwrap();
     wait_title(&mut bridge, epoch, "JVide [+] · test.txt");
-    bridge.write(epoch, b"\x1b[19~").unwrap();
+    if key_input == "1" {
+        click_bar(&mut bridge, epoch, "[导航]", "[终端]", "[继续]");
+    } else {
+        bridge.write(epoch, b"\x1b[19~").unwrap();
+    }
     wait_title(&mut bridge, epoch, "JVide [SH*]");
     write_owned_line(&mut bridge, epoch, b"exit 0\r");
     wait_title(&mut bridge, epoch, "JVide [+] · test.txt");

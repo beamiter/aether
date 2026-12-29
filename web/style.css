@@ -1771,6 +1771,18 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 @container editor (width < 12ch) {
   #terminal-location .editor-location:has([data-shell]) > :first-child {display: none;}
 }
+@container editor (width < 11ch) {
+  #terminal-location .editor-marker:is([data-unsaved],[data-diagnostic]):not([data-shell]) {font-size: 0;}
+  #terminal-location .editor-marker:is([data-unsaved],[data-diagnostic]):not([data-shell])::before {
+    content: attr(data-diagnostic) attr(data-unsaved) " ";
+    font-size: .9rem;
+  }
+}
+@container editor (width < 8ch) {
+  #terminal-location .editor-marker:is([data-unsaved],[data-diagnostic]):not([data-shell])::before {
+    content: attr(data-diagnostic) attr(data-unsaved);
+  }
+}
 @container editor (width < 6ch) {
   #terminal-location .editor-marker[data-shell] {font-size: 0;}
   #terminal-location .editor-marker[data-shell]::before {
@@ -1778,17 +1790,18 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
     font-size: .9rem;
   }
 }
-@container editor (width < 11ch) {
-  #terminal-location .editor-marker[data-unsaved]:not([data-shell]) {font-size: 0;}
-  #terminal-location .editor-marker[data-unsaved]:not([data-shell])::before {
-    content: attr(data-unsaved) " ";
-    font-size: .9rem;
-  }
-  #terminal-location .editor-marker[data-diagnostic] {font-size: 0;}
-  #terminal-location .editor-marker[data-diagnostic]::before {
-    content: attr(data-diagnostic) " ";
-    font-size: .9rem;
-  }
+/* Leave the complete name in the tooltip when only the status fits. */
+@container editor (width < 5ch) {
+  #terminal-location .editor-location:has([data-diagnostic],[data-unsaved]) .editor-file {display: none;}
+}
+/* Fractional character widths round down during layout. Keep an exact 2ch slot usable. */
+@container editor (width < 2.99ch) {
+  #terminal-location .editor-marker[data-shell="SH*"]::before {content: "S*";}
+}
+@container editor (width < 1.99ch) {
+  #terminal-location .editor-marker[data-shell="SH"]::before {content: "S";}
+  #terminal-location .editor-marker[data-shell="SH*"]::before {content: "*";}
+  #terminal-location .editor-marker[data-diagnostic][data-unsaved]::before {content: attr(data-unsaved);}
 }
 /* Elide the logical start of the isolated basename. For an RTL name
    the extension is on the left, so the ellipsis belongs on the right. */
