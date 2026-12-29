@@ -471,8 +471,10 @@ impl Reader {
             Command::Find if self.find.is_mapped() => {
                 self.find_row.show();
                 self.query.grab_focus();
-                self.query.select_region(0, -1);
                 self.search();
+                // GTK's entry and text view compete for the PRIMARY selection.
+                // Let typing replace the old query even when it has a match.
+                self.query.select_region(0, -1);
             }
             Command::Open => {
                 let reader = self.clone();
@@ -507,6 +509,15 @@ impl Reader {
 
     fn hide_find(&self) {
         self.find_row.hide();
+        // Closing an untouched, preselected query should still let Ctrl+C
+        // copy the active match. Preserve any selection made in the document.
+        if !self.matches.borrow().offsets.is_empty()
+            && self
+                .text_buffer()
+                .is_some_and(|buffer| !buffer.has_selection())
+        {
+            self.select_match(0);
+        }
         self.matches.replace(PageMatches::default());
         if let Some(View::Text(view)) = self.content.borrow().as_ref() {
             view.grab_focus();
