@@ -718,6 +718,13 @@ function paneTitle(number,group=paneGroup(number)){
   const directory=directoryForTab(number,group);
   return directory&&directory.length<=512?directory:'Terminal '+number;
 }
+const editorStatus={
+  '+':'Unsaved changes in this file',
+  '*':'Unsaved changes in another file',
+  RO:'Read-only file',
+  E:'Terminal error in this file',
+  W:'Terminal warning in this file',
+};
 // Only decorate the foreground local editor. Never use OSC text to infer a
 // working directory, select a session or change the input path.
 function localEditorTitle(){
@@ -731,13 +738,11 @@ function localEditorTitle(){
   const title=localTabTitles.get(epoch);
   if(!title)return null;
   if(title==='JVide')return {title};
-  const match=/^JVide (?:\[(\+|\*|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}/]{1,48})$/u.exec(title);
+  const match=/^JVide (?:\[([+*EW]|RO)\] )?· ([^\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFC-\uFFFF\u{E0000}-\u{10FFFF}/]{1,48})$/u.exec(title);
   const file=match?.[2].trim();
   if(!file||file.startsWith('.')||/^(?:credentials|id_rsa|id_ed25519)$|\.(?:key|pem|p12|pfx|kdbx)$/i.test(file))return null;
   const mark=match[1];
-  const status=mark==='+'?'Unsaved changes in this file':mark==='*'?'Unsaved changes in another file':
-    mark==='RO'?'Read-only file':'';
-  return {title,mark,status,file:match[2]};
+  return {title,mark,status:editorStatus[mark]||'',file:match[2]};
 }
 let alternateScreen=false;
 function renderLocationLabel(text,editor){
@@ -756,6 +761,7 @@ function renderLocationLabel(text,editor){
   row.className='editor-location';
   brand.textContent='JVide ';
   marker.className='editor-marker';
+  if(editor.mark==='E'||editor.mark==='W')marker.dataset.diagnostic=editor.mark;
   marker.textContent=editor.mark?'['+editor.mark+'] ':'';
   divider.textContent='· ';
   file.textContent=editor.file;

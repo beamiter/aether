@@ -196,6 +196,14 @@ mod tests {
             display_title("JVide [RO] · 结算.py", None, home),
             "JVide [RO] · 结算.py"
         );
+        for mark in ["[E]", "[W]"] {
+            let title = format!("JVide {mark} · 结算.py");
+            assert_eq!(display_title(&title, None, home), title);
+            assert_eq!(
+                display_title(&format!("JVide {mark} · .env"), None, home),
+                "JVide"
+            );
+        }
         assert_eq!(
             display_title("JVide · 结算.py", Some("/repo"), home),
             "JVide · 结算.py"

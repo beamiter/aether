@@ -224,7 +224,7 @@ fn desktop_jvide_focus_edit_save_and_return() {
         b"printf '%s\\n' 'test.txt:1:2: error: first' 'preview.txt:1:1: warning: next' \
           | \"$JVIDE_ROOT/utils/jvide\" --diagnostics -\n",
     );
-    wait_title(&mut bridge, epoch, "JVide · test.txt");
+    wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
     write_owned_line(&mut bridge, epoch, b":JVideBuildLog\r");
     wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
     bridge.write(epoch, b"\x17j").unwrap();
@@ -232,8 +232,13 @@ fn desktop_jvide_focus_edit_save_and_return() {
     bridge.write(epoch, b"\x17k").unwrap();
     wait_title(&mut bridge, epoch, "JVide [RO] · 构建日志");
     bridge.write(epoch, b"]qq").unwrap();
-    wait_title(&mut bridge, epoch, "JVide · test.txt");
-    write_owned_line(&mut bridge, epoch, b" vB]q\r");
+    wait_title(&mut bridge, epoch, "JVide [E] · test.txt");
+    // Browse the next entry from the list without selecting it until Enter.
+    bridge.write(epoch, b"\x17j").unwrap();
+    wait_title(&mut bridge, epoch, "JVide [RO] · 终端诊断");
+    write_owned_line(&mut bridge, epoch, b"P]\r");
+    wait_title(&mut bridge, epoch, "JVide [W] · preview.txt");
+    write_owned_line(&mut bridge, epoch, b":call setqflist([], 'r')\r");
     wait_title(&mut bridge, epoch, "JVide · preview.txt");
     write_owned_line(&mut bridge, epoch, b":qa\r");
     wait_title(&mut bridge, epoch, "project");

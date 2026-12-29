@@ -2429,6 +2429,15 @@ unsaved edits in another public local file. If neither marker applies,
 In `~/.vimrc.before`, use `let g:jvide_terminal_title_readonly = 0` to hide
 `[RO]` or `let g:jvide_terminal_title_others = 0` to hide `[*]`.
 
+If none of those markers apply, `JVide [E] · main.rs` indicates a terminal
+error in the current file. `[W]` indicates a warning. JVide checks terminal
+diagnostics in the active quickfix list and the current window’s location
+list. An error takes priority over a warning in the same file. A narrow
+toolbar can show just `E` or `W` beside the filename. Hover or use a screen
+reader for the meaning. The title never includes the diagnostic message.
+Set `let g:jvide_terminal_title_diagnostics = 0` in `~/.vimrc.before` to
+hide both diagnostic markers.
+
 Aether checks automatic JVide titles before displaying them. For a dotfile,
 a credential such as `id_ed25519` or a key such as `client.pem`, the label
 shows only `JVide`. A path, hidden formatting character or filename longer

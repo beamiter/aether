@@ -1047,7 +1047,18 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(label.title,'JVide [*] · 检查.py\nUnsaved changes in another file\nLocal · /work');
  assert.equal(doc.title,'Aether · JVide [*] · 检查.py');
  const longName='结算'.repeat(18)+'-عربي.tsx';
+ for(const [mark,meaning] of [['W','Terminal warning in this file'],['E','Terminal error in this file']]){
+  const title='JVide ['+mark+'] · '+longName;
+  report(title);
+  assert.equal(rendered.children[1].dataset.diagnostic,mark);
+  assert.equal(rendered.children[1].textContent,'['+mark+'] ');
+  assert.equal(rendered.children[3].children[0].textContent,longName);
+  assert.equal(label.getAttribute('aria-label'),'JVide · '+longName+', '+meaning);
+  assert.equal(label.title,title+'\n'+meaning+'\nLocal · /work');
+  assert.equal(doc.title,'Aether · '+title);
+ }
  report('JVide [RO] · '+longName);
+ assert.equal(rendered.children[1].dataset.diagnostic,undefined);
  assert.equal(rendered.children[1].textContent,'[RO] ');
  assert.equal(rendered.children[3].children[0].textContent,longName);
  assert.equal(label.getAttribute('aria-label'),'JVide · '+longName+', Read-only file');
@@ -1079,6 +1090,10 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(label.title,'');assert.equal(label.hidden,true);
  assert.equal(label.getAttribute('aria-label'),null);
  assert.equal(doc.title,'Aether');
+ report('JVide [W] · private.py');
+ assert.equal(doc.title,'Aether');
+ assert.equal(label.title,'');
+ assert.equal(label.getAttribute('aria-label'),null);
  report('JVide · changed.py');
  assert.equal(doc.title,'Aether');
  await h.click('#workspace-group-private-title');
@@ -1086,10 +1101,16 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  report('JVide · [+] · name.py');
  assert.equal(rendered.children[1].textContent,'');
  assert.equal(rendered.children[3].children[0].textContent,'[+] · name.py');
+ report('JVide · [E] · name.py');
+ assert.equal(rendered.children[1].dataset.diagnostic,undefined);
+ assert.equal(label.getAttribute('aria-label'),'JVide · [E] · name.py');
  report('JVide');
  assert.equal(label.title,'JVide\nLocal · /work');
  assert.equal(label.getAttribute('aria-label'),null);
  for(const invalid of ['other','JVide · .env','JVide [*] · .env','JVide · /full/path','JVide · bad\u200bname','JVide · '+'字'.repeat(49),
+  'JVide [e] · name','JVide [w] · name','JVide [EW] · name','JVide [W] [E] · name','JVide [E] · .env','JVide [W] · credentials',
+  'JVide [E] · dir/name','JVide [W] · cert.PEM ','JVide [E] · bad\u200bname','JVide [W] · '+'字'.repeat(49),
+  'JVide [E] · bad\ufffc.rs','JVide [W] · bad\u{f0000}.py','JVide [E] · bad\ud800.txt',
   'JVide [ro] · name','JVide [RO] · .env','JVide [RO] · credentials','JVide [RO] · cert.PEM ','JVide [RO] · dir/name','JVide [RO] · bad\u200bname']){
   report(invalid);
   assert.equal(doc.title,'Aether');
@@ -1102,7 +1123,8 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  screen='alternate';await poll();
  assert.equal(doc.title,'Aether · JVide · changed.py');
  const form=h.el('#local-tab-rename');form.elements={title:{value:'',focus(){}}};
- h.click('#local-tab-rename-open');form.elements.title.value='Other';form.handlers.submit({preventDefault(){}});
+ h.click('#local-tab-rename-open');form.elements.title.value='JVide [E] · manual.py';form.handlers.submit({preventDefault(){}});
+ report('JVide [W] · changed.py');
  assert.equal(doc.title,'Aether');assert.equal(label.textContent,'Local · /work');
  assert.equal(label.getAttribute('aria-label'),null);
 });

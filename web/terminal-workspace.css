@@ -213,6 +213,9 @@
   .terminal-utilities {margin-inline-start: auto;}
 }
 @container workbench (width < 35rem) {
+  #terminal-location:not(:has(.editor-marker[data-diagnostic])) {display: none;}
+}
+@container workbench (width < 32rem) {
   #terminal-location {display: none;}
 }
 @container workbench (width < 400px) {
