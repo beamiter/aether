@@ -2406,11 +2406,11 @@ Local desktop shells advertise JVide title support with
 The active tab shows the local filename and a `[+]` for pending edits.
 While JVide owns the alternate screen, the terminal toolbar and the
 desktop window switcher also show that label, for example
-`Aether · JVide [+] · cart.py`. The toolbar shortens long filenames from
-the left to keep the status marker and filename ending visible. As space
-gets tight, the toolbar drops the JVide prefix or shows Git as an icon.
-An underline highlights unsaved changes. A narrow toolbar keeps
-`+` or `*` visible beside the filename ending.
+`Aether · JVide [+] · cart.py`. The toolbar keeps the beginning of each name
+visible so you can tell files of the same type apart. It can shorten
+`checkout_report.py` to `check….py` or, with less space, `che…`.
+When space is tight, the toolbar drops the JVide prefix or shows Git as
+an icon. An underline highlights unsaved changes.
 Hover over the filename to see the full public title, the meaning of its
 marker and the shell directory. Screen readers get the filename and status
 in words. Very narrow toolbars hide the label to keep controls accessible.

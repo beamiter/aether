@@ -1791,7 +1791,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   }
 }
 /* Leave the complete name in the tooltip when only the status fits. */
-@container editor (width < 5ch) {
+@container editor (width < 3.99ch) {
   #terminal-location .editor-location:has([data-diagnostic],[data-unsaved]) .editor-file {display: none;}
 }
 /* Fractional character widths round down during layout. Keep an exact 2ch slot usable. */
@@ -1803,16 +1803,24 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   #terminal-location .editor-marker[data-shell="SH*"]::before {content: "*";}
   #terminal-location .editor-marker[data-diagnostic][data-unsaved]::before {content: attr(data-unsaved);}
 }
-/* Elide the logical start of the isolated basename. For an RTL name
-   the extension is on the left, so the ellipsis belongs on the right. */
-#terminal-location .editor-file {
-  min-width: 0;
-  overflow: hidden;
-  direction: rtl;
-  text-align: left;
-  text-overflow: ellipsis;
+/* Clip at the logical end in the filename's own direction. Keep the
+   suffix separate only with room for a wide initial and an ellipsis. */
+#terminal-location .editor-file {flex: 1; min-width: 0; container: editor-file / inline-size;}
+#terminal-location .editor-file bdi {display: block; overflow: hidden; text-overflow: ellipsis;}
+#terminal-location .editor-file bdi > :first-child {min-width: 0; overflow: hidden; text-overflow: ellipsis;}
+#terminal-location .editor-file bdi > :last-child {flex: none; direction: ltr; unicode-bidi: isolate;}
+@container editor-file (width >= 6ch) {
+  #terminal-location .editor-file bdi:is([data-extension="2"], [data-extension="3"]) {display: flex;}
 }
-#terminal-location .editor-file:has(> bdi:dir(rtl)) {direction: ltr;}
+@container editor-file (width >= 7ch) {
+  #terminal-location .editor-file bdi[data-extension="4"] {display: flex;}
+}
+@container editor-file (width >= 8ch) {
+  #terminal-location .editor-file bdi[data-extension="5"] {display: flex;}
+}
+@container editor-file (width < 3ch) {
+  #terminal-location .editor-file bdi {text-overflow: clip;}
+}
 .private-tab-title .pane-directory {display: none;}
 .terminal-actions button[aria-pressed="true"] {
   background: var(--accent-soft);

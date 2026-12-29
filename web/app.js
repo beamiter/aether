@@ -785,7 +785,18 @@ function renderLocationLabel(text,editor){
     marker.textContent=editor.mark?'['+editor.mark+'] ':'';
     divider.textContent='· ';
     tail.className='editor-file';
-    file.textContent=editor.file;
+    // Only reserve a measured monospace suffix for common short extensions.
+    // Let the browser elide the full name for other scripts and longer suffixes.
+    const suffix=/\.[a-z0-9_+-]{1,4}$/i.exec(editor.file);
+    if(suffix){
+      const stem=document.createElement('span'),extension=document.createElement('span');
+      stem.textContent=editor.file.slice(0,suffix.index);
+      extension.textContent=suffix[0];
+      file.dataset.extension=String(suffix[0].length);
+      file.append(stem);file.append(extension);
+    }else{
+      file.textContent=editor.file;
+    }
     tail.append(file);
     row.append(divider);row.append(tail);
   }

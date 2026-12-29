@@ -1027,7 +1027,11 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  label.replaceChildren=row=>{
   rendered=row;
   const [brand,marker,divider,tail]=row.children;
-  label.textContent=brand.textContent+marker.textContent+(tail?divider.textContent+tail.children[0].textContent:'');
+  label.textContent=brand.textContent+marker.textContent+(tail?divider.textContent+filename().join(''):'');
+ };
+ const filename=()=>{
+  const file=rendered.children[3].children[0];
+  return file.children.length?file.children.map(part=>part.textContent):[file.textContent];
  };
  const report=title=>directories.onDirectories([{...directories.getTabs()[0],title,cwd:'/work'}]);
  await poll();
@@ -1039,14 +1043,22 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  screen='alternate';await poll();
  assert.equal(doc.title,'Aether · JVide · 结算.py');
  assert.equal(rendered.className,'editor-location');
- assert.equal(rendered.children[3].children[0].textContent,'结算.py');
+ assert.deepEqual(filename(),['结算','.py']);
  assert.equal(label.getAttribute('aria-label'),'JVide · 结算.py');
  assert.equal(label.title,'JVide · 结算.py\nLocal · /work');
+ for(const parts of [['cart.test','.py'],['订单数据','.py'],['e\u0301criture','.rs'],['LICENSE'],['notes.'],['说明.文本'],['notes.longextension']]){
+  const name=parts.join('');
+  report('JVide [E+] · '+name);
+  assert.deepEqual(filename(),parts);
+  assert.equal(rendered.children[3].children[0].dataset.extension,parts[1]?.length.toString());
+  assert.equal(label.textContent,'JVide [E+] · '+name);
+  assert.equal(label.getAttribute('aria-label'),'JVide · '+name+', Terminal error in this file · Unsaved changes here');
+ }
  report('JVide [*] · 检查.py');
  assert.equal(rendered.children[1].className,'editor-marker');
  assert.equal(rendered.children[1].dataset.unsaved,'*');
  assert.equal(rendered.children[1].textContent,'[*] ');
- assert.equal(rendered.children[3].children[0].textContent,'检查.py');
+ assert.deepEqual(filename(),['检查','.py']);
  assert.equal(label.getAttribute('aria-label'),'JVide · 检查.py, Unsaved changes in another file');
  assert.equal(label.title,'JVide [*] · 检查.py\nUnsaved changes in another file\nLocal · /work');
  assert.equal(doc.title,'Aether · JVide [*] · 检查.py');
@@ -1075,7 +1087,7 @@ test('only the public foreground JVide title decorates the toolbar and window',a
    assert.equal(rendered.children[1].dataset.diagnostic,severity);
    assert.equal(rendered.children[1].dataset.unsaved,edit||undefined);
    assert.equal(rendered.children[1].textContent,'['+mark+'] ');
-   assert.equal(rendered.children[3].children[0].textContent,longName);
+   assert.deepEqual(filename(),[longName.slice(0,-4),'.tsx']);
    assert.equal(label.getAttribute('aria-label'),'JVide · '+longName+', '+meaning);
    assert.equal(label.title,title+'\n'+meaning+'\nLocal · /work');
    assert.equal(doc.title,'Aether · '+title);
@@ -1085,14 +1097,14 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(rendered.children[1].dataset.diagnostic,undefined);
  assert.equal(rendered.children[1].dataset.unsaved,undefined);
  assert.equal(rendered.children[1].textContent,'[RO] ');
- assert.equal(rendered.children[3].children[0].textContent,longName);
+ assert.deepEqual(filename(),[longName.slice(0,-4),'.tsx']);
  assert.equal(label.getAttribute('aria-label'),'JVide · '+longName+', Read-only file');
  assert.equal(label.title,'JVide [RO] · '+longName+'\nRead-only file\nLocal · /work');
  assert.equal(doc.title,'Aether · JVide [RO] · '+longName);
  report('JVide [+] · '+longName);
  assert.equal(rendered.children[1].textContent,'[+] ');
  assert.equal(rendered.children[1].dataset.unsaved,'+');
- assert.equal(rendered.children[3].children[0].textContent,longName);
+ assert.deepEqual(filename(),[longName.slice(0,-4),'.tsx']);
  assert.equal(label.getAttribute('aria-label'),'JVide · '+longName+', Unsaved changes in this file');
  assert.equal(label.title,'JVide [+] · '+longName+'\nUnsaved changes in this file\nLocal · /work');
  const same=rendered;
@@ -1100,7 +1112,7 @@ test('only the public foreground JVide title decorates the toolbar and window',a
  assert.equal(rendered,same);
  const rtlName='ملف المشروع الطويل للاختبار.tsx';
  report('JVide [RO] · '+rtlName);
- assert.equal(rendered.children[3].children[0].textContent,rtlName);
+ assert.deepEqual(filename(),[rtlName.slice(0,-4),'.tsx']);
  assert.equal(label.getAttribute('aria-label'),'JVide · '+rtlName+', Read-only file');
  report('JVide [+] · 结算.py');
  assert.equal(label.textContent,'JVide [+] · 结算.py');
@@ -1131,7 +1143,7 @@ test('only the public foreground JVide title decorates the toolbar and window',a
   assert.equal(rendered.children[1].textContent,'');
   assert.equal(rendered.children[1].dataset.diagnostic,undefined);
   assert.equal(rendered.children[1].dataset.unsaved,undefined);
-  assert.equal(rendered.children[3].children[0].textContent,name);
+  assert.equal(filename().join(''),name);
   assert.equal(label.getAttribute('aria-label'),'JVide · '+name);
  }
  report('JVide');
