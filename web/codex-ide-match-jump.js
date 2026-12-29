@@ -3,15 +3,56 @@ import {firstIndex} from './codex-ide-navigation.js';
 import {excerpt, label, PAGE} from './codex-ide-results.js';
 import {setLabel} from './codex-ide-render.js';
 
+// Adjacent rows use their summary only. Never open a disclosure, read
+// tool details or walk the transcript to find the start of a long turn.
+function neighbors(rows, {source, prompt}) {
+  const result = {before:'', after:''};
+  const selected = rows[source];
+  if (!(selected.id > 0) || selected.itemType === 'unconfirmedInput') return result;
+  function summary(row) {
+    if (!row || !(row.id > 0) || row.itemType === 'unconfirmedInput') return '';
+    const text = row.text;
+    const end = /[\udc00-\udfff]/u.test(text[96]) ? 95 : 96;
+    const sample = text.slice(0, end).replace(/[\p{Bidi_Control}\p{Cc}\s]+/gu, ' ').trim();
+    return sample && label(row) + ' · ' + sample + (text.length > end ? '…' : '');
+  }
+  if (selected.kind !== 'user') {
+    const question = prompt >= 0 ? summary(rows[prompt]) : '';
+    const previous = source - 1 !== prompt ? summary(rows[source - 1]) : '';
+    result.before = [question, previous && 'Previous · ' + previous].filter(Boolean).join('\n');
+  }
+  const next = rows[source + 1];
+  const following = next?.kind !== 'user' && summary(next);
+  if (following) result.after = 'Next · ' + following;
+  return result;
+}
+
 // Only the preview changes until the user commits. Message numbers refer to
 // the same filtered rows as Results. Search navigation always uses occurrences.
-export function installMatchJump(document, get, getHits, jump) {
+export function installMatchJump(document, get, getHits, getRows, jump) {
   const toggle = get('find-jump'), query = get('find'), dialog = get('match-dialog');
   const number = get('match-number'), hint = get('match-hint'), preview = get('match-preview');
   const first = get('match-first'), last = get('match-last'), accept = get('match-accept');
   const unit = get('match-unit'), input = bindFilterInput(number, render, render);
   let total = 0, index = 0, current = null, byMessage = false;
   const pressed = new Map();
+  const context = get('match-context'), pane = get('match-pane');
+  const before = get('match-before'), after = get('match-after');
+  let expanded = false;
+
+  function setContext(enabled) {
+    expanded = enabled;
+    context.setAttribute('aria-pressed', String(enabled));
+    pane.dataset.context = String(enabled);
+  }
+  function toggleContext() {
+    if (!dialog.open || input.composing || !current) return;
+    setContext(!expanded);
+    render(true);
+    number.focus({preventScroll:true});
+    number.select();
+  }
+  context.addEventListener('click', toggleContext);
 
   // Keep a tombstone until the corresponding click arrives. A held Space
   // can outlive the dialog, but must not retain a closed conversation.
@@ -41,7 +82,7 @@ export function installMatchJump(document, get, getHits, jump) {
     return a && b && a.at === b.at && a.message === b.message && a.matches === b.matches &&
       a.question === b.question && a.saved === b.saved && a.ordinal === b.ordinal;
   }
-  function render() {
+  function render(force = false) {
     if (!dialog.open) return;
     const next = input.composing ? null : destination(target());
     const invalid = !next && !input.composing;
@@ -49,7 +90,7 @@ export function installMatchJump(document, get, getHits, jump) {
       ' · Match ' + (next.at + 1) + '/' + total : (invalid ? 'Enter a number from 1 to ' : '1–') + limit());
     if (number.getAttribute('aria-invalid') !== String(invalid))
       number.setAttribute('aria-invalid', String(invalid));
-    if (accept.disabled !== !next) accept.disabled = !next;
+    if (accept.disabled !== !next) accept.disabled = context.disabled = !next;
     if (unit.disabled !== input.composing) unit.disabled = first.disabled = last.disabled = input.composing;
     const previous = current;
     current = next;
@@ -58,17 +99,27 @@ export function installMatchJump(document, get, getHits, jump) {
     for (const [resolve, start] of pressed) {
       if (start && (input.composing || !same(start, resolve()))) pressed.set(resolve, null);
     }
+    const surroundings = next && expanded ? neighbors(getRows(), getHits()[next.message]) : null;
+    setLabel(before, surroundings?.before ?? '');
+    setLabel(after, surroundings?.after ?? '');
     if (!next) {
       if (previous) preview.replaceChildren();
       return;
     }
-    if (same(previous, next)) return;
+    if (!force && same(previous, next)) return;
     const {row, matches, question, saved, ordinal} = next;
     const title = document.createElement('small');
     title.textContent = (saved ? '★ ' : '') + (question ? '#' + question + ' · ' : '') + label(row) +
       ' · ' + (ordinal + 1) + '/' + matches.count;
-    preview.replaceChildren(title, excerpt(document, matches, ordinal));
-    preview.scrollTop = 0;
+    preview.replaceChildren(title, excerpt(document, matches, ordinal, expanded));
+    pane.scrollTop = 0;
+    // Reveal the hit within this dialog only. scrollIntoView can move
+    // the conversation underneath the modal on narrow screens.
+    if (expanded && pane.getBoundingClientRect) {
+      const box = pane.getBoundingClientRect(), mark = preview.querySelector('mark').getBoundingClientRect();
+      if (mark.bottom > box.bottom)
+        pane.scrollTop = mark.top - box.top - Math.max(0, (box.height - mark.height) / 2);
+    }
   }
   function edit(position) {
     number.value = String(position + 1);
@@ -107,6 +158,8 @@ export function installMatchJump(document, get, getHits, jump) {
     input.reset();
     retire();
     current = null;
+    setContext(false);
+    before.textContent = after.textContent = '';
     preview.replaceChildren();
     number.value = hint.textContent = '';
     if (restore) query.focus({preventScroll:true});
@@ -127,7 +180,14 @@ export function installMatchJump(document, get, getHits, jump) {
       if (!input.composing && !event.repeat) close();
       return;
     }
-    if (input.composing || event.shiftKey || event.altKey) return;
+    if (input.composing || event.shiftKey) return;
+    if (event.altKey) {
+      if (!event.ctrlKey && !event.metaKey && key.toLowerCase() === 'x') {
+        event.preventDefault();
+        if (!event.repeat) toggleContext();
+      }
+      return;
+    }
     if (event.ctrlKey || event.metaKey) {
       if (key.toLowerCase() !== 'g') return;
       event.preventDefault();

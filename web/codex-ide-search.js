@@ -104,7 +104,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
   const excerpts = installResultCopy(document, get, () => ({hits, message, index, savedOnly}),
     bookmarkChoices, removeBookmarks);
-  const picker = installMatchJump(document, get, () => hits, at => {
+  const picker = installMatchJump(document, get, () => hits, () => rows, at => {
     justJumped = true;
     index = at;
     show(true);
@@ -352,9 +352,15 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
         end = questionStarts[range.to] ?? rows.length;
       }
     }
+    let prompt = -1;
     for (let i = start; i < end; i++) {
       const row = rows[i];
-      if (row.id > 0 && row.kind === 'user') question++;
+      // Track the turn before applying the filters. A reply can match
+      // without its question, even when browsing only saved messages.
+      if (row.kind === 'user') {
+        prompt = row.id > 0 ? i : -1;
+        if (prompt >= 0) question++;
+      }
       if ((bounds && !(row.id > 0)) || !inScope(row)) continue;
       if (row.matches?.pattern !== pattern) row.matches = scan(row, compiled);
       if (!row.matches.count) continue;
@@ -363,7 +369,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
         if (selected.matches.pattern !== pattern) index = total + reselect(row.matches, selected);
         else if (selected.ordinal < row.matches.count) index = total + selected.ordinal;
       }
-      hits.push({row, offset:total, question, saved:bookmarks.has(row.key)});
+      hits.push({row, offset:total, question, prompt, source:i, saved:bookmarks.has(row.key)});
       total += row.matches.count;
     }
     index = Math.max(0, Math.min(index, total - 1));

@@ -15,20 +15,21 @@ export function label(row) {
 
 // Keep snippets independent from the source DOM, including selections and
 // syntax tokens. Slice before normalizing even when the block is very large.
-export function excerptParts(matches, ordinal) {
+export function excerptParts(matches, ordinal, expanded = false) {
   const block = matches.blocks[firstIndex(matches.blocks, part => part.offset > ordinal) - 1];
   const text = block.block.textContent;
   const start = block.starts[ordinal - block.offset], end = start + matches.length;
   const clean = value => value.replace(/[\p{Bidi_Control}\p{Cc}\s]+/gu, ' ');
   const cut = offset => /[\udc00-\udfff]/u.test(text[offset]) ? offset - 1 : offset;
-  const left = cut(Math.max(0, start - 18)), right = cut(Math.min(text.length, end + 44));
+  const left = cut(Math.max(0, start - (expanded ? 96 : 18)));
+  const right = cut(Math.min(text.length, end + (expanded ? 144 : 44)));
   const before = (left ? '…' : '') + clean(text.slice(left, start)).trimStart();
   const after = clean(text.slice(end, right)).trimEnd() + (right < text.length ? '…' : '');
   return [before, clean(text.slice(start, end)), after];
 }
 
-export function excerpt(document, matches, ordinal) {
-  const [before, match, after] = excerptParts(matches, ordinal);
+export function excerpt(document, matches, ordinal, expanded = false) {
+  const [before, match, after] = excerptParts(matches, ordinal, expanded);
   const mark = document.createElement('mark'), snippet = document.createElement('span');
   mark.textContent = match;
   snippet.append(before, mark, after);

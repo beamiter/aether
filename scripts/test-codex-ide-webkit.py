@@ -202,7 +202,7 @@ EXERCISE = r"""
   checkResult('#1 · Reply · 1/190');
   const number = get('match-number'), matchDialog = get('match-dialog'), destination = get('match-preview');
   const typeNumber = value => { number.value = value; number.dispatchEvent(new Event('input')); };
-  const numberKey = key => !number.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  const numberKey = (key, mods={}) => !number.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...mods}));
   check(findKey('g',{ctrlKey:true}) && matchDialog.open && document.activeElement === number &&
         number.value === '1' && number.selectionEnd === 1, 'Ctrl+G lost the selected match number');
   const unit = get('match-unit'), jumpHint = get('match-hint');
@@ -212,15 +212,32 @@ EXERCISE = r"""
   check(number.value === '21' && number.selectionEnd === 2 && document.activeElement === number &&
         destination.querySelector('small').textContent === '#21 · Reply · 1/190' &&
         jumpHint.textContent === 'Message 21/80 · Match 3801/15200', 'wrong match to message conversion');
+  const context = get('match-context'), before = get('match-before'), after = get('match-after');
+  const matchPane = get('match-pane'), shortText = destination.textContent;
+  check(!before.textContent && !after.textContent && numberKey('x',{altKey:true}) &&
+        context.getAttribute('aria-pressed') === 'true' && before.textContent === 'Question · Question 40' &&
+        !after.textContent && destination.textContent.length > shortText.length &&
+        document.activeElement === number, 'context lost focus or crossed turns');
   check(numberKey('ArrowUp') && number.value === '20' && numberKey('PageDown') && number.value === '40' &&
         get('find-status').textContent === '1 / 15200' && matchDialog.scrollWidth <= matchDialog.clientWidth + 1 &&
         matchDialog.scrollHeight <= matchDialog.clientHeight + 1, 'message stepping moved Find or clipped the picker');
+  check(before.textContent === 'Question · Question 78', 'context did not follow Page Down');
   typeNumber('８０');
+  const markBox = destination.querySelector('mark').getBoundingClientRect(), viewBox = matchPane.getBoundingClientRect();
+  check(before.textContent === 'Question · Question 158' && after.textContent === 'Next · Command · Check output' &&
+        markBox.top >= viewBox.top - 1 && markBox.top < viewBox.bottom && matchPane.scrollWidth <= matchPane.clientWidth + 1 &&
+        input.value === draftAtSearch, 'wrong context or hidden destination');
+  context.click();
+  check(!before.textContent && !after.textContent && context.getAttribute('aria-pressed') === 'false' &&
+        document.activeElement === number, 'hiding context lost the number field');
+  context.click();
   check(numberKey('Enter') && !matchDialog.open && get('find-status').textContent === '15011 / 15200',
         'fullwidth message number lost its first match');
   checkResult('#80 · Reply · 1/190');
   check(findKey('g',{ctrlKey:true}) && unit.value === 'match' && number.value === '15011',
         'jump unit did not reset on open');
+  check(!before.textContent && !after.textContent && context.getAttribute('aria-pressed') === 'false',
+        'context leaked when reopening the jump dialog');
   typeNumber('15201');
   check(get('match-accept').disabled && numberKey('Enter') && matchDialog.open &&
         !destination.textContent && number.getAttribute('aria-invalid') === 'true', 'invalid number activated');

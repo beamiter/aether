@@ -184,6 +184,18 @@ Down move it 20 steps. The preview stops at either end. Enter or
 **Jump** takes you there. **First** and **Last** immediately jump to
 either end in the selected unit. Esc cancels without moving.
 
+In the jump window, choose **Context** or press Alt+X for a longer
+excerpt around the highlight. The preview includes the question and
+short summaries of the preceding and following messages when they are
+loaded in the same turn. These neighbors can be outside the current
+search or **Saved** filter. Their text stays out of copied excerpts.
+Tool activity shows only its heading when it is a neighbor.
+
+Use ↑ and ↓ in the number field to compare destinations with context.
+The conversation stays put until you jump. The preview follows live
+edits and clears when the number is invalid. Context starts off each
+time you open the window.
+
 The query and **Results** stay open. Each new jump starts in Match mode.
 When the conversation updates, the preview and totals follow the latest
 results while the number you typed stays in place. If all matches

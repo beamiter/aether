@@ -903,7 +903,8 @@
   </dialog>
   <dialog id="codex-ide-match-dialog" aria-labelledby="codex-ide-match-title">
     <header>
-      <strong id="codex-ide-match-title">Jump by match or message</strong>
+      <strong id="codex-ide-match-title">Jump to result</strong>
+      <button id="codex-ide-match-context" type="button" aria-pressed="false" aria-controls="codex-ide-match-pane" aria-keyshortcuts="Alt+X" title="Show more text and nearby messages in this turn, including nonmatches (Alt+X)">Context</button>
       <button id="codex-ide-match-cancel" type="button" title="Cancel (Esc)" aria-label="Cancel jump">×</button>
     </header>
     <div>
@@ -920,7 +921,11 @@
       <button id="codex-ide-match-accept" type="button" title="Jump to this match (Enter)">Jump</button>
     </div>
     <span id="codex-ide-match-keys">↑ ↓ step · PgUp PgDn skip 20 · Enter jumps</span>
-    <section id="codex-ide-match-preview" aria-label="Destination preview" aria-live="polite"></section>
+    <section id="codex-ide-match-pane" aria-label="Destination preview" tabindex="0">
+      <section id="codex-ide-match-before"></section>
+      <section id="codex-ide-match-preview" aria-live="polite"></section>
+      <section id="codex-ide-match-after"></section>
+    </section>
   </dialog>
   <dialog id="codex-ide-review" aria-labelledby="codex-ide-review-title">
     <header>

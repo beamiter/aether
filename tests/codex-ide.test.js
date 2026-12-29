@@ -4678,3 +4678,81 @@ test('A held jump stays retired if its endpoint changes and returns while the pr
  j.render(4,[message(1,'x replacement'),b]);first.handlers.click({detail:1});
  assert(j.dialog.open);assert.equal(j.status(),'2 / 2');
 });
+
+test('Jump context follows a filtered turn without moving the match, copying or opening tool details',()=>{
+ const h=transcriptHarness(),{get,api,items}=h;
+ const command={...message(4,'Inspect build','activity'),item_type:'commandExecution',details:'private command output'};
+ const entries=[message(1,'Earlier question','user'),message(2,'x before'),message(3,'Which file?','user'),
+  command,message(5,'a'.repeat(140)+'x'+'b'.repeat(170)),message(6,'Follow up'),
+  message(7,'Another question','user'),message(8,'x after')];
+ api.render(view({entries}));get('input').value='unchanged';get('find-toggle').click();
+ find(h,'#2 in:reply x');get('find-results-toggle').click();
+ const j=matchJump(h),before=get('match-before'),after=get('match-after'),context=get('match-context');
+ const top=items.scrollTop,list=get('find-list').children[0],snippet=list.textContent;
+ assert(j.open());assert.equal(before.textContent+after.textContent,'');
+ const short=j.preview.textContent;
+ assert(j.press('x',{altKey:true}));assert(j.press('x',{altKey:true,repeat:true}));
+ assert.equal(context.getAttribute('aria-pressed'),'true');
+ assert.equal(before.textContent,'Question · Which file?\nPrevious · Command · Inspect build');
+ assert.equal(after.textContent,'Next · Reply · Follow up');assert(!items.children[3].open);
+ assert(j.preview.textContent.includes('a'.repeat(96)+'x'+'b'.repeat(144)));
+ assert.equal(j.preview.querySelectorAll('mark')[0].textContent,'x');
+ context.click();assert.equal(j.preview.textContent,short);assert.equal(before.textContent+after.textContent,'');
+ context.click();j.press('Escape');assert.equal(items.scrollTop,top);assert.equal(j.status(),'1 / 1');
+ assert.equal(list,get('find-list').children[0]);assert.equal(list.textContent,snippet);
+ assert.equal(get('input').value,'unchanged');assert.equal(context.getAttribute('aria-pressed'),'false');
+ j.open();assert.equal(before.textContent+after.textContent,'');assert.equal(j.preview.textContent,short);
+});
+
+test('Jump context stays within the turn and omits pending items, undisclosed text and duplicate questions',()=>{
+ const j=jumpByMessage([message(1,'x first','user'),message(2,'x reply'),message(3,'x next','user'),
+  message(4,'x fourth'),{...message(5,'unconfirmed message','status'),item_type:'unconfirmedInput'},
+  message(0,'x pending','user')]);
+ const {get}=j,before=()=>get('match-before').textContent,after=()=>get('match-after').textContent;
+ get('match-context').click();assert.equal(before(),'');assert.equal(after(),'Next · Reply · x reply');
+ j.press('ArrowDown');assert.equal(before(),'Question · x first');assert.equal(after(),'');
+ j.press('ArrowDown');assert.equal(before(),'');assert.equal(after(),'Next · Reply · x fourth');
+ j.press('ArrowDown');assert.equal(before(),'Question · x next');assert.equal(after(),'');
+ j.press('ArrowDown');assert.equal(before()+after(),'');assert.match(j.preview.textContent,/^#2 · Pending/);
+});
+
+test('Streaming context updates around the same saved match and releases all excerpts when the thread changes',()=>{
+ const prompt=message(1,'Question','user'),reply=message(2,'x x');
+ const j=jumpByMessage([prompt,reply]),{get,api}=j;
+ j.press('Escape');get('find-bookmark').click();get('find-saved').click();
+ j.open();get('match-context').click();
+ const before=get('match-before'),after=get('match-after'),mark=j.preview.children[1];
+ assert.equal(before.textContent,'Question · Question');assert.equal(j.status(),'1 / 2');
+ j.render(2,[message(1,'Revised','user'),message(4,'Inserted'),reply,message(6,'Answer')]);
+ assert.equal(before.textContent,'Question · Revised\nPrevious · Reply · Inserted');
+ assert.equal(after.textContent,'Next · Reply · Answer');assert.equal(j.preview.children[1],mark);
+ j.render(3,[reply]);assert.equal(before.textContent+after.textContent,'');
+ j.render(4,[prompt,reply]);assert.equal(before.textContent,'Question · Question');
+ api.render(view({revision:5,thread_id:'other',entries:[prompt,reply]}));
+ assert(!j.dialog.open);assert.equal(before.textContent+after.textContent+j.preview.textContent,'');
+});
+
+test('Context bounds large source text at Unicode boundaries and keeps controls and markup literal',()=>{
+ const prompt=message(1,'a'.repeat(95)+'🚉'+'a'.repeat(150000),'user');
+ const j=jumpByMessage([prompt,message(2,'x'.repeat(150000)),message(3,'<b>\u202e\n  demo</b>')]);
+ const {get}=j,after=get('match-after');
+ get('match-context').click();
+ assert.equal(get('match-before').textContent,'Question · '+'a'.repeat(95)+'…');
+ assert.equal(after.textContent,'Next · Reply · <b> demo</b>');assert.equal(after.children.length,0);
+ j.change('match');j.type('75000');
+ assert(j.preview.textContent.length<300);assert.equal(j.preview.querySelectorAll('mark').length,1);
+ assert.equal(j.status(),'1 / 150000');
+});
+
+test('Invalid preview, IME and thread closure never retain the prior context',()=>{
+ const j=jumpByMessage([message(1,'Prompt','user'),message(2,'x')]);
+ const {get,number}=j,before=get('match-before'),context=get('match-context');
+ assert(!j.press('x',{altKey:true,ctrlKey:true}));assert(!j.press('x',{altKey:true,shiftKey:true}));
+ context.click();assert(before.textContent);
+ j.type('9');assert(context.disabled);assert.equal(before.textContent,'');
+ j.type('1');assert(before.textContent);number.handlers.compositionstart();
+ assert(context.disabled);assert.equal(before.textContent,'');context.click();
+ assert(!j.press('x',{altKey:true,isComposing:true}));j.type('１');
+ number.handlers.compositionend({data:'１'});assert(before.textContent);assert(!context.disabled);
+ j.render(2,[]);assert(!j.dialog.open);assert.equal(before.textContent,'');
+});
