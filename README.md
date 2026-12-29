@@ -2115,8 +2115,9 @@ directly.
 
 In a local foreground Codex CLI session, hover over a visible
 `sandbox:/mnt/data/…` path to see the hand cursor and file hint. Click
-the path to open the image, report, spreadsheet or ZIP archive in its
-default desktop application. No Ctrl key is needed. Dragging selects
+the path to preview the image, report, spreadsheet or ZIP archive in the
+native sidebar. Select **Open in default app** to open the original file.
+No Ctrl key is needed. Dragging selects
 text without opening the file. The file
 must exist under the local `/mnt/data` directory. Remote sessions and
 symlinks leading outside this directory cannot trigger this action.
@@ -2128,6 +2129,19 @@ Codex CLI 0.179.0 shows just `esc close` and `c copy path …` on separate
 lines in the enlarged view. The shortcuts below still work there. Widen
 narrower windows first. Versions without a path view, including
 0.172.0-alpha.2, keep their native key handling.
+
+**原生侧栏预览**　在本机 Codex CLI 的文件预览中按 `o`，或双击标签文件名。
+也可以直接单击回复里的 `sandbox:/mnt/data/…` 文件。Aether 会在右侧显示
+GTK 预览，原会话保持打开。可用箭头翻页，点击 **1:1** 查看原尺寸或恢复
+适应窗口，用 **Wrap** 切换自动换行，点击刷新按钮重新读取文件。按 `Esc` 或点击关闭按钮回到终端。
+要用系统默认应用打开原文件，点击 **Open in default app**。预览失败时
+也可以使用此按钮。[支持的格式、可选依赖和限制](docs/codex-native-preview.md)。
+
+**Native sidebar** — Press `o` or double-click the tab filename for an
+in-window preview. Use the arrows for multi-page documents, **1:1** to
+toggle actual size, **Wrap** to wrap long lines, and Reload to read a new snapshot. Click **Open in
+default app** to hand the local file to your desktop, even if previewing
+failed. Use Close or press `Esc` with focus in the sidebar to return.
 
 **HTML preview** — In the focused source pane, press `o` or double-click
 the tab filename to render a local `.html`, `.htm` or `.xhtml` in a separate
@@ -2178,7 +2192,7 @@ cannot start, the terminal tries the default browser followed by `xdg-open`.
 | Action | Result |
 | --- | --- |
 | `h` | Cycle through four short guides for files, excerpts, tools and navigation. Press again within eight seconds to advance. |
-| `o` or double-click the tab filename | Preview HTML in WebKit. Open code, Markdown and configuration files in Vim9. TSX, images, audio, video, PDF and office documents use the system default. |
+| `o` or double-click the tab filename | Preview HTML in WebKit. Preview other files in the native GTK sidebar, with **Open in default app** available. |
 | `e` | Edit source in Vim9, including HTML, TSX and SVG. Other media still use the desktop viewer. |
 | Double-click a visible line number | Edit that line in Vim9. A single click keeps its normal behavior. |
 | `f` | Show the containing folder. |

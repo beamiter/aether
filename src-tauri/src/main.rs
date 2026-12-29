@@ -18,7 +18,11 @@ mod ai_settings;
 mod appearance;
 mod cli;
 #[cfg(target_os = "linux")]
+mod codex_document;
+#[cfg(target_os = "linux")]
 mod codex_ide;
+#[cfg(target_os = "linux")]
+mod codex_viewer;
 #[cfg(target_os = "linux")]
 use jterm_core::codex_preview;
 #[cfg(not(target_os = "linux"))]
@@ -1039,19 +1043,16 @@ async fn mouse_shell<R: tauri::Runtime>(
     {
         let (accepted, target) = run_local(bridge.inner().clone(), move |local| {
             let (accepted, uri) = local.sandbox_mouse(&owner, report)?;
-            Ok((accepted, uri.map(|uri| (owner.session, uri))))
+            Ok((accepted, uri.map(|uri| (owner, uri))))
         })
         .await?;
-        if let Some((session, uri)) = target {
-            let error = tauri::async_runtime::spawn_blocking(move || {
-                crate::codex_preview::sandbox::open(&uri).err()
-            })
-            .await
-            .ok()
-            .flatten();
-            if let Some(message) = error {
+        if let Some((owner, uri)) = target {
+            // Only decode the visible URI here. The GTK reader schedules all file I/O.
+            let result = codex_document::artifact(&uri)
+                .and_then(|path| codex_viewer::present(&window, owner.clone(), path));
+            if let Err(message) = result {
                 if let Some(host) = crate::vim9_workbench::shell::terminal_host() {
-                    host.preview_notice(session, message);
+                    host.preview_notice(owner.session, message);
                 }
             }
         }

@@ -65,6 +65,11 @@ fn screen(frame: &CellFrame) -> Option<String> {
 enum Receipt {
     Pass,
     Handled(usize),
+    Document {
+        host: shell::TerminalHost,
+        owner: Attachment,
+        path: std::path::PathBuf,
+    },
     Feedback {
         host: shell::TerminalHost,
         session: String,
@@ -295,13 +300,13 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                         bridge.text(epoch, "p")?;
                     }
                 }
-                Ok(Some((preview, feedback, frame)))
+                Ok(Some((preview, feedback, frame, action)))
             },
         );
         if reused != 0 {
             return Receipt::Handled(reused);
         }
-        let Ok(Some((mut preview, feedback, initial))) = start else {
+        let Ok(Some((mut preview, feedback, initial, action))) = start else {
             return Receipt::Pass;
         };
         if let Some(feedback) = feedback {
@@ -384,6 +389,14 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
             });
             match result {
                 Ok(Poll::Waiting) => continue,
+                // Core routes source files to Vim and media to the desktop.
+                // Only the original Open gesture opts into the native panel.
+                Ok(Poll::Restore(Some(Target::System(path) | Target::Vim(path, _))))
+                    if crate::codex_document::native_open(action)
+                        && !crate::codex_document::is_html(&path) =>
+                {
+                    return Receipt::Document { host, owner, path };
+                }
                 Ok(Poll::Restore(Some(Target::Vim(path, start)))) => {
                     host.start(
                         jterm_core::vim9::Vim9EntryRequest::user_action(path),
@@ -422,6 +435,12 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
     match receipt {
         Ok(Receipt::Pass) => 0,
         Ok(Receipt::Handled(count)) => count,
+        Ok(Receipt::Document { host, owner, path }) => {
+            if let Err(error) = crate::codex_viewer::present(window, owner.clone(), path) {
+                host.preview_notice(owner.session, error);
+            }
+            1
+        }
         Err(_) => 1,
         Ok(Receipt::Feedback {
             host,
