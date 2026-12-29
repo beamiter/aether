@@ -73,7 +73,9 @@ struct Reader {
     find_row: gtk::Box,
     query: gtk::Entry,
     count: gtk::Label,
-    matches: RefCell<PageMatches>,
+    match_case: gtk::CheckButton,
+    whole_word: gtk::CheckButton,
+    search: RefCell<PageSearch>,
     previous: gtk::Button,
     next: gtk::Button,
     refresh: gtk::Button,
@@ -100,6 +102,8 @@ enum Command {
     GoToLine,
     NextMatch,
     PreviousMatch,
+    ToggleCase,
+    ToggleWord,
     Find,
     HideBar,
     Reload,
@@ -127,6 +131,12 @@ fn shortcut(
         (key::F3, mods) if bar == Bar::Find && mods.is_empty() => Some(Command::NextMatch),
         (key::F3, gdk::ModifierType::SHIFT_MASK) if bar == Bar::Find => {
             Some(Command::PreviousMatch)
+        }
+        (key::i | key::I, gdk::ModifierType::CONTROL_MASK) if bar == Bar::Find => {
+            Some(Command::ToggleCase)
+        }
+        (key::b | key::B, gdk::ModifierType::CONTROL_MASK) if bar == Bar::Find => {
+            Some(Command::ToggleWord)
         }
         (key::g | key::G, gdk::ModifierType::CONTROL_MASK) => Some(Command::GoToLine),
         (key::f | key::F, gdk::ModifierType::CONTROL_MASK) => Some(Command::Find),
@@ -213,6 +223,21 @@ impl Navigation {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct FindOptions {
+    ignore_case: bool,
+    whole_word: bool,
+}
+
+// Keep the read-only page snapshot only while Find is open. Incremental
+// queries share it and start at the same logical position as the first key.
+#[derive(Default)]
+struct PageSearch {
+    text: Option<glib::GString>,
+    origin: i32,
+    hits: PageMatches,
+}
+
 // GtkTextBuffer indexes Unicode characters, while match_indices returns byte
 // offsets. Convert each intervening slice once, even for dense pages.
 #[derive(Default)]
@@ -223,19 +248,55 @@ struct PageMatches {
 }
 
 impl PageMatches {
-    fn new(text: &str, query: &str) -> Self {
+    fn scan(
+        text: &str,
+        query: &str,
+        options: FindOptions,
+        origin: i32,
+    ) -> Result<Self, &'static str> {
         let mut result = Self::default();
         if query.is_empty() {
-            return result;
+            return Ok(result);
         }
+        // Simple Unicode case folding maps a scalar to a single scalar,
+        // even when their UTF-8 lengths differ (for example K and K).
         result.width = query.chars().count() as i32;
         let (mut last, mut offset) = (0, 0);
-        for (start, _) in text.match_indices(query) {
+        let mut record = |start| {
             offset += text[last..start].chars().count() as i32;
             result.offsets.push(offset);
             last = start;
+        };
+        if !options.ignore_case && !options.whole_word {
+            // Preserve the unbounded literal fast path for the default mode.
+            for (start, _) in text.match_indices(query) {
+                record(start);
+            }
+        } else {
+            // Match the terminal's Unicode word boundaries on the original
+            // text. User input is always literal, including backslashes.
+            if query.len() > 8 * 1024 {
+                return Err("Max 8 KiB");
+            }
+            let mut pattern = regex::escape(query);
+            if options.whole_word {
+                pattern = format!(r"\b{pattern}\b");
+            }
+            let regex = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(options.ignore_case)
+                .size_limit(1 << 20)
+                .dfa_size_limit(1 << 20)
+                .build()
+                .map_err(|_| "Shorten query")?;
+            for hit in regex.find_iter(text) {
+                record(hit.start());
+            }
         }
-        result
+        let next = result.offsets.partition_point(|&start| start < origin);
+        if next < result.offsets.len() {
+            result.current = next;
+        }
+        Ok(result)
     }
 
     fn locate(&mut self, step: isize) -> Option<(i32, i32)> {
@@ -428,22 +489,37 @@ impl Reader {
         open_error.style_context().add_class("error");
         open_error.set_no_show_all(true);
         panel.pack_start(&open_error, false, false, 0);
-        let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let find_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let search_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let filters = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let match_case = gtk::CheckButton::with_label("Match case");
+        match_case.set_active(true);
+        match_case.set_tooltip_text(Some("Match case (Ctrl+I)"));
+        let whole_word = gtk::CheckButton::with_label("Whole word");
+        whole_word.set_tooltip_text(Some("Match whole words (Ctrl+B)"));
         let query = gtk::Entry::new();
         query.set_width_chars(5);
         query.set_placeholder_text(Some("Find on page"));
         query.set_tooltip_text(Some(
-            "Exact text · Enter next · Shift+Enter previous · Esc close",
+            "Literal text · Enter next · Shift+Enter previous · Esc close",
         ));
         let count = gtk::Label::new(None);
         let up = action("go-up-symbolic", "Previous match (Shift+F3 or Shift+Enter)");
         let down = action("go-down-symbolic", "Next match (F3 or Enter)");
         let hide = action("window-close-symbolic", "Close find (Esc)");
-        find_row.pack_start(&query, true, true, 0);
+        search_bar.pack_start(&query, true, true, 0);
         for button in [&up, &down, &hide] {
-            find_row.pack_start(button, false, false, 0);
+            search_bar.pack_start(button, false, false, 0);
         }
-        find_row.pack_end(&count, false, false, 0);
+        for option in [&match_case, &whole_word] {
+            option.set_focus_on_click(false);
+            filters.pack_start(option, false, false, 0);
+        }
+        count.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        count.set_xalign(1.);
+        filters.pack_end(&count, true, true, 0);
+        find_row.pack_start(&search_bar, false, false, 0);
+        find_row.pack_start(&filters, false, false, 0);
         panel.pack_start(&find_row, false, false, 0);
         panel.pack_start(&line.row, false, false, 0);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -485,7 +561,9 @@ impl Reader {
             find_row,
             query,
             count,
-            matches: RefCell::default(),
+            match_case,
+            whole_word,
+            search: RefCell::default(),
             previous,
             next,
             refresh,
@@ -543,6 +621,14 @@ impl Reader {
                 reader.search();
             }
         });
+        for option in [&reader.match_case, &reader.whole_word] {
+            let weak = Rc::downgrade(&reader);
+            option.connect_toggled(move |_| {
+                if let Some(reader) = weak.upgrade() {
+                    reader.search();
+                }
+            });
+        }
         let weak = Rc::downgrade(&reader);
         reader.query.connect_key_press_event(move |_, event| {
             use gdk::keys::constants as key;
@@ -704,9 +790,14 @@ impl Reader {
             Command::HideBar => self.hide_find(),
             Command::NextMatch => self.select_match(1),
             Command::PreviousMatch => self.select_match(-1),
+            Command::ToggleCase => self.match_case.set_active(!self.match_case.is_active()),
+            Command::ToggleWord => self.whole_word.set_active(!self.whole_word.is_active()),
             Command::Close => self.close(true),
             Command::Find if self.find.is_mapped() => {
                 self.line.row.hide();
+                if let Some(buffer) = self.text_buffer() {
+                    self.search.borrow_mut().origin = buffer.cursor_position();
+                }
                 self.find_row.show();
                 self.query.grab_focus();
                 self.search();
@@ -756,14 +847,14 @@ impl Reader {
         self.find_row.hide();
         // Closing an untouched, preselected query should still let Ctrl+C
         // copy the active match. Preserve any selection made in the document.
-        if !self.matches.borrow().offsets.is_empty()
+        if !self.search.borrow().hits.offsets.is_empty()
             && self
                 .text_buffer()
                 .is_some_and(|buffer| !buffer.has_selection())
         {
             self.select_match(0);
         }
-        self.matches.replace(PageMatches::default());
+        self.search.replace(PageSearch::default());
         if let Some(View::Text(view)) = self.content.borrow().as_ref() {
             view.grab_focus();
         }
@@ -773,20 +864,48 @@ impl Reader {
         let Some(buffer) = self.text_buffer() else {
             return;
         };
-        if self.query.text().is_empty() {
-            // Opening a blank Find bar should keep the last line jump.
-            if self.matches.take().offsets.is_empty() {
-                self.count.set_text("");
-            } else {
+        let query = self.query.text();
+        let options = FindOptions {
+            ignore_case: !self.match_case.is_active(),
+            whole_word: self.whole_word.is_active(),
+        };
+        let mut search = self.search.borrow_mut();
+        let origin = search.origin;
+        let old = !search.hits.offsets.is_empty();
+        let result = if query.is_empty() {
+            Ok(PageMatches::default())
+        } else {
+            let text = search.text.get_or_insert_with(|| {
+                let (begin, end) = buffer.bounds();
+                buffer.text(&begin, &end, false).unwrap_or_default()
+            });
+            PageMatches::scan(text, &query, options, origin)
+        };
+        let error = result.as_ref().err().copied();
+        search.hits = result.unwrap_or_default();
+        let found = !search.hits.offsets.is_empty();
+        drop(search);
+        if let Some(message) = error {
+            self.query.style_context().add_class("error");
+            self.count.set_text(message);
+        } else {
+            self.query.style_context().remove_class("error");
+            if found {
                 self.select_match(0);
+                return;
             }
-            return;
+            self.count
+                .set_text(if query.is_empty() { "" } else { "0/0" });
         }
-        let (begin, end) = buffer.bounds();
-        let text = buffer.text(&begin, &end, false).unwrap_or_default();
-        self.matches
-            .replace(PageMatches::new(&text, &self.query.text()));
-        self.select_match(0);
+        // Revert a previous live match, but never move the caret just for
+        // opening an empty search or pressing F3 with no matches.
+        if old {
+            if let Some(View::Text(view)) = self.content.borrow().as_ref() {
+                let mut at = buffer.iter_at_offset(origin);
+                buffer.place_cursor(&at);
+                view.scroll_to_iter(&mut at, 0.1, true, 0.25, 0.4);
+            }
+        }
     }
 
     fn text_buffer(&self) -> Option<gtk::TextBuffer> {
@@ -802,8 +921,12 @@ impl Reader {
             return;
         };
         let Some(buffer) = view.buffer() else { return };
-        let mut matches = self.matches.borrow_mut();
-        if let Some((start, end)) = matches.locate(step) {
+        let mut search = self.search.borrow_mut();
+        if let Some((start, end)) = search.hits.locate(step) {
+            if step != 0 {
+                search.origin = start;
+            }
+            let matches = &search.hits;
             let mut from = buffer.iter_at_offset(start);
             buffer.select_range(&from, &buffer.iter_at_offset(end));
             view.scroll_to_iter(&mut from, 0.1, true, 0.25, 0.4);
@@ -812,13 +935,6 @@ impl Reader {
                 matches.current + 1,
                 matches.offsets.len()
             ));
-        } else if step == 0 {
-            buffer.place_cursor(&buffer.start_iter());
-            self.count.set_text(if self.query.text().is_empty() {
-                ""
-            } else {
-                "0/0"
-            });
         }
     }
 
@@ -1020,12 +1136,12 @@ impl Reader {
         self.scroll.hadjustment().set_value(0.);
         self.line.button.set_visible(!image);
         self.find.set_visible(!image);
+        self.search.replace(PageSearch::default());
         if image {
             if self.query.has_focus() {
                 self.dismiss.grab_focus();
             }
             self.find_row.hide();
-            self.matches.replace(PageMatches::default());
         } else if self.find_row.is_visible() {
             self.search();
         }
@@ -1112,14 +1228,84 @@ mod tests {
 
     #[test]
     fn page_find_uses_unicode_offsets_and_cycles_in_both_directions() {
-        let mut hits = PageMatches::new("北湖🚞\n湖🚞尾", "湖🚞");
+        let exact = |text: &str, query: &str| {
+            PageMatches::scan(text, query, FindOptions::default(), 0).unwrap()
+        };
+        let mut hits = exact("北湖🚞\n湖🚞尾", "湖🚞");
         assert_eq!(hits.locate(0), Some((1, 3)));
         assert_eq!(hits.locate(1), Some((4, 6)));
         assert_eq!(hits.locate(1), Some((1, 3)));
         assert_eq!(hits.locate(-1), Some((4, 6)));
-        assert_eq!(PageMatches::new("ab", "").locate(1), None);
-        assert_eq!(PageMatches::new("ab", "AB").locate(0), None);
-        assert_eq!(PageMatches::new("aaa", "aa").offsets, [0]);
+        assert_eq!(exact("ab", "").locate(1), None);
+        assert_eq!(exact("ab", "AB").locate(0), None);
+        assert_eq!(exact("aaa", "aa").offsets, [0]);
+    }
+
+    #[test]
+    fn find_from_caret_wraps_and_preserves_original_unicode_positions() {
+        let options = FindOptions {
+            ignore_case: true,
+            whole_word: false,
+        };
+        let mut hits = PageMatches::scan("🚉 K K k", "k", options, 3).unwrap();
+        assert_eq!(hits.locate(0), Some((4, 5)));
+        assert_eq!(hits.locate(-1), Some((2, 3)));
+        assert_eq!(hits.locate(-1), Some((6, 7)));
+        let exact = FindOptions::default();
+        assert_eq!(
+            PageMatches::scan("a a a", "a", exact, 2).unwrap().locate(0),
+            Some((2, 3))
+        );
+        assert_eq!(
+            PageMatches::scan("a a a", "a", exact, 5).unwrap().locate(0),
+            Some((0, 1))
+        );
+        assert_eq!(
+            PageMatches::scan(r".* [K] [k]", "[k]", options, 0)
+                .unwrap()
+                .offsets,
+            [3, 7]
+        );
+    }
+
+    #[test]
+    fn whole_words_respect_identifiers_combining_marks_and_non_latin_neighbors() {
+        let mut options = FindOptions {
+            ignore_case: false,
+            whole_word: true,
+        };
+        let text = "foo Foo foo_bar foo2 中文foo文 (foo) foo\u{301}";
+        assert_eq!(
+            PageMatches::scan(text, "foo", options, 0).unwrap().offsets,
+            [0, 29]
+        );
+        options.ignore_case = true;
+        assert_eq!(
+            PageMatches::scan(text, "FOO", options, 0).unwrap().offsets,
+            [0, 4, 29]
+        );
+        assert_eq!(
+            PageMatches::scan("北京 北 北京", "北", options, 0)
+                .unwrap()
+                .offsets,
+            [3]
+        );
+        assert!(PageMatches::scan("a", &"界".repeat(3000), options, 0).is_err());
+    }
+
+    #[test]
+    fn find_filters_only_claim_their_shortcuts_while_finding() {
+        use gdk::{keys::constants as key, ModifierType as Mods};
+        for (key, command) in [(key::i, Command::ToggleCase), (key::B, Command::ToggleWord)] {
+            let ctrl = Mods::CONTROL_MASK;
+            assert_eq!(shortcut(key, ctrl, false, Bar::Find), Some(command));
+            assert_eq!(shortcut(key, ctrl, false, Bar::Closed), None);
+            assert_eq!(shortcut(key, ctrl, false, Bar::Line), None);
+            assert_eq!(
+                shortcut(key, ctrl | Mods::SHIFT_MASK, false, Bar::Find),
+                None
+            );
+        }
     }
 
     #[test]
