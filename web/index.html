@@ -770,7 +770,7 @@
     <aside id="codex-ide-find-results" aria-label="Matching messages" hidden>
       <header>
         <span id="codex-ide-find-page" role="status"></span>
-        <button type="button" id="codex-ide-find-copy" aria-label="Copy excerpts or bookmark messages" aria-keyshortcuts="Alt+Y" aria-haspopup="dialog" aria-controls="codex-ide-excerpts" title="Copy excerpts or bookmark messages (Alt+Y)" disabled>Copy…</button>
+        <button type="button" id="codex-ide-find-copy" aria-label="Copy excerpts or manage bookmarks" aria-keyshortcuts="Alt+Y" aria-haspopup="dialog" aria-controls="codex-ide-excerpts" title="Copy excerpts or manage bookmarks (Alt+Y)" disabled>Copy…</button>
         <button type="button" id="codex-ide-find-earlier" aria-label="Previous page of messages" title="Previous page (Page Up)">↑</button>
         <button type="button" id="codex-ide-find-later" aria-label="Next page of messages" title="Next page (Page Down)">↓</button>
         <button type="button" id="codex-ide-find-back" aria-label="Close results" title="Back to Find (Esc)">×</button>
@@ -864,7 +864,7 @@
     </div>
   </form>
   <dialog id="codex-ide-excerpts" aria-labelledby="codex-ide-excerpts-title" aria-describedby="codex-ide-excerpts-description">
-    <strong id="codex-ide-excerpts-title">Copy excerpts or bookmark messages</strong>
+    <strong id="codex-ide-excerpts-title">Copy excerpts or manage bookmarks</strong>
     <p id="codex-ide-excerpts-description">One excerpt per confirmed message. Review the text before copying.</p>
     <div role="group" aria-label="Messages to include">
       <button id="codex-ide-excerpts-current" type="button" aria-pressed="true" autofocus>Current</button>
@@ -882,7 +882,7 @@
         </div>
         <div>
           <label id="codex-ide-excerpts-batch"><input id="codex-ide-excerpts-select" type="checkbox" aria-controls="codex-ide-excerpts-list">Select page</label>
-          <span id="codex-ide-excerpts-remove" hidden>Uncheck to remove</span>
+          <span id="codex-ide-excerpts-remove" hidden>Uncheck to exclude</span>
           <button id="codex-ide-excerpts-bookmark" type="button" title="Add checked messages from all pages to Saved" aria-label="Bookmark checked messages across all pages" disabled>Bookmark</button>
           <button id="codex-ide-excerpts-clear" type="button" disabled>Clear all</button>
         </div>
@@ -894,6 +894,8 @@
     <span id="codex-ide-excerpts-summary" role="status"></span>
     <div>
       <span id="codex-ide-excerpts-status" role="status"></span>
+      <button id="codex-ide-excerpts-keep" type="button" aria-describedby="codex-ide-excerpts-status" hidden>Cancel</button>
+      <button id="codex-ide-excerpts-unsave" type="button" aria-describedby="codex-ide-excerpts-status" hidden>Remove</button>
       <button id="codex-ide-excerpts-cancel" type="button" title="Return to Find (Esc)">Close</button>
       <button id="codex-ide-excerpts-refresh" type="button" hidden>Refresh preview</button>
       <button id="codex-ide-excerpts-copy" type="button" disabled>Copy preview</button>

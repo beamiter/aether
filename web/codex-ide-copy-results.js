@@ -4,17 +4,22 @@ import {installExcerptChoices, partAt, samePart} from './codex-ide-excerpt-choic
 
 const MAX_RESULTS = 100, MAX_BYTES = 64 * 1024;
 
-export function installResultCopy(document, get, source, bookmarkChoices) {
+export function installResultCopy(document, get, source, bookmarkChoices, removeBookmarks) {
   const query = get('find'), toggle = get('find-copy'), dialog = get('excerpts');
   const preview = get('excerpts-preview'), summary = get('excerpts-summary'), status = get('excerpts-status');
   const current = get('excerpts-current'), page = get('excerpts-page'), all = get('excerpts-all');
   const refresh = get('excerpts-refresh'), copy = get('excerpts-copy');
   const choose = get('excerpts-choose'), scopes = [current, page, all, choose];
   const choices = installExcerptChoices(document, get, source, {
-    limit:MAX_RESULTS, change:updatePreview, warn:text => feedback(text, true),
+    limit:MAX_RESULTS, change:updatePreview,
+    warn(text) {
+      if (!unsave.hidden) confirmRemoval(false);
+      feedback(text, true);
+    },
   });
   const bookmark = get('excerpts-bookmark');
-  let chosenTop = 0;
+  const cancel = get('excerpts-cancel'), keep = get('excerpts-keep'), unsave = get('excerpts-unsave');
+  let chosenTop = 0, savedOnly = false;
   let mode = current, snapshot = null, revision = 0, copying = false;
 
   function range({hits, message}) {
@@ -27,8 +32,24 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
     setLabel(status, text);
     status.dataset.warning = String(warning);
   }
-  function resetPreview() {
+  function confirmRemoval(show) {
     revision++;
+    keep.hidden = unsave.hidden = !show;
+    cancel.hidden = copy.hidden = show;
+    bookmark.disabled = show;
+    if (show) {
+      const count = snapshot.parts.length;
+      feedback('Remove ' + count + (count === 1 ? ' bookmark?' : ' bookmarks?'));
+      keep.focus();
+    } else feedback('');
+  }
+  function dismiss() {
+    if (unsave.hidden) return close();
+    confirmRemoval(false);
+    bookmark.focus();
+  }
+  function resetPreview() {
+    confirmRemoval(false);
     snapshot = null;
     preview.value = '';
     preview.rows = 4;
@@ -37,7 +58,6 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
     copy.setAttribute('aria-disabled', 'true');
     refresh.hidden = true;
     setLabel(summary, '');
-    feedback('');
   }
   function render(button) {
     if (!dialog.open || toggle.disabled) return;
@@ -93,7 +113,7 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
   // A stable snapshot never re-reads transcript text.
   function unchanged() {
     const data = source();
-    if (!choices.unchanged(data)) return false;
+    if (savedOnly !== data.savedOnly || !choices.unchanged(data)) return false;
     if (mode !== choose) {
       const [start, end] = range(data);
       if (snapshot.overflow) return snapshot.overflow === end - start;
@@ -107,7 +127,7 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
     resetPreview();
   }
   function invalidate() {
-    const refocus = document.activeElement === copy || document.activeElement === preview ||
+    const refocus = [copy, preview, keep, unsave].includes(document.activeElement) ||
       get('excerpts-choices').contains?.(document.activeElement);
     clear();
     setLabel(summary, 'Results changed. Refresh and review before copying.');
@@ -117,6 +137,11 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
   function open() {
     if (toggle.disabled || get('panel').hidden || dialog.open || get('match-dialog').open ||
         get('review').open || get('discard').open) return;
+    savedOnly = source().savedOnly;
+    setLabel(bookmark, savedOnly ? 'Unsave…' : 'Bookmark');
+    bookmark.title = savedOnly ? 'Unsave checked messages across all pages' :
+      'Bookmark checked messages across all pages';
+    bookmark.setAttribute('aria-label', bookmark.title);
     choices.close();
     dialog.showModal();
     render(current);
@@ -132,7 +157,7 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (!event.repeat) close();
+      if (!event.repeat) dismiss();
     } else if (event.key === 'F3' || (event.repeat && event.key === 'Enter') ||
         ((event.ctrlKey || event.metaKey) && ['f','g'].includes(event.key.toLowerCase()))) {
       event.preventDefault();
@@ -148,8 +173,9 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
     render(mode);
     if (mode !== choose) mode.focus({preventScroll:true});
   });
-  get('excerpts-cancel').addEventListener('click', () => close());
-  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+  cancel.addEventListener('click', () => close());
+  keep.addEventListener('click', () => { if (!keep.hidden) dismiss(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
   // A held key or pointer must only act on the reviewed selection.
   function bindAction(button, action) {
     let pressed = null;
@@ -162,13 +188,22 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
       const armed = pressed;
       pressed = null;
       if (armed === null ? event?.detail > 0 : armed !== revision) return;
-      if (!dialog.open || get('panel').hidden || toggle.disabled || button.disabled || copying || !snapshot) return;
+      if (!dialog.open || get('panel').hidden || toggle.disabled || button.hidden ||
+          button.disabled || copying || !snapshot) return;
       if (!unchanged()) { invalidate(); return; }
       return action();
     });
   }
   bindAction(bookmark, () => {
-    if (mode === choose && snapshot.parts.length) feedback(bookmarkChoices(snapshot.parts));
+    if (mode !== choose || !snapshot.parts.length) return;
+    if (savedOnly) confirmRemoval(true);
+    else feedback(bookmarkChoices(snapshot.parts));
+  });
+  bindAction(unsave, () => {
+    if (!savedOnly || mode !== choose || !snapshot.parts.length) return;
+    const parts = snapshot.parts;
+    close(false);
+    removeBookmarks(parts);
   });
   bindAction(copy, async () => {
     if (!snapshot.text || preview.value !== snapshot.text) { invalidate(); return; }
@@ -186,6 +221,7 @@ export function installResultCopy(document, get, source, bookmarkChoices) {
   });
   return {open, close, keydown, get visible() { return dialog.open; },
     update(enabled) {
+      setLabel(toggle, source().savedOnly ? 'Manage…' : 'Copy…');
       if (toggle.disabled !== !enabled) toggle.disabled = !enabled;
       if (!dialog.open) return;
       if (!enabled) close();

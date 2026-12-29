@@ -111,6 +111,19 @@ empty. Enter and Shift+Enter move between messages. Ctrl+G opens the
 number picker with **First** and **Last**. Use **Results** to see snippets,
 or Alt+Enter to stay at a message and leave Find.
 
+To remove several bookmarks, turn on **Saved**, then open **Manage…**
+from Results or press Alt+Y. In **Choose**, check messages across pages.
+Use **Selected only** to review them together. Select **Unsave…**, check
+the count and choose **Remove**. Cancel or press Esc once to keep the
+bookmarks and return to your selection. Changing the selection cancels
+the confirmation.
+
+Only the checked bookmarks are removed. Other bookmarks, including those
+outside your search, stay in place. The conversation, draft and clipboard
+are unchanged. Find keeps the current occurrence when possible. If you
+remove its bookmark, Find moves to the next saved match or the last one
+remaining. Press Alt+S again to leave the filter.
+
 Bookmarks survive clearing Find, streaming replies and loading earlier
 turns. They stay in memory for the current conversation. A message loses
 its bookmark if it leaves the loaded history. Switching conversations or
@@ -177,7 +190,7 @@ Use **Load earlier turns** to search more of the conversation.
 
 ### Copy search excerpts
 
-Open **Results** and choose **Copy…**, or press Alt+Y in Find or on the
+Open **Results** and choose **Copy…** (**Manage…** in Saved), or press Alt+Y in Find or on the
 selected result. The preview starts with **Current**, a short excerpt
 around the selected occurrence. Choose **This page** for the current
 page of up to 20 messages, or **All results** for every matching message

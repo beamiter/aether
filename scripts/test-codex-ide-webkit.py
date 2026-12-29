@@ -406,7 +406,23 @@ EXERCISE = r"""
         'bookmark browse or numeric preview lost the saved message');
   get('match-first').click();
   check(items.children[1].dataset.findCurrent === 'true', 'first bookmark selected the wrong reply');
-  check(alt('s') && saved.textContent === 'Saved 2' && !get('find-status').textContent,
+  get('find-copy').click(); chooseAgain.click(); boxes()[0].click();
+  const keep = get('excerpts-keep'), removeSaved = get('excerpts-unsave');
+  check(saveChecked.textContent === 'Unsave…' && get('find-copy').textContent === 'Manage…',
+        'Saved mode did not offer bookmark management');
+  saveChecked.click();
+  check(!removeSaved.hidden && document.activeElement === keep && copyExcerpts.hidden &&
+        saved.textContent === 'Saved 2' && excerpts.scrollWidth <= excerpts.clientWidth + 1 &&
+        excerpts.scrollHeight <= excerpts.clientHeight + 1 && removeSaved.getBoundingClientRect().bottom <= innerHeight,
+        'bookmark removal skipped confirmation or put it out of reach');
+  check(excerptKey('Escape') && excerpts.open && removeSaved.hidden && boxes()[0].checked &&
+        saved.textContent === 'Saved 2' && document.activeElement === saveChecked,
+        'cancel did not preserve checks and focus');
+  saveChecked.click(); removeSaved.click();
+  check(!excerpts.open && saved.textContent === 'Saved 1' && document.activeElement === query &&
+        get('find-status').textContent === '1 / 1' && items.children[5].dataset.findCurrent === 'true' &&
+        writes.length === 2 && input.value === draftAtSearch, 'removal lost the next result or altered draft or clipboard');
+  check(alt('s') && saved.textContent === 'Saved 1' && !get('find-status').textContent,
         'turning off bookmark browsing left an active search');
   search('in:reply has:Review long reply body', 15200);
   get('find-results-toggle').click();

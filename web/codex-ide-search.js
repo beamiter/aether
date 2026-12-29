@@ -102,7 +102,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let message = 0;
   let matchCase = false, wholeWord = false, justJumped = false;
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
-  const excerpts = installResultCopy(document, get, () => ({hits, message, index}), bookmarkChoices);
+  const excerpts = installResultCopy(document, get, () => ({hits, message, index, savedOnly}),
+    bookmarkChoices, removeBookmarks);
   const picker = installMatchJump(document, get, at => containing(hits, at), at => {
     justJumped = true;
     index = at;
@@ -192,6 +193,20 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       results.render(hits, message, selected.ordinal, false);
     }
     return added ? 'Added ' + added + ' · Saved ' + bookmarks.size : 'Already saved';
+  }
+  function removeBookmarks(parts) {
+    if (!savedOnly || input.composing || !selected || !parts.every(part => hits[part.at]?.saved)) return;
+    // If the current message goes away, land at the start of its next
+    // surviving neighbor. Earlier removals can each span many occurrences.
+    let fallback = hits[message].offset;
+    for (const {at} of parts) {
+      const {row} = hits[at];
+      if (at < message) fallback -= row.matches.count;
+      bookmarks.delete(row.key);
+    }
+    rescan(fallback);
+    optionsStatus.textContent = 'Removed ' + parts.length + ' from Saved. ' + bookmarks.size + ' remaining.';
+    query.focus({preventScroll:true});
   }
   function toggleBookmark() {
     if (bookmark.disabled || !selected || input.composing) return;

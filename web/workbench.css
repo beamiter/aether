@@ -2609,6 +2609,7 @@ select:not([multiple]) {
 #codex-ide-excerpts :is(p,span) {font-size:12px;line-height:1.4;margin:0;color:var(--muted)}
 #codex-ide-excerpts #codex-ide-excerpts-status {margin-right:auto;color:var(--accent)}
 #codex-ide-excerpts #codex-ide-excerpts-status[data-warning=true] {color:var(--failure)}
+#codex-ide-excerpts #codex-ide-excerpts-unsave {color:var(--failure)}
 #codex-ide-excerpts-refresh:not([hidden]) + #codex-ide-excerpts-copy {display:none}
 #codex-ide-excerpts-preview {
   width:100%;height:auto;max-height:44vh;min-height:4rem;resize:none;

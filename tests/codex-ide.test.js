@@ -4423,7 +4423,8 @@ test('Bookmark saves checked messages across pages once and leaves the preview, 
  get('excerpts-cancel').click();saved.click();assert.equal(get('find-status').textContent,'1 / 4');
  h.open();get('excerpts-all').click();
  assert.deepEqual(preview.value.split('\n\n'),[1,21,23,47].map(n=>'Reply\n> Hit '+n));
- get('excerpts-choose').click();h.togglePage();save.click();assert.equal(h.feedback(),'Already saved');
+ get('excerpts-choose').click();h.togglePage();save.click();assert.equal(h.feedback(),'Remove 4 bookmarks?');
+ get('excerpts-keep').click();assert.equal(saved.textContent,'Saved 4');
  assert.deepEqual(writes,[]);
 });
 
@@ -4453,4 +4454,110 @@ test('Bookmark works above the clipboard byte limit and skips unconfirmed page r
  get('excerpts-bookmark').click();
  assert.equal(get('find-saved').textContent,'Saved 43');
  assert(copy.disabled&&!h.preview.value);
+});
+
+function manageBookmarks(entries,term){
+ const h=chooseExcerpts(entries,term),{get}=h;
+ const action=get('excerpts-bookmark'),saved=get('find-saved');
+ for(;;){
+  h.togglePage();
+  if(h.later.disabled)break;
+  h.later.click();
+ }
+ action.click();get('excerpts-cancel').click();saved.click();
+ const manage=()=>{h.open();get('excerpts-choose').click();};
+ manage();
+ return {...h,manage,action,saved,keep:get('excerpts-keep'),remove:get('excerpts-unsave')};
+}
+
+test('Unsave confirms checked bookmarks across pages and keeps unmatched and unchecked bookmarks',t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const entries=Array.from({length:45},(_,i)=>message(i+1,'Hit '+(i+1)+(i%2?'': ' keep')));
+ const h=manageBookmarks(entries),{get,saved,action,remove,manage}=h;
+ get('excerpts-cancel').click();find(h,'keep');manage();
+ assert.equal(get('find-copy').textContent,'Manage…');
+ h.toggle(0);h.later.click();h.toggle(2);h.only.click();
+ const preview=h.preview.value;
+ action.click();assert.equal(h.feedback(),'Remove 2 bookmarks?');
+ assert(!remove.hidden&&h.copy.hidden&&action.disabled&&h.keep.focused);
+ h.copy.click();h.keep.click();
+ assert(h.dialog.open&&remove.hidden&&h.preview.value===preview&&!h.copy.hidden);
+ assert.equal(saved.textContent,'Saved 45');
+ action.click();remove.click();
+ assert(!h.dialog.open&&h.field.focused);assert.equal(saved.textContent,'Saved 43');
+ assert.equal(h.field.value,'keep');assert.equal(get('find-status').textContent,'1 / 21');
+ h.open();get('excerpts-all').click();assert.equal(h.preview.value.split('\n\n').length,21);
+ assert(h.preview.value.startsWith('Reply\n> Hit 3 keep'));
+ get('excerpts-cancel').click();find(h,'Hit');assert.equal(get('find-status').textContent,'1 / 43');
+ h.open();assert.equal(h.preview.value,'Reply\n> Hit 2');
+ assert.equal(get('find-saved').getAttribute('aria-pressed'),'true');
+ assert.deepEqual(writes,[]);
+});
+
+test('Unsave retains a surviving occurrence and skips removed neighbors with many hits',()=>{
+ const h=manageBookmarks([message(1,'Hit Hit Hit'),message(2,'Hit Hit'),message(3,'Hit Hit Hit Hit'),
+  message(4,'Hit after'),message(5,'Hit final')]);
+ const {get,action,remove,manage}=h;
+ get('excerpts-cancel').click();
+ for(let i=0;i<4;i++)key(h,'Enter',h.field);
+ assert.equal(get('find-status').textContent,'5 / 11');
+ manage();h.toggle(0);action.click();remove.click();
+ assert.equal(get('find-status').textContent,'2 / 8');
+ manage();h.toggle(0);h.toggle(1);action.click();remove.click();
+ assert.equal(get('find-status').textContent,'1 / 2');
+ h.open();assert.equal(h.preview.value,'Reply\n> Hit after');
+ get('excerpts-cancel').click();key(h,'Enter',h.field);
+ manage();h.toggle(1);action.click();remove.click();
+ assert.equal(get('find-status').textContent,'1 / 1');
+ manage();h.toggle(0);action.click();remove.click();
+ assert.equal(get('find-status').textContent,'No bookmarks');
+ assert(!h.saved.disabled&&!h.dialog.open&&get('find-copy').disabled);
+ h.saved.click();assert.equal(get('find-status').textContent,'1 / 11');
+ assert.equal(get('find-copy').textContent,'Copy…');
+});
+
+test('Changing checked bookmarks or scopes retires pending removal even across repeated prompts',()=>{
+ const h=manageBookmarks([message(1,'Hit one'),message(2,'Hit two')]);
+ const {get,action,remove}=h;
+ h.toggle(0);action.click();remove.handlers.keydown({key:' '});h.toggle(1);
+ assert(remove.hidden&&!action.disabled&&!h.feedback());
+ action.click();remove.handlers.keydown({key:' ',repeat:true});remove.handlers.click({detail:0});
+ assert(h.dialog.open&&!remove.hidden);assert.equal(h.saved.textContent,'Saved 2');
+ remove.handlers.pointerdown();get('excerpts-current').click();assert(remove.hidden);
+ get('excerpts-choose').click();action.click();remove.handlers.click({detail:1});
+ assert.equal(h.saved.textContent,'Saved 2');
+ h.dialog.handlers.cancel({preventDefault(){}});
+ assert(remove.hidden&&h.dialog.open&&h.boxes().every(box=>box.checked));
+ action.click();remove.click();assert.equal(h.saved.textContent,'Saved 0');
+});
+
+test('Unsave drops held confirmation on off-page updates, IME composition and conversation changes',()=>{
+ const entries=Array.from({length:25},(_,i)=>message(i+1,'Hit '+i));
+ for(const event of ['changed','composition','conversation']){
+  const h=manageBookmarks(entries);
+  h.toggle(0);h.later.click();h.toggle(0);h.action.click();h.remove.handlers.keydown({key:' '});
+  if(event==='composition')h.field.handlers.compositionstart();
+  else if(event==='changed')h.render(2,[message(1,'Hit changed'),...entries.slice(1)]);
+  else h.render(2,entries,{thread_id:'other'});
+  h.remove.handlers.click({detail:0});
+  assert(h.remove.hidden);
+  assert.equal(h.saved.textContent,event==='conversation'?'Saved 0':'Saved 25');
+  if(event==='changed')assert(!h.refresh.hidden&&h.dialog.open);
+  else assert(!h.dialog.open);
+ }
+});
+
+test('Unsave can review a full 100-message batch even when its text exceeds the clipboard limit',t=>{
+ const writes=[];clipboard(t,async text=>writes.push(text));
+ const term='雪'.repeat(512),h=manageBookmarks(Array.from({length:100},(_,i)=>message(i+1,term)),term);
+ for(let page=0;page<5;page++){
+  if(page)h.later.click();
+  h.togglePage();
+ }
+ assert(h.copy.disabled&&!h.preview.value);assert.match(h.summary(),/64 KiB/);
+ h.only.click();h.action.click();assert.equal(h.feedback(),'Remove 100 bookmarks?');
+ h.keep.click();assert(h.copy.disabled&&!h.action.disabled);
+ h.action.click();h.remove.click();
+ assert.equal(h.saved.textContent,'Saved 0');
+ assert.equal(h.get('find-status').textContent,'No bookmarks');assert.deepEqual(writes,[]);
 });
