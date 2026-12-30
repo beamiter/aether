@@ -92,6 +92,26 @@ Both endpoints must be loaded and in ascending order. The numbers follow
 the loaded questions and may change when older history loads. Use `##3`,
 `##last` or `##2..5` to search for the literal text.
 
+### Reuse a search
+
+Choose **Recent…** in Find and select a search to run it again on the
+currently loaded conversation. The list includes the search text, scope,
+case, whole-word and Saved settings. For example, a search for
+`#last in:reply Cache` follows the latest question, even if another
+question has arrived since you searched.
+
+In the search field, press Alt+↑ for older searches and Alt+↓ for newer
+ones. Keep pressing Alt+↓ to return to the text, selection and options
+you were editing. Changing a recalled search or navigating its results
+starts a new search. The unmodified ↑ and ↓ keys still browse results.
+
+Find remembers up to 10 distinct nonempty searches when you move to a
+match with Enter, F3, the arrow buttons, Results, a number jump or
+**Go to match**. Typing alone does not add a search. Recent searches
+stay in memory when you close Find. Switching conversations or projects
+or closing the session clears them. Choose **Recent…** and **Clear recent**
+to forget them without changing the active search or your bookmarks.
+
 ### Bookmark messages in this conversation
 
 While searching, choose **☆** or press Alt+B in Find or on the selected

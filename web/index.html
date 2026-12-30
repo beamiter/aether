@@ -732,7 +732,7 @@
         <option value="activity">Activities</option>
         <option value="changes">Changes</option>
       </select>
-      <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find text, #3 or #last path…" aria-label="Find in loaded messages and tool output" title="Use #3 or #last for one question, #2..5 or #3..last for a range. Add a space and text to narrow results." aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f" disabled>
+      <input type="search" id="codex-ide-find" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Find text, #3 or #last path…" aria-label="Find in loaded messages and tool output" title="Use #3 or #last for one question, #2..5 or #3..last for a range. Add a space and text to narrow results." aria-controls="codex-ide-entries" aria-keyshortcuts="Control+f Meta+f Alt+ArrowUp Alt+ArrowDown" disabled>
       <div class="codex-ide-find-options" role="group" aria-label="Match options">
         <button type="button" id="codex-ide-find-case" aria-label="Match case" aria-keyshortcuts="Alt+C" aria-pressed="false" title="Match case in text and phrase filters (Alt+C)">Aa</button>
         <button type="button" id="codex-ide-find-word" aria-label="Whole word" aria-keyshortcuts="Alt+W" aria-pressed="false" title="Match whole words in text and phrase filters (Alt+W)">Word</button>
@@ -747,6 +747,7 @@
         <button type="button" id="codex-ide-find-next" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
         <button type="button" id="codex-ide-find-results-toggle" title="Browse matching messages (↑ or ↓ in Find)" aria-controls="codex-ide-find-results" aria-expanded="false" disabled>Results</button>
         <button type="button" id="codex-ide-find-go" title="Leave search at this match (Alt+Enter)" aria-controls="codex-ide-entries" aria-keyshortcuts="Alt+Enter" disabled>Go to match</button>
+        <button type="button" id="codex-ide-find-recent" aria-haspopup="dialog" aria-controls="codex-ide-recent-dialog" title="Recent searches in this conversation (Alt+↑ or Alt+↓ in Find)" disabled>Recent…</button>
         <button type="button" id="codex-ide-find-clear" title="Clear search and restore reading position" disabled>Clear</button>
         <button type="button" id="codex-ide-find-close" aria-label="Close search" title="Close search (Esc)">×</button>
       </div>
@@ -901,6 +902,15 @@
       <button id="codex-ide-excerpts-refresh" type="button" hidden>Refresh preview</button>
       <button id="codex-ide-excerpts-copy" type="button" disabled>Copy preview</button>
     </div>
+  </dialog>
+  <dialog id="codex-ide-recent-dialog" aria-labelledby="codex-ide-recent-title" aria-describedby="codex-ide-recent-hint">
+    <strong id="codex-ide-recent-title">Recent searches</strong>
+    <span id="codex-ide-recent-hint">Only in this conversation. Press Alt+↑ or Alt+↓ in Find to recall a search.</span>
+    <div id="codex-ide-recent-list" role="group" aria-label="Searches, newest first"></div>
+    <footer>
+      <button type="button" id="codex-ide-recent-clear">Clear recent</button>
+      <button type="button" id="codex-ide-recent-cancel">Cancel</button>
+    </footer>
   </dialog>
   <dialog id="codex-ide-match-dialog" aria-labelledby="codex-ide-match-title">
     <header>

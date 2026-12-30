@@ -4917,3 +4917,104 @@ test('Restore handles a full 100-item removal even when the excerpts exceed the 
  assert.equal(h.get('find-status').textContent,'1 / 100');assert.equal(h.saved.textContent,'Saved 100');
  assert.deepEqual(writes,[]);
 });
+
+function recentFind(entries) {
+ const h=harness(name=>{if(name!=='codex_ide_close')assert.fail('Find history should stay local: '+name);}),{get}=h;
+ h.api.render(view({entries,thread_id:'one'}));
+ get('find-toggle').click();
+ const field=get('find'),recent=get('find-recent'),list=get('recent-list'),dialog=get('recent-dialog');
+ const alt=(name,extra={})=>key(h,name,field,{altKey:true,...extra});
+ return {...h,h,field,recent,list,dialog,alt,status:()=>get('find-status').textContent};
+}
+test('Recent searches recall the scope and modes, skip the current search and restore uncommitted input',()=>{
+ const {h,get,field,recent,list,dialog,alt,status}=recentFind([
+  message(1,'needle','user'),message(2,'Needle needle needleThread needle'),message(3,'needle')
+ ]);
+ find(h,'typing');find(h,'#1 has:');key(h,'Enter');assert(recent.disabled);
+ scope(h,'assistant');find(h,'#1 needle');alt('c');alt('w');
+ assert.equal(status(),'1 / 3');assert(recent.disabled);
+ key(h,'Enter');key(h,'Enter');assert(!recent.disabled);
+ get('find-clear').click();find(h,'needle');get('find-next').click();
+ assert.equal(status(),'2 / 6');
+ assert(alt('ArrowUp'));assert.equal(field.value,'#1 needle');assert.equal(status(),'1 / 3');
+ assert.equal(get('find-scope').value,'assistant');assert.equal(get('find-word').getAttribute('aria-pressed'),'true');
+ assert.equal(get('find-case').getAttribute('aria-pressed'),'true');
+ assert(alt('ArrowUp'));assert.equal(field.value,'#1 needle');
+ assert(alt('ArrowDown'));assert.equal(field.value,'needle');assert.equal(get('find-scope').value,'all');
+ assert.equal(get('find-word').getAttribute('aria-pressed'),'false');assert(!alt('ArrowDown'));
+ find(h,'in:');field.setSelectionRange(1,3);assert.equal(field.getAttribute('aria-invalid'),'true');
+ assert(alt('ArrowUp'));assert.equal(status(),'1 / 6');assert.equal(field.getAttribute('aria-invalid'),'false');
+ assert(alt('ArrowUp'));assert.equal(status(),'1 / 3');assert(alt('ArrowDown'));assert.equal(field.value,'needle');
+ assert(alt('ArrowDown'));assert.equal(field.value,'in:');assert.equal(field.getAttribute('aria-invalid'),'true');
+ assert.deepEqual([field.selectionStart,field.selectionEnd],[1,3]);
+ recent.click();assert(dialog.open);assert.equal(list.children.length,2);
+ assert.equal(list.children[1].children[1].textContent,'Replies · Match case · Whole word');
+ list.children[1].click();assert.equal(field.value,'#1 needle');assert.equal(status(),'1 / 3');
+ assert(!dialog.open);assert.equal(list.children.length,0);assert(field.focused);
+ assert(key(h,'Enter',field,{repeat:true}));assert.equal(status(),'1 / 3');
+});
+test('Recent searches apply current bookmarks and live turns without retaining a former result',()=>{
+ const entries=[message(1,'Q','user'),message(2,'Cache'),message(3,'Cache')];
+ const {h,get,alt,recent,list,field,status}=recentFind(entries);
+ find(h,'#last Cache');alt('b');alt('s');assert.equal(status(),'1 / 1');key(h,'Enter');
+ alt('b');assert.equal(status(),'No bookmarks');get('find-clear').click();
+ assert(alt('ArrowUp'));assert.equal(field.value,'#last Cache');assert.equal(status(),'No bookmarks');
+ assert.equal(get('find-saved').getAttribute('aria-pressed'),'true');assert(alt('u'));assert.equal(status(),'1 / 1');
+ alt('s');assert.equal(status(),'1 / 2');assert(alt('Enter'));assert(get('find-bar').hidden);
+ get('find-toggle').click();recent.click();assert.equal(list.children.length,2);
+ assert.equal(list.children[0].children[1].textContent,'All');assert.equal(list.children[1].children[1].textContent,'All · Saved');
+ h.api.render(view({revision:2,thread_id:'one',entries:[...entries,message(4,'Q2','user'),message(5,'Cache Cache Cache')]}));
+ list.children[0].click();assert.equal(status(),'1 / 3');
+ assert(alt('ArrowUp'));assert.equal(status(),'No matches');assert.equal(get('find-saved').textContent,'Saved 1');
+ assert(alt('ArrowDown'));assert.equal(field.value,'#last Cache');assert.equal(status(),'1 / 3');
+ assert(alt('ArrowDown'));assert.equal(field.value,'');assert.equal(status(),'');
+ assert.equal(get('find-saved').getAttribute('aria-pressed'),'false');
+});
+test('Recent search history is capped, distinct by options and cleared independently of Find',()=>{
+ const {h,get,field,recent,list,alt}=recentFind([message(1,Array.from({length:12},(_,i)=>'查找'+i).join(' '))]);
+ for(let i=0;i<12;i++){find(h,'查找'+i);get('find-prev').click();}
+ find(h,'查找5');get('find-next').click();alt('w');get('find-next').click();
+ get('find-bookmark').click();key(h,'Escape');assert(get('find-bar').hidden);
+ get('find-toggle').click();recent.click();
+ assert.equal(list.children.length,10);assert.equal(list.children.at(-1).children[0].textContent,'查找3');
+ assert.deepEqual(list.children.slice(0,3).map(n=>n.children[0].textContent),['查找5','查找5','查找11']);
+ const old=list.children[0];assert(key(h,'End',old));assert(list.children.at(-1).focused);
+ assert(key(h,'Home',list.children.at(-1)));assert(old.focused);
+ assert(key(h,'F3',old));assert(key(h,'Escape',old));assert.equal(field.value,'');
+ recent.click();old.click();assert.equal(list.children.length,10);list.children[1].click();
+ assert.equal(field.value,'查找5');assert.equal(get('find-word').getAttribute('aria-pressed'),'false');
+ recent.click();get('recent-clear').click();
+ assert(recent.disabled);assert(!alt('ArrowUp'));assert(!alt('ArrowDown'));assert.equal(field.value,'查找5');
+ assert.equal(get('find-saved').textContent,'Saved 1');assert.equal(list.children.length,0);
+});
+test('Recent searches never cross a conversation, project or closed session, even with the dialog open',async()=>{
+ for(const reason of ['conversation','project','close']){
+  const entries=[message(1,'<saved>')];
+  const {h,get,field,dialog,list,alt,recent}=recentFind(entries);
+  find(h,'<saved>');key(h,'Enter');recent.click();const old=list.children[0];
+  assert.equal(old.children[0].textContent,'<saved>');assert(dialog.open);
+  get('recent-clear').handlers.keydown({key:' '});
+  if(reason==='close'){await get('close').click();h.api.render(view({entries,lease:2,thread_id:'one'}));}
+  else h.api.render(view({entries,revision:2,thread_id:reason==='project'?'one':'two',
+   root:reason==='project'?'/next':'/work/project'}));
+  assert(!dialog.open);assert(recent.disabled);assert.equal(list.children.length,0);
+  get('find-toggle').click();assert(!alt('ArrowUp'));assert.equal(field.value,'');
+  find(h,'saved');key(h,'Enter');recent.click();old.click();get('recent-clear').click();assert(dialog.open);
+  assert.equal(field.value,'saved');get('recent-cancel').click();assert(!dialog.open);
+ }
+});
+test('Recent recall defers to IME and only handles Alt+arrows in the search field',t=>{
+ const {h,get,recent,list,dialog,field,alt}=recentFind([message(1,'first'),message(2,'second')]);
+ find(h,'first');key(h,'Enter');find(h,'second');
+ for(const option of ['ctrlKey','shiftKey','metaKey','isComposing'])assert(!alt('ArrowUp',{[option]:true}));
+ assert(!alt('ArrowUp',{keyCode:229}));assert(!key(h,'ArrowUp',get('input'),{altKey:true}));
+ assert(key(h,'ArrowDown'));assert(!get('find-results').hidden);
+ assert(!key(h,'ArrowUp',get('find-list').children[0],{altKey:true}));
+ field.handlers.compositionstart();field.value='输';field.handlers.compositionend({data:''});
+ assert(recent.disabled);recent.click();assert(!dialog.open);assert(!alt('ArrowUp'));assert.equal(field.value,'输');
+ field.value='输入';field.handlers.input({});field.handlers.keyup({});t.mock.timers.tick(200);
+ assert(!recent.disabled);assert(alt('ArrowUp'));assert.equal(field.value,'first');assert(alt('ArrowDown'));
+ assert.equal(field.value,'输入');assert.equal(get('find-status').textContent,'No matches');
+ recent.click();assert.equal(list.children.length,1);get('hide').click();assert(!dialog.open);
+ assert.equal(list.children.length,0);
+});

@@ -2650,6 +2650,16 @@ select:not([multiple]) {
   #codex-ide-excerpts[open] {gap:6px}
   #codex-ide-excerpts button {font-size:12px;padding:5px 7px}
 }
+#codex-ide-recent-dialog {width:min(28rem,95vw);padding:12px;max-height:90vh}
+#codex-ide-recent-dialog[open] {display:flex;flex-direction:column;gap:8px;animation:none}
+#codex-ide-recent-dialog::backdrop {backdrop-filter:none;background:rgba(4,8,14,.55)}
+#codex-ide-recent-dialog footer {display:flex;align-items:center;justify-content:space-between}
+#codex-ide-recent-hint, #codex-ide-recent-list small {font-size:12px;color:var(--muted)}
+#codex-ide-recent-list {overflow:auto;overscroll-behavior:contain;min-height:4rem}
+#codex-ide-recent-list button {display:block;text-align:left;width:100%;padding:8px;white-space:normal;overflow-wrap:anywhere}
+#codex-ide-recent-list button + button {margin-top:4px}
+#codex-ide-recent-list button:focus {outline-offset:-2px;background:var(--accent-soft);border-color:var(--accent)}
+#codex-ide-recent-list bdi {display:block;white-space:pre-wrap;font:13px/1.5 var(--mono-font,monospace)}
 #codex-ide-match-dialog {width:min(26rem,95vw);padding:12px;max-height:90vh}
 #codex-ide-match-dialog[open] {display:flex;flex-direction:column;gap:8px;animation:none}
 #codex-ide-match-dialog::backdrop {backdrop-filter:none;background:rgba(4,8,14,.55)}

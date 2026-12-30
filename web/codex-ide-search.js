@@ -2,6 +2,7 @@ import {firstIndex, readingPosition, readingTop} from './codex-ide-navigation.js
 import {conversationQuery} from './codex-ide-find-query.js';
 import {installConversationResults} from './codex-ide-results.js';
 import {installResultCopy} from './codex-ide-copy-results.js';
+import {installRecentSearches} from './codex-ide-recent.js';
 import {installMatchJump} from './codex-ide-match-jump.js';
 import {setLabel} from './codex-ide-render.js';
 import {bindFilterInput} from './filter-input.js';
@@ -105,11 +106,14 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   let selected = null, autoOpened = null, origin = null, pressed = null;
   let message = 0;
   let matchCase = false, wholeWord = false, justJumped = false;
+  const recent = installRecentSearches(document, get,
+    () => ({term, scope:scope.value, matchCase, wholeWord, savedOnly}), recall);
   const results = installConversationResults(document, get, {jump:jumpMessage, toggle:toggleResults});
   const excerpts = installResultCopy(document, get, () => ({hits, message, index, savedOnly}),
     bookmarkChoices, removeBookmarks);
   const picker = installMatchJump(document, get, () => hits, () => rows, at => {
     justJumped = true;
+    remember();
     index = at;
     show(true);
     onNavigate();
@@ -122,6 +126,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
+    'Alt+↑ and Alt+↓ recall recent searches and their options. ' +
     'Ctrl+G jumps by match or message number. Alt+C matches case. Alt+W matches whole words. ' +
     'Alt+B bookmarks a message. Alt+S filters bookmarks. Alt+U restores the last removal. ' +
     'Alt+Y opens excerpt copying and batch bookmarks. Use ↑ or ↓ to browse matching messages. Enter moves between occurrences.';
@@ -153,6 +158,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function jumpMessage(target, back = false) {
     if (!results.visible || !hits[target] || input.composing) return;
+    remember();
     if (back) toggleResults(false);
     if (target !== message) index = hits[target].offset;
     show(true);
@@ -170,6 +176,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       savedOnly && !bookmarks.size ? 'No bookmarks' : 'No matches');
     if (status.textContent !== label) status.textContent = label;
     previous.disabled = next.disabled = !total || input.composing;
+    recent.controls(input.composing);
     results.controls(!!total && !input.composing);
     excerpts.update(!!total && !input.composing);
     picker.refresh(index, total, !!total && !input.composing, !label);
@@ -267,6 +274,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   function toggleSaved() {
     if (saved.disabled || input.composing) return;
     pressed = null;
+    recent.reset();
     savedOnly = !savedOnly;
     if (!savedOnly && !term) {
       clearQuery(true);
@@ -292,6 +300,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   function toggleOption(button) {
     if (input.composing || query.disabled) return;
     pressed = null;
+    recent.reset();
     setOptions(button === sensitive ? !matchCase : matchCase, button === word ? !wholeWord : wholeWord, true);
     if (compiled) {
       compiled = conversationQuery(term, {matchCase, wholeWord});
@@ -416,6 +425,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     show(reveal, moved);
   }
   function clearQuery(keepOptions = false) {
+    recent.reset();
     picker.close(false);
     excerpts.close(false);
     justJumped = savedOnly = false;
@@ -444,6 +454,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function reset(restore = false, hide = true) {
     if (!restore) {
+      recent.clear();
       bookmarks.clear();
       removed.clear();
     }
@@ -455,6 +466,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   function locate() {
     const hit = selected;
     if (!hit || input.composing || go.disabled || entryCache.get(hit.row.key) !== hit.row) return;
+    remember();
     // Keep an explicitly chosen activity open. Ordinary search navigation
     // and cancellation still restore the user's previous disclosure state.
     if (hit.row.isActivity) {
@@ -475,9 +487,31 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (!total && origin) items.scrollTop = readingTop(items, origin, entryCache);
     onNavigate();
   }
+  function remember() {
+    if (compiled && !compiled.error && !input.composing) recent.remember();
+  }
+  function recall(entry) {
+    if (pressed) pressed.retired = true;
+    justJumped = true;
+    scope.value = entry.scope;
+    setOptions(entry.matchCase, entry.wholeWord);
+    savedOnly = entry.savedOnly;
+    query.focus({preventScroll:true});
+    query.value = entry.term;
+    if (!entry.term && !savedOnly) {
+      clearQuery(true);
+      restorePosition();
+    } else runQuery();
+    if (entry.start != null) query.setSelectionRange(entry.start, entry.end, entry.direction);
+    else query.select();
+  }
   function find() {
     if (query.value === term) { updateControls(); return; }
     if (!query.value && !savedOnly) { reset(true, false); return; }
+    recent.reset();
+    runQuery();
+  }
+  function runQuery() {
     // The match and the place the reader left may move independently when
     // older messages load, activities expand or the oldest rows are evicted.
     if (!compiled) origin = readingPosition(items, rows);
@@ -489,13 +523,14 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function move(step) {
     if (!total || input.composing) return;
+    remember();
     index = (index + total + step) % total;
     show(true);
     onNavigate();
   }
   function keydown(event) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
-    // A held Enter that accepted a number must not immediately advance
+    // A held Enter that chose a number or search must not advance
     // again when focus returns to the search field.
     if (!event.repeat) justJumped = false;
     if (justJumped && event.target === query && event.key === 'Enter') {
@@ -514,6 +549,11 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if ((event.target !== query && !results.isCurrent(event.target)) || event.ctrlKey || event.metaKey ||
           event.shiftKey) return false;
       const key = event.key.toLowerCase();
+      if (!bar.hidden && event.target === query && (key === 'arrowup' || key === 'arrowdown')) {
+        if (!recent.step(key === 'arrowup' ? 1 : -1)) return false;
+        event.preventDefault();
+        return true;
+      }
       if (!bar.hidden && key === 'u' && removed.size) {
         event.preventDefault();
         if (!event.repeat) restoreBookmarks();
@@ -562,6 +602,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     return true;
   }
   scope.addEventListener('change', () => {
+    recent.reset();
     if (compiled) rescan();
     else updateControls();
     query.focus();
@@ -618,7 +659,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   get('find-close').addEventListener('click', close);
   setOptions(false, false);
   updateControls();
-  return {refresh, reset, keydown, picker, excerpts, visibleHit, keepVisible, hideResults, get active() { return !!compiled; },
+  return {refresh, reset, keydown, picker, excerpts, recent, visibleHit, keepVisible, hideResults, get active() { return !!compiled; },
     autoExpanded(node) { return autoOpened === node; },
     shift(delta) { if (origin) origin.top += delta; }};
 }

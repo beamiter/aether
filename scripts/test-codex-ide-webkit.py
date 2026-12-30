@@ -160,6 +160,32 @@ EXERCISE = r"""
   sensitive.click();
   check(document.activeElement === query && get('find-status').textContent === '1 / 1' &&
         sensitive.getAttribute('aria-pressed') === 'true', 'case option lost focus or count');
+  const recent = get('find-recent'), historyDialog = get('recent-dialog'), searches = get('recent-list');
+  check(findKey('Enter'), 'could not navigate before recalling Find');
+  search('临时查询', 0);
+  sensitive.click(); word.click();
+  query.setSelectionRange(1,3,'backward');
+  const recall = () => query.value === '#1 类型：回复 has:Review name' &&
+        get('find-status').textContent === '1 / 1' && sensitive.getAttribute('aria-pressed') === 'true' &&
+        word.getAttribute('aria-pressed') === 'true' && document.activeElement === query &&
+        query.selectionStart === 0 && query.selectionEnd === query.value.length;
+  check(findKey('ArrowUp',{altKey:true}) && recall() && results.hidden, 'recent query or search modes lost');
+  check(findKey('ArrowDown',{altKey:true}) && query.value === '临时查询' &&
+        sensitive.getAttribute('aria-pressed') === 'false' && word.getAttribute('aria-pressed') === 'false' &&
+        query.selectionStart === 1 && query.selectionEnd === 3 && query.selectionDirection === 'backward',
+        'recall lost original options or selection');
+  recent.focus(); recent.click();
+  check(historyDialog.open && searches.children.length === 2 && document.activeElement === searches.firstElementChild &&
+        searches.lastElementChild.textContent.includes('#2..4 review') &&
+        historyDialog.scrollWidth <= historyDialog.clientWidth + 1 &&
+        historyDialog.scrollHeight <= historyDialog.clientHeight + 1 &&
+        get('recent-clear').getBoundingClientRect().bottom <= innerHeight, 'recent search menu clipped or stale');
+  searches.firstElementChild.click();
+  check(!historyDialog.open && !searches.childElementCount && recall() && input.value === draftAtSearch,
+        'recent search click lost focus or changed the draft');
+  recent.click(); get('recent-clear').click();
+  check(recent.disabled && !historyDialog.open && recall() && !findKey('ArrowUp',{altKey:true}),
+        'clearing history changed the active search or kept a recent query');
   const checkMark = expected => {
     check(resultList.querySelector('[aria-current=true] mark')?.textContent === expected,
           'wrong whole-word snippet for ' + expected);
@@ -487,7 +513,7 @@ EXERCISE = r"""
   query.value = '#last 类型：';
   query.dispatchEvent(new InputEvent('input', {isComposing:true}));
   query.dispatchEvent(new CompositionEvent('compositionend', {data:''}));
-  check(get('find-go').disabled && word.disabled && sensitive.disabled && star.disabled && saved.disabled && get('find-copy').disabled && get('find-status').textContent === '1 / 1' &&
+  check(get('find-go').disabled && recent.disabled && word.disabled && sensitive.disabled && star.disabled && saved.disabled && get('find-copy').disabled && get('find-status').textContent === '1 / 1' &&
         !query.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})),
         'GTK preedit changed the active search or dismissed Find');
   query.value = '#last in:command has:needle';

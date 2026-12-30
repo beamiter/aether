@@ -732,6 +732,7 @@ export function installCodexIde(document, invoke) {
     finally { if (at === ticket) { busy = false; controls(); schedule(); } }
   }
   function hidePanel() {
+    search.recent.close(false);
     search.picker.close(false);
     search.excerpts.close(false);
     closeReview();
@@ -743,7 +744,7 @@ export function installCodexIde(document, invoke) {
     open.focus();
   }
   function show() {
-    if (discard.open || review.open || search.picker.visible || search.excerpts.visible) return;
+    if (discard.open || review.open || search.recent.visible || search.picker.visible || search.excerpts.visible) return;
     if (panel.hidden) {
       panel.hidden = false;
       transcript.show();
@@ -766,6 +767,7 @@ export function installCodexIde(document, invoke) {
   document.defaultView?.addEventListener?.('blur', () => heldEnter.clear());
   panel.addEventListener('keydown', event => {
     if (event.key === 'Enter' && event.target !== input) heldEnter.set(event.code || event.key, false);
+    if (search.recent.visible) return search.recent.keydown(event);
     if (search.picker.visible) return search.picker.keydown(event);
     if (search.excerpts.visible) return search.excerpts.keydown(event);
     if (discard.open || review.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
