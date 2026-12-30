@@ -890,7 +890,8 @@ def prepare_performance_wm(jwm, root, env):
 
 
 def exercise_input_latency(driver, fixtures, command, jwm_command, spawn, profile, root,
-                           witness, probe, samples, executable_sha, enabled, stage_timing=False):
+                           witness, probe, samples, executable_sha, enabled, stage_timing=False,
+                           *, display_observer=None):
     wait_for = fixtures["wait_for"]
     jwm_command("toggle_floating")
     driver.command("POST", "/window/rect", {"width": 1540, "height": 1180})
@@ -927,12 +928,16 @@ def exercise_input_latency(driver, fixtures, command, jwm_command, spawn, profil
         geometry["native_window_dimensions"] = [int(fields["WIDTH"]), int(fields["HEIGHT"])]
     output = root / "key-to-pixel.json"
     stages = ["--stage-timing"] if stage_timing else []
+    if display_observer:
+        display_observer("before", command, jwm_command, window)
     observer = spawn("input-observer", sys.executable, str(probe), "measure", witness,
                      "--samples", str(samples), "--window-id", window, "--host-pid", pid,
                      "--binary-sha256", executable_sha, "--output", output, *stages)
     if observer.wait(timeout=30 + samples * 2) != 0:
         error = json.loads(output.read_text()).get("error") if output.is_file() else (root / "input-observer.log").read_text()
         raise RuntimeError(f"the X11 key-to-pixel observer failed: {error}")
+    if display_observer:
+        display_observer("after", command, jwm_command, window)
     receipt = json.loads(output.read_text())
     assert receipt["actual_grid"] == [120, 40] and len(receipt["elapsed_ns"]) == samples
     if stage_timing and len(receipt.get("stage_timing", [])) != samples:
@@ -1099,7 +1104,10 @@ def run(args, *, pixel_timing=None):
                 peer.connect(str(ipc))
                 peer.sendall((json.dumps({"command": name, "args": {}}) + "\n").encode())
                 with peer.makefile("rb") as reply:
-                    assert json.loads(reply.readline())["success"], f"JWM declined {name}"
+                    response = json.loads(reply.readline())
+                    if not response["success"]:
+                        raise RuntimeError(f"JWM declined {name}")
+                    return response.get("data")
 
         def close_window(process):
             active_window(process)

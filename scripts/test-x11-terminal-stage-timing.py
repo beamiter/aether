@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Trace a native Aether terminal from PTY output through Channel, Canvas and X11.
 
-Run inside a private dbus-run-session and xvfb-run. Pass exact --binary,
+Run inside a private dbus-run-session and xvfb-run, or use --jwm-matrix
+to start an isolated display and bus per run. Pass exact --binary,
 --daemon, --jwm, --jsh and --probe paths. --probe is jterm_core's existing
 terminal-key-to-pixel.py. Every display variant is explicit and applies only
 to this fixture. Production configuration is unaffected.
@@ -168,13 +169,22 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--companion-tests', type=Path, default=HERE.parents[1] / 'jcompanion/tests')
     parser.add_argument('--samples', type=int, default=100)
-    parser.add_argument('--frame-sync', choices=('on', 'off'), default='on')
-    parser.add_argument('--compositor', choices=('on', 'off'), default='on')
+    parser.add_argument('--frame-sync', choices=('on', 'off'), help='default: on')
+    parser.add_argument('--compositor', choices=('on', 'off'), help='default: on')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--jwm-matrix', action='store_true',
+                      help='run off/off, on/off, on/on and reverse with display verification')
+    mode.add_argument('--verify-display', action='store_true',
+                      help='check JWM compositor state and X11 frame advertisement before and after input')
     parser.add_argument('--webkit-compositing', choices=('default', 'disabled'), default='default')
     parser.add_argument('--client-pixel-stage', action='store_true')
     options = parser.parse_args()
     if not 1 <= options.samples <= 1000:
         parser.error('samples must be between 1 and 1000 for the bounded runtime trace')
+    if options.jwm_matrix and (options.compositor or options.frame_sync):
+        parser.error('--jwm-matrix controls both --compositor and --frame-sync')
+    options.compositor = options.compositor or 'on'
+    options.frame_sync = options.frame_sync or 'on'
     if options.compositor == 'off' and options.frame_sync != 'off':
         parser.error('frame-sync off is required when the compositor is disabled')
     for name in ('binary', 'daemon', 'jwm', 'jsh', 'probe', 'companion_tests'):
@@ -182,6 +192,9 @@ def main():
     options.output = options.output.resolve()
     if options.output.exists():
         parser.error('output must be a fresh directory')
+    matrix = HERE / 'jwm_input_matrix.py'
+    if options.jwm_matrix:
+        return runpy.run_path(str(matrix))['run_matrix'](options)
     fixture = runpy.run_path(str(HERE / 'test-x11-companion.py'))
     original_measure = fixture['exercise_input_latency']
     original_prepare = fixture['prepare_performance_wm']
@@ -201,6 +214,9 @@ def main():
 
     def instrumented(*args, **kwargs):
         driver, directory = args[0], args[6]
+        if options.verify_display:
+            requested = {'compositor': options.compositor, 'frame_sync': options.frame_sync}
+            kwargs['display_observer'] = runpy.run_path(str(matrix))['observe'](directory, requested)
         source = HERE / 'terminal-stage-timing.js'
         (directory / source.name).write_text(source.read_text())
         installed = driver.execute(source.read_text())
@@ -241,6 +257,9 @@ def main():
     inputs['harness'] = {'path': str(Path(__file__).resolve()), 'sha256': digest(__file__)}
     inputs['trace'] = {'path': str(HERE / 'terminal-stage-timing.js'),
                        'sha256': digest(HERE / 'terminal-stage-timing.js')}
+    if options.verify_display:
+        for script in (matrix, HERE / 'test-x11-companion.py'):
+            inputs[script.name] = {'path': str(script), 'sha256': digest(script)}
     (options.output / 'timing-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
     report = json.loads((options.output / 'stage-partition.json').read_text())
     print(json.dumps({'passed': True, 'output': str(options.output),

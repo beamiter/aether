@@ -124,3 +124,18 @@ export XDG_SESSION_ID=aether-x11-qa
 "${display[@]}" scripts/test-x11-companion.py "$app" "${common[@]}" \
   --output "$out/idle" --idle-sample 20 --without-eva
 ```
+
+## 分开测量 JWM 合成和帧反馈
+
+上面的 32.02 和 170.29 毫秒来自同时切换合成和帧反馈的历史记录。旧复测命令还只在后一组多读了客户端像素，无法据此单独量化任一开关的影响。要做新实验，沿用上节的 Bash 变量，在普通 shell 执行以下命令。脚本为每次运行新建 Xvfb 和 D-Bus 会话。
+
+```sh
+python3 -B scripts/test-x11-terminal-stage-timing.py "${common[@]}" "${timing[@]}" \
+  --jwm-matrix --output "$out/matrix"
+```
+
+脚本按「合成关、反馈关」「合成开、反馈关」「合成开、反馈开」的顺序跑一轮，再倒序跑一轮。每轮比较前两种配置估计关闭反馈时的合成开销，比较后两种估计合成开启时帧反馈的影响。各次均使用相同的 jsh、120 × 40 网格和根窗口探针。如需分段追踪客户端像素，加 `--client-pixel-stage` 并更换输出目录，整组都会增加一次客户端读取。
+
+`jwm-input-matrix.json` 保存每次请求、命令行、观测和有效样本的分位数。各子目录的 `display-observed.json` 记录输入前后的 JWM `get_status.compositor_active`、X11 根窗口两个帧反馈原子及所有者标记，并检查客户端同步协议和扩展计数器。开启反馈时必须有客户端支持。证据缺失或矛盾、任一次运行失败、输入哈希、窗口几何或 CPU 亲和性变化都会令整组 `complete=false`，脚本以非零状态退出。启动失败时 `observed` 可能为 `null`，可查同名日志。单次运行可加 `--verify-display` 启用同样的状态核验。
+
+这些检查只能证明采样前后的合成状态、反馈协议公告和客户端能力。每次按键是否收到反馈及物理显示时延仍需另测。以上是实验方法，未新增实机结果。轻量自测可运行 `python3 -B scripts/test-jwm-input-matrix.py`。
