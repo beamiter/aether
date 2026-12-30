@@ -189,7 +189,7 @@ def exercise(backend):
         wait_for(lambda: pump() or response, 'JavaScript')
         return web.evaluate_javascript_finish(response[0]).to_string()
 
-    def keys(*chords):
+    def keys(*chords, before_space=None):
         if backend == 'wayland':
             command = ['wtype', '-s', '100']
             for chord in chords:
@@ -200,16 +200,29 @@ def exercise(backend):
                 for mod in reversed(mods):
                     command.extend(['-m', mod])
                 command.extend(['-s', '55'])
+            if before_space:
+                # Keep the same Wayland keyboard and keymap through candidate
+                # selection. An empty stdin segment blocks until we close it.
+                command.extend(['-', '-k', 'space', '-s', '55'])
         else:
             command = ['xdotool', 'key', '--clearmodifiers', '--delay', '85', *chords]
-        process = subprocess.Popen(command)
+        gated = backend == 'wayland' and before_space is not None
+        process = subprocess.Popen(command, stdin=subprocess.PIPE if gated else None)
         try:
+            if gated:
+                before_space()
+                process.stdin.close()
             wait_for(lambda: pump() or process.poll() is not None, 'native keys')
             if process.returncode:
                 raise RuntimeError('key injection failed')
         finally:
             if process.poll() is None:
                 stop(process)
+            if process.stdin:
+                process.stdin.close()
+        if before_space and not gated:
+            before_space()
+            keys('space')
 
     def state():
         data = json.loads(js('JSON.stringify(state())'))
@@ -223,8 +236,7 @@ def exercise(backend):
             return data if all(data[k] == v for k, v in wanted.items()) else None
         return wait_for(matched, str(wanted), 4)
 
-    def preedit(text, status, hits):
-        keys(*text)
+    def check_preedit(text, status, hits):
         data = expect(preedit=text, composing=True, focus='find', status=status,
                       next=False, recent=False, hits=hits)
         types = [e[1] for e in data['events'] if e[0] == data['generation']]
@@ -232,8 +244,17 @@ def exercise(backend):
             raise AssertionError(data)
         return data['query']
 
-    def commit(text, status, draft=''):
-        keys('space')
+    def preedit(text, status, hits):
+        keys(*text)
+        check_preedit(text, status, hits)
+
+    def commit(pinyin, text, status, draft='', refresh=False):
+        def check():
+            original = check_preedit(pinyin, '', 0)
+            if refresh:
+                js("render('alpha')")
+                expect(generation=1, composing=True, focus='find', query=original, status='')
+        keys(*pinyin, before_space=check)
         data = expect(query=text, status=status, hits=1, next=True, composing=False, recent=False)
         events = [e for e in data['events'] if e[0] == data['generation']]
         if not any(e[1] == 'compositionend' for e in events) or not any(
@@ -263,10 +284,7 @@ def exercise(backend):
         expect(focus='find', hidden=False, generation=1)
         keys('ctrl+z')
         expect(query='', draft='中国', focus='find')
-        original = preedit('nihao', '', 0)
-        js("render('alpha')")
-        expect(generation=1, composing=True, focus='find', query=original, status='')
-        commit('你好', '1 / 2', draft='中国')
+        commit('nihao', '你好', '1 / 2', draft='中国', refresh=True)
         keys('Return')
         expect(recent=True, status='2 / 2')
         keys('ctrl+f')
@@ -282,8 +300,7 @@ def exercise(backend):
             current = expect(query='', status='', hits=0, recent=False, focus='find', draft='')
             if any(e[0] == 2 and e[1] != 'keydown' for e in current['events']):
                 raise AssertionError(current)
-        preedit('zhongguo', '', 0)
-        commit('中国', '1 / 1')
+        commit('zhongguo', '中国', '1 / 1')
         keys('ctrl+g')
         expect(focus='match-number')
         keys('Escape')
@@ -296,8 +313,7 @@ def exercise(backend):
         if 'compositionend' not in late or 'input' not in late:
             raise AssertionError(('missing native late commit on retired editor', cleared))
         print('retired editor native events', late, flush=True)
-        preedit('nihao', '', 0)
-        commit('你好', '1 / 2')
+        commit('nihao', '你好', '1 / 2')
         keys('Escape')
         expect(hidden=True, focus='find-toggle', query='')
         js("render('alpha')")
@@ -319,8 +335,7 @@ def exercise(backend):
         expect(focus='find', query='', status='', recent=False, composing=False)
         keys('ctrl+z', 'ctrl+shift+z')
         expect(focus='find', query='', status='', recent=False, draft='')
-        preedit('zhongguo', '', 0)
-        commit('中国', '1 / 1')
+        commit('zhongguo', '中国', '1 / 1')
         print('PASS', backend, 'focus + preedit switch + clear + project + new session', flush=True)
     except Exception:
         print(json.dumps(state(), ensure_ascii=False), file=sys.stderr)
