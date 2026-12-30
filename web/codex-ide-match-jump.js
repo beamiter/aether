@@ -30,7 +30,7 @@ function neighbors(rows, {source, prompt}) {
 // Only the preview changes until the user commits. Message numbers refer to
 // the same filtered rows as Results. Search navigation always uses occurrences.
 export function installMatchJump(document, get, getHits, getRows, jump) {
-  const toggle = get('find-jump'), query = get('find'), dialog = get('match-dialog');
+  const toggle = get('find-jump'), dialog = get('match-dialog');
   const number = get('match-number'), hint = get('match-hint'), preview = get('match-preview');
   const first = get('match-first'), last = get('match-last'), accept = get('match-accept');
   const unit = get('match-unit'), input = bindFilterInput(number, render, render);
@@ -184,7 +184,7 @@ export function installMatchJump(document, get, getHits, getRows, jump) {
     before.textContent = after.textContent = '';
     preview.replaceChildren();
     number.value = hint.textContent = '';
-    if (restore) query.focus({preventScroll:true});
+    if (restore) get('find').focus({preventScroll:true});
   }
   function choose(next) {
     if (!dialog.open || input.composing || !next) return;

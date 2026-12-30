@@ -84,7 +84,8 @@ function matchRange(document, block, start, end) {
 }
 
 export function installConversationSearch(document, get, entryCache, onNavigate, resize) {
-  const items = get('entries'), query = get('find'), status = get('find-status');
+  const items = get('entries'), status = get('find-status');
+  let query = get('find'), input = bindQuery(query);
   const previous = get('find-prev'), next = get('find-next'), clear = get('find-clear');
   const scope = get('find-scope'), go = get('find-go');
   const sensitive = get('find-case'), word = get('find-word'), optionsStatus = get('find-options-status');
@@ -118,11 +119,16 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     show(true);
     onNavigate();
   });
-  const input = bindFilterInput(query, find, () => {
-    pressed = null;
-    restoreRevision++;
-    updateControls();
-  });
+  function bindQuery(field) {
+    return bindFilterInput(field, () => {
+      if (field === query) find();
+    }, () => {
+      if (field !== query) return;
+      pressed = null;
+      restoreRevision++;
+      updateControls();
+    });
+  }
   query.title = (query.title ? query.title + '\n' : '') +
     'Try #2..last in:command,change has:"src/" -has:retry error or 类型：命令，变更 含：编译 -含：重试 错误. ' +
     'Types include question, reply, plan, activity, command, group, change and notice.\n' +
@@ -464,13 +470,13 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     else {
       origin = null;
       rows = [];
-      // Clearing value alone leaves native undo steps from the previous
-      // conversation in Chromium. Detach the hidden field to retire them
-      // without replacing its listeners or touching other editors.
-      const parent = query.parentNode, next = query.nextSibling;
-      if (parent) {
-        query.remove();
-        parent.insertBefore(query, next);
+      // WebKit can replay an old native undo step even after removing
+      // and reattaching a cleared field. Start with a fresh editing host.
+      if (query.parentNode) {
+        const fresh = query.cloneNode(false);
+        query.replaceWith(fresh);
+        query = fresh;
+        input = bindQuery(query);
       }
     }
   }

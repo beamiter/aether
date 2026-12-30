@@ -5018,19 +5018,28 @@ test('Recent recall defers to IME and only handles Alt+arrows in the search fiel
  recent.click();assert.equal(list.children.length,1);get('hide').click();assert(!dialog.open);
  assert.equal(list.children.length,0);
 });
-test('Switching conversations retires the native Find undo stack while keeping the field and listeners',()=>{
+test('Switching conversations replaces the native Find editor and ignores late input from its predecessor',()=>{
  const entries=[message(1,'Test')];
  const {h,get,field,recent}=recentFind(entries);
- const bar=get('find-bar'),options=get('find-word');
- bar.append(field,options);
- let detached=0;
- field.parentNode=bar;field.nextSibling=options;
- field.remove=()=>{assert(bar.hidden);assert.equal(field.value,'');bar.removeChild(field);detached++;};
+ const bar=get('find-bar'),fresh=new Element(),lookup=h.document.querySelector;
+ let replaced=false;
+ field.parentNode=bar;
+ field.cloneNode=deep=>{assert.equal(deep,false);return fresh;};
+ field.replaceWith=node=>{
+  assert(bar.hidden);assert.equal(field.value,'');assert.equal(node,fresh);
+  h.document.querySelector=s=>s==='#codex-ide-find'?node:lookup(s);
+  replaced=true;
+ };
  find(h,'Test');key(h,'Enter');key(h,'Escape');get('find-toggle').click();
  find(h,'Test');h.api.render(view({entries,revision:2,thread_id:'one'}));
- assert.equal(detached,0);
+ assert(!replaced);
  h.api.render(view({entries,revision:3,thread_id:'two'}));
- assert.equal(detached,1);assert.equal(bar.children[0],field);assert.equal(bar.children[1],options);
- assert(recent.disabled);get('find-toggle').click();find(h,'Test');key(h,'Enter');
+ assert(replaced);assert(recent.disabled);get('find-toggle').click();assert(fresh.focused);
+ fresh.value='Test';fresh.handlers.input({});key(h,'Enter',fresh);
  assert(!recent.disabled);assert.equal(get('find-status').textContent,'1 / 1');
+ field.handlers.compositionstart();field.value='old search';field.handlers.compositionend({data:field.value});
+ assert(!recent.disabled);assert.equal(fresh.value,'Test');assert.equal(get('find-status').textContent,'1 / 1');
+ fresh.value='draft';fresh.handlers.input({});
+ assert(key(h,'ArrowUp',fresh,{altKey:true}));assert.equal(fresh.value,'Test');
+ assert(key(h,'ArrowDown',fresh));assert(!get('find-results').hidden);
 });

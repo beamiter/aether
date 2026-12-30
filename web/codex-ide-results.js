@@ -41,12 +41,12 @@ export function excerpt(document, matches, ordinal, expanded = false) {
 export function installConversationResults(document, get, {jump, toggle}) {
   const button = get('find-results-toggle'), pane = get('find-results');
   const list = get('find-list'), count = get('find-page');
-  const earlier = get('find-earlier'), later = get('find-later'), query = get('find');
+  const earlier = get('find-earlier'), later = get('find-later');
   let views = new Map(), current = 0, length = 0, active = null;
   pane.hidden = true;
 
   function display(visible) {
-    if (!visible && pane.contains?.(document.activeElement)) query.focus({preventScroll:true});
+    if (!visible && pane.contains?.(document.activeElement)) get('find').focus({preventScroll:true});
     pane.hidden = !visible;
     button.setAttribute('aria-expanded', String(visible));
     if (!visible) {
@@ -100,7 +100,7 @@ export function installConversationResults(document, get, {jump, toggle}) {
     syncElements(list, Array.from(views.values(), view => view.node));
     if (focused && previous !== active) {
       // Never put focus under a pending Enter after eviction or streaming.
-      (reveal ? active : query).focus({preventScroll:true});
+      (reveal ? active : get('find')).focus({preventScroll:true});
     }
     if (reveal && active.getBoundingClientRect) {
       const box = list.getBoundingClientRect(), rect = active.getBoundingClientRect();
@@ -111,10 +111,10 @@ export function installConversationResults(document, get, {jump, toggle}) {
   function keydown(event) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || button.disabled) return false;
     const {key, target} = event;
-    if (target !== query && target !== active) return false;
+    if (target !== get('find') && target !== active) return false;
     const arrow = key === 'ArrowDown' || key === 'ArrowUp';
     if (!arrow && (pane.hidden || !['PageDown','PageUp','Home','End'].includes(key))) return false;
-    if (target === query && (key === 'Home' || key === 'End')) return false;
+    if (target === get('find') && (key === 'Home' || key === 'End')) return false;
     event.preventDefault();
     if (pane.hidden) toggle(true);
     else if (arrow) jump((current + length + (key === 'ArrowDown' ? 1 : -1)) % length);
@@ -128,7 +128,7 @@ export function installConversationResults(document, get, {jump, toggle}) {
   function page(step) {
     // Paging can disable the initiating button at either end of the list.
     if (button.disabled) return;
-    query.focus({preventScroll:true});
+    get('find').focus({preventScroll:true});
     jump((Math.floor(current / PAGE) + step) * PAGE);
   }
   earlier.addEventListener('click', () => { if (!earlier.disabled) page(-1); });

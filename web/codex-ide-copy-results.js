@@ -5,7 +5,7 @@ import {installExcerptChoices, partAt, samePart} from './codex-ide-excerpt-choic
 const MAX_RESULTS = 100, MAX_BYTES = 64 * 1024;
 
 export function installResultCopy(document, get, source, bookmarkChoices, removeBookmarks) {
-  const query = get('find'), toggle = get('find-copy'), dialog = get('excerpts');
+  const toggle = get('find-copy'), dialog = get('excerpts');
   const preview = get('excerpts-preview'), summary = get('excerpts-summary'), status = get('excerpts-status');
   const current = get('excerpts-current'), page = get('excerpts-page'), all = get('excerpts-all');
   const refresh = get('excerpts-refresh'), copy = get('excerpts-copy');
@@ -151,7 +151,7 @@ export function installResultCopy(document, get, source, bookmarkChoices, remove
     if (!dialog.open) return;
     dialog.close();
     clear();
-    if (restore) query.focus({preventScroll:true});
+    if (restore) get('find').focus({preventScroll:true});
   }
   function keydown(event) {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;

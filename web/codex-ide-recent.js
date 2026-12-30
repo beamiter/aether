@@ -7,7 +7,7 @@ function same(a, b) {
 }
 
 export function installRecentSearches(document, get, capture, apply) {
-  const query = get('find'), toggle = get('find-recent'), dialog = get('recent-dialog');
+  const toggle = get('find-recent'), dialog = get('recent-dialog');
   const list = get('recent-list'), status = get('find-options-status');
   const entries = [];
   let revision = 0, pressed = null;
@@ -17,7 +17,7 @@ export function installRecentSearches(document, get, capture, apply) {
     if (!dialog.open) return;
     dialog.close();
     list.replaceChildren();
-    if (restore) query.focus({preventScroll:true});
+    if (restore) get('find').focus({preventScroll:true});
   }
   function reset() {
     draft = null;
@@ -41,7 +41,7 @@ export function installRecentSearches(document, get, capture, apply) {
     if (toggle.disabled) toggle.disabled = false;
   }
   function choose(at) {
-    if (toggle.disabled || query.disabled) return;
+    if (toggle.disabled || get('find').disabled) return;
     close();
     if (at < 0) {
       const original = draft;
@@ -50,13 +50,14 @@ export function installRecentSearches(document, get, capture, apply) {
       status.textContent = 'Back to your search';
       return;
     }
+    const query = get('find');
     draft ??= {...capture(), start:query.selectionStart, end:query.selectionEnd, direction:query.selectionDirection};
     position = at;
     apply(entries[at]);
     status.textContent = 'Recent search ' + (at + 1) + ' of ' + entries.length;
   }
   function step(direction) {
-    if (toggle.disabled || query.disabled || (direction < 0 && !draft)) return false;
+    if (toggle.disabled || get('find').disabled || (direction < 0 && !draft)) return false;
     const original = draft ?? capture();
     let next = position + direction;
     // Skip the search already in the field. Going forward past the
@@ -66,7 +67,7 @@ export function installRecentSearches(document, get, capture, apply) {
     return true;
   }
   function open() {
-    if (toggle.disabled || query.disabled || dialog.open) return;
+    if (toggle.disabled || get('find').disabled || dialog.open) return;
     const buttons = entries.map((entry, i) => {
       const button = document.createElement('button'), text = document.createElement('bdi');
       const modes = document.createElement('small');
