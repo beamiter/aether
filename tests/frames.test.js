@@ -1205,11 +1205,12 @@ test('viewport translations clip either edge and replace the exposed dirty spans
  const rows=Array.from({length:5},(_,y)=>({wrapped:false,cells:Array.from({length:16},(_,x)=>
   x===4?cell('界',2):x===5?cell(' ',0):cell(String(y)))}));
  const base=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:16,rows}),owner);
- function scroll({reverse=false,scale=1,software=false,opts=options,paper,short=false,scattered=false,lines=1}={}){
+ function scroll({reverse=false,scale=1,software=false,opts=options,paper,short=false,scattered=false,uneven=false,lines=1}={}){
   const move={from:reverse?0:lines,to:reverse?lines:0,count:rows.length-lines-(short?1:0)};
   const edits=Array.from({length:lines},(_,i)=>{
    const index=reverse?i:move.count+i,cells=rows[index].cells.slice();
    cells[4]=cell(' ');cells[5]=cell(String.fromCharCode(65+i));
+   if(uneven&&i===1)cells[3]=cell('!');
    if(scattered&&i===0)cells[15]=cell('!');
    return {index,row:{wrapped:false,cells}};
   });
@@ -1231,9 +1232,17 @@ test('viewport translations clip either edge and replace the exposed dirty spans
  }
  for(const reverse of [false,true])for(const lines of [1,2,3,4]){
   assert.deepEqual(scroll({reverse,lines}),{copies:[[0,lines*(reverse?24:-24)]],clears:[]});
+  const high=scroll({reverse,lines,scale:2});
+  assert.equal(high.copies[0].length,8,'HiDPI keeps the bounded copy');
+  assert.deepEqual(high.clears,[],'opaque cells replace the exposed spans');
+  const paper=scroll({reverse,lines,scale:2,paper:'#112233'});
+  assert.deepEqual(paper.copies,high.copies);
+  assert.deepEqual(paper.clears,[[96,reverse?0:(5-lines)*48,48,lines*48]]);
  }
+ assert.deepEqual(scroll({paper:'#112233',lines:4,uneven:true}).clears,
+  [[48,24,24,24],[36,48,36,24],[48,72,24,48]],'wallpaper clears stop at each change of edge');
  for(const settings of [{short:true},{short:true,lines:2},{scattered:true},{scattered:true,lines:3},
-   {software:true},{scale:2},{paper:'#112233',reverse:true,lines:2},
+   {software:true},{scale:2,short:true,lines:2},{paper:'#112233',reverse:true,lines:2,software:true},
    {opts:{cursorLayer:true}},{opts:{ownedOpaqueContext:true}},{paper:'#112233'}]){
   const {copies,clears}=scroll(settings);
   assert.equal(copies[0].length,8);

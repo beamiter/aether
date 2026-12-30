@@ -1142,14 +1142,16 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   // readback-optimized surface uses different font antialiasing.
   const defaultScroll = copy && cursorLayer && options?.ownedOpaqueContext === true && mergeBackgrounds &&
     defaultInkContext(g);
-  const viewportScroll = defaultScroll && scale === 1 && paper === undefined &&
+  // One span per consecutive exposed row, with whole physical cell edges.
+  // HiDPI keeps its bounded copy but also overwrites every opaque span.
+  const viewportScroll = defaultScroll &&
     (move.from === 0 || move.to === 0) && move.count + move.from + move.to === rows.length &&
     damage.length === rows.length - move.count &&
     damage.every(({y,first,last},i) => y === (move.to ? 0 : move.count) + i &&
       first >= 0 && last <= frame.cols && rows[y].length === frame.cols);
-  if (viewportScroll) {
-    // The canvas edge clips exactly the discarded rows. Opaque backgrounds
-    // replace each exposed span without clearing the same pixels first.
+  const opaqueScroll = viewportScroll && paper === undefined;
+  if (opaqueScroll && scale === 1) {
+    // The canvas edge clips exactly the discarded rows.
     g.drawImage(canvas,0,(move.to-move.from)*rowPixels);
   } else if (copy) {
     // Even opaque backgrounds can have partial alpha where adjacent
@@ -1192,7 +1194,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
   // Raster bands already replace every pixel. Shared Canvas callers keep
   // their arbitrary-clip-compatible clear even with neutral blend properties.
-  if (!rasterized && !batched && !covered && !viewportScroll) {
+  if (!rasterized && !batched && !covered && !opaqueScroll) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
     } else if (bandRows) {
@@ -1204,9 +1206,15 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
         // The final short band can itself have several disjoint rectangles.
         i += Math.min(bandRows,frame.rows.length-y);
       }
-    } else for (const {y,first,last} of damage) {
+    } else for (let i=0; i<damage.length; i++) {
+      const {y,first,last} = damage[i];
+      // Wallpaper still needs a transparent base. Join only matching
+      // horizontal spans in the proven sequence of exposed rows.
+      if (viewportScroll) {
+        while (i+1 < damage.length && damage[i+1].first === first && damage[i+1].last === last) i++;
+      }
       const left = first * cellPixels, right = last === frame.cols ? width : last * cellPixels;
-      g.clearRect(left, y * rowPixels, right - left, rowPixels);
+      g.clearRect(left, y * rowPixels, right - left, (damage[i].y-y+1)*rowPixels);
     }
   }
   g.setTransform(scale, 0, 0, scale, 0, 0);
