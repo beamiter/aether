@@ -647,7 +647,9 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
   const capacity = GLYPH_ATLAS_COLUMNS * atlasRows;
   const slots = rentSlots(frame);
   const geometry = {slots,width:CELL_WIDTH*scale,height:CELL_HEIGHT*scale,columns:GLYPH_ATLAS_COLUMNS,atlasRows};
-  const tiles = [], keys = new Map();
+  // A small per-plan index avoids constructing a string for repeated glyphs.
+  // The low byte is only a hint. Collisions fall back to the complete key.
+  const tiles = [], keys = new Map(), lastSlot = new Uint16Array(256);
   let sampled = 0, repeated = 0, used = 0;
   const byFrequency = () => repeated > 0 && sharesGlyphColors(frame,damage)
     ? frequentGlyphPlan(frame,damage,geometry,damagedCells) : null;
@@ -655,9 +657,25 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
     const row = frame.rows[y];
     for (let x = first, limit = Math.min(last,row.length); x < limit; x++) {
       if (sampled++ === GLYPH_ATLAS_SAMPLE && repeated < GLYPH_ATLAS_SAMPLE / 4) return byFrequency();
+      const cell = row[x], span = cell.width;
+      if ((span !== 1 && span !== 2) || (cell.style & CELL_CONCEALED)) continue;
+      const code = cell.text.charCodeAt(0) & 255;
+      const cached = lastSlot[code];
+      if (cached) {
+        // Match every glyphKey field, including the wide tile's second
+        // background. The continuation must also be inside this dirty span.
+        const tile = tiles[cached-1], prior = tile.cell;
+        if (cell.text === prior.text && span === prior.width && cell.style === prior.style &&
+            cell.foreground === prior.foreground && cell.background === prior.background &&
+            cell.underline === prior.underline && cell.underline_color === prior.underline_color &&
+            (span === 1 || (x+1 < limit && row[x+1].width === 0 && row[x+1].background === tile.trailing))) {
+          slots[y*frame.cols+x] = cached;
+          repeated += span;
+          continue;
+        }
+      }
       const key = glyphKey(row,x,limit);
       if (key === undefined) continue;
-      const span = row[x].width;
       let slot = keys.get(key);
       if (slot !== undefined) repeated += span;
       else {
@@ -668,6 +686,7 @@ function planGlyphAtlas(canvas, g, frame, damage, scale, paper, defaultScroll, a
         keys.set(key,slot);
         tiles.push(glyphTile(row,x,key));
       }
+      lastSlot[code] = slot+1;
       slots[y*frame.cols+x] = slot+1;
     }
   }

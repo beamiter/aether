@@ -1728,6 +1728,47 @@ test('owned neutral background bands merge only adjacent complete spans with ide
  }
 });
 
+test('dense atlas distinguishes colliding characters, concealment, colors and decorations',()=>{
+ const owner={session:'glyphs',epoch:1,frameVersion:CHANNEL_DENSE_VERSION};
+ // A and Ł share their low byte. Reuse A with one paint field changed at a time.
+ const text='AŁAAAAAAAAAA',cols=text.length;
+ const bytes=Buffer.from(Array.from(text,(_,x)=>[
+  255,255,x===3?0:255,17,34,x===5?0:51,x===7?4:x===8?8:0,1,1,
+ ]).flat());
+ const row={wrapped:false,columns:cols,cell_bytes:bytes.toString('base64'),text,attributes:[
+  {column:9,underline:'single',underline_color:'#00ff00'},
+  {column:10,underline:'double',underline_color:'#00ff00'},
+  {column:11,underline:'double',underline_color:'#ff0000'},
+ ]};
+ const frame=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',cols,
+  stamp:{version:CHANNEL_DENSE_VERSION,session:owner.session,epoch:'1',revision:'1',layout:'1',screen:'primary',
+   resource_generation:'1',cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false},
+  rows:Array(48).fill(row),hyperlinks:[]}),owner);
+ const fast=atlasModel(),native=atlasModel();
+ native.g.drawImage=undefined;
+ paint(fast.canvas,frame,1);
+ paint(native.canvas,frame,1);
+ assert.ok(fast.draws.length>0);
+ assert.equal(native.ink(),(cols-1)*frame.rows.length,'concealed cells have no ink');
+ assert.deepEqual(fast.words(),native.words());
+});
+
+test('atlas repairs changed wide tails without reading continuation text',()=>{
+ const base=smallPaintFrame({cols:32,rows:16,cursor_visible:false});
+ const frame=revision=>({...base,revision,rows:base.rows.map(row=>row.map((cell,x)=>
+  x%2===0?{...cell,width:2,text:'界'}:
+   {width:0,background:(x+revision*2)%4===1?'#226688':'#889944'}))});
+ const fast=atlasModel(),native=atlasModel();
+ native.g.drawImage=undefined;
+ paint(fast.canvas,frame(1),1);
+ fast.draws.length=0;
+ const next=frame(2);
+ paint(fast.canvas,next,1);
+ paint(native.canvas,next,1);
+ assert.ok(fast.draws.length>0,'tail-only edits repaint both halves through the atlas');
+ assert.deepEqual(fast.words(),native.words());
+});
+
 test('opaque atlas covers full damaged runs including split-color wide glyphs',()=>{
  const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
  const frame=acceptFull(null,{...raw,rows:raw.rows.map((row,y)=>row.map((cell,x)=>({...cell,
