@@ -2134,6 +2134,7 @@ function stopTransport(){
     }
     localStream.flushActive=null;
     localStream.channel.onmessage=()=>{};
+    localStream.cancelSubscriptionWait?.();
   }
   localStream=null;
 }
@@ -2152,6 +2153,28 @@ function suspendLocalOutput(error,recoverFrame=false){
   status.textContent=`Local output stream paused: ${String(error?.message??error)}. Recover the output snapshot to continue.`;
 }
 const localPaintTime=()=>globalThis.performance?.now?.()??Date.now();
+const LOCAL_HEARTBEAT_TICK_MS=2500, LOCAL_HEARTBEAT_TIMEOUT_MS=10000;
+const LOCAL_SUBSCRIBE_TIMEOUT_MS=20000;
+function resetLocalHeartbeat(stream,now=localPaintTime()){
+  stream.lastSeen=stream.lastCheck=now;
+  stream.deferredTimeout=false;
+}
+function checkLocalHeartbeat(stream){
+  if(localStream!==stream||owner!==stream.owner||document.hidden)return;
+  const now=localPaintTime(),gap=now-stream.lastCheck;
+  stream.lastCheck=now;
+  // A delivery may precede the subscribe response. Once either has arrived
+  // the ordinary heartbeat deadline applies, even with an outstanding ACK.
+  const subscribing=!stream.ready&&stream.sequence===0n;
+  if(now-stream.lastSeen<=(subscribing?LOCAL_SUBSCRIBE_TIMEOUT_MS:LOCAL_HEARTBEAT_TIMEOUT_MS))return;
+  // A late timer can run ahead of Channel callbacks queued while WebKit was
+  // blocked. Yield one interval after a missed tick, only once per silence.
+  if(!stream.deferredTimeout&&gap>=2*LOCAL_HEARTBEAT_TICK_MS){
+    stream.deferredTimeout=true;
+    return;
+  }
+  failLocalStream(stream,new Error(subscribing?'local output subscription timed out':'no local output heartbeat'));
+}
 const LOCAL_ACTIVE_PAINT_MS=16, LOCAL_INPUT_PAINT_WINDOW_MS=48;
 let localActivePaintMs=LOCAL_ACTIVE_PAINT_MS;
 function setLocalRefreshRate(rate){
@@ -2188,8 +2211,9 @@ async function receiveLocalStream(stream,event){
     const preview=previewPainted&&event.preview?.frame?.stamp
       ?{layout:event.preview.layout,revision:event.preview.frame.stamp.revision}:null;
     recoverFrame=false;
-    if(event.frame)stream.lastActivePaint=localPaintTime();
-    stream.sequence=sequence;stream.lastSeen=Date.now();
+    stream.sequence=sequence;
+    resetLocalHeartbeat(stream);
+    if(event.frame)stream.lastActivePaint=stream.lastSeen;
     const delivered=event.frame?stream.frame:null;
     const acknowledging=invoke('ack_local_stream',{owner:stream.owner,streamId:stream.channel.id,sequence:event.sequence,revision,
       ...(preview?{preview}:{})});
@@ -2206,7 +2230,12 @@ async function receiveLocalStream(stream,event){
         persistLocalLayout(false);
     }
     await acknowledging;
-    if(stream.acknowledging===acknowledging)stream.acknowledging=null;
+    if(stream.acknowledging===acknowledging){
+      stream.acknowledging=null;
+      // Rust holds the next heartbeat until the current receipt is applied.
+      // An older ACK returning after a newer delivery proves no new progress.
+      resetLocalHeartbeat(stream);
+    }
     // A later terminal update can arrive before the preceding ACK resolves.
     // Keep decoding through continuous text output and ignore stale responses.
     if(delivered&&localStream===stream&&owner===stream.owner&&sequence>(stream.mediaSequence??0n)){
@@ -2289,7 +2318,7 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
     },50);
     return poll(onFirstPoll);
   }
-  const stream={owner,channel,openingGrid,openingPixels,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastSeen:Date.now(),lastActivePaint:0,
+  const stream={owner,channel,openingGrid,openingPixels,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastActivePaint:0,
     animation:null,paintDeadline:null,flushActive:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
@@ -2297,14 +2326,16 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
     try{return queueLocalStream(stream,decodeLocalChannelEvent(event));}
     catch(error){failLocalStream(stream,error,true);}
   };
-  timer=setInterval(()=>{
-    if(localStream===stream&&!document.hidden&&Date.now()-stream.lastSeen>10000)
-      failLocalStream(stream,new Error('no local output heartbeat'));
-  },2500);
-  try{await invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
-    frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true});}
+  resetLocalHeartbeat(stream);
+  timer=setInterval(()=>checkLocalHeartbeat(stream),LOCAL_HEARTBEAT_TICK_MS);
+  // Let callers finish if a lost subscribe reply outlives the stream.
+  const retired=new Promise(resolve=>{stream.cancelSubscriptionWait=resolve;});
+  try{await Promise.race([retired,invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
+    frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true})]);}
   catch(error){failLocalStream(stream,error);}
+  stream.cancelSubscriptionWait=null;
   if(localStream===stream){
+    if(stream.sequence===0n)resetLocalHeartbeat(stream);
     stream.ready=true;
     // The opening pane already rendered its split controls. Readiness only
     // enables three-pane preview when there are other panes to observe.
@@ -2315,7 +2346,7 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
 }
 document.addEventListener?.('visibilitychange',()=>{
   if(document.hidden)ime.reset();
-  if(localStream)localStream.lastSeen=Date.now();
+  if(localStream)resetLocalHeartbeat(localStream);
   sshPoller.onVisibilityChange({isSshBatch:Boolean(!localStream&&sshPoll&&sshPoll.owner===owner),poll});
 });
 

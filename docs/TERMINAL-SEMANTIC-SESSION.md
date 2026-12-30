@@ -76,12 +76,22 @@ canonical base64 image data. It validates the cluster, total text, grid and
 raster budgets before applying the update. Frame revision, layout,
 publication sequence and ACK use canonical positive u64 decimal strings. The
 WebView compares them at full precision and validates the attachment, sequence,
-frame and status. An established visible stream can paint an active frame in a
-microtask after 16 ms without an active paint. Startup, passive-only and more
-frequent updates wait for an animation callback. The WebView paints before
+frame and status. A visible stream can paint its first active frame or an
+overdue update in a microtask. Frequent active updates race the next animation
+callback against a display deadline. Passive-only updates wait for an
+animation callback. The WebView paints before
 sending `ack_local_stream` with the channel ID, sequence and frame revision,
-when present. An idle healthy session sends a status heartbeat. A slow view
-holds one envelope in flight.
+when present. An idle healthy session sends a status heartbeat every four
+seconds. A slow view holds one envelope in flight, which delays heartbeats
+until the ACK is applied.
+
+The visible WebView checks its monotonic clock every 2.5 seconds. It allows
+20 seconds for subscription, switching to a 10-second silence limit as soon
+as the subscription succeeds or a valid update arrives. A successful ACK
+for the latest update also restarts that limit. If the event loop missed a
+check, the first overdue timeout yields once to queued Channel callbacks.
+Continued silence pauses output and locks input until snapshot recovery.
+
 The worker keeps parsing and draining the PTY, then publishes the latest grid
 against the acknowledged base. Local tab activation, attach and recovery can
 negotiate Channel full snapshots and acknowledge their decimal revision before

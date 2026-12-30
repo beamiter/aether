@@ -1284,6 +1284,102 @@ function testChannel(){
  return class {constructor(){this.id=++number;}};
 }
 
+async function heartbeatHarness({subscribe,ack}={}){
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const events=[];
+ let receive,now=0,wallOffset=0;
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':receive=args.stream.onmessage;return subscribe?.promise;
+   case 'ack_local_stream':events.push(['ack',args.sequence,args.revision]);return ack?.(args.sequence);
+   default:throw Error(name);
+  }
+ },undefined,undefined,(_canvas,frame)=>events.push(['paint',frame.revision]),{},testChannel(),{
+  performance:{now:()=>now},Date:class extends Date{static now(){return now+wallOffset;}},
+ });
+ const opening=h.click('#open');await tick();
+ assert.equal(typeof receive,'function');
+ assert.equal(h.timers.size,1);
+ const check=[...h.timers.values()][0];
+ return {h,opening,events,
+  advance(ms=2500){now+=ms;check();},
+  jumpClock(){wallOffset+=3600000;},
+  deliver(n,paint=false){return receive({owner,kind:'update',sequence:String(n),status:channelHealth(1),
+   frame:paint?channelSnapshot({...raw,session:owner.session,revision:String(n)}):null});},
+ };
+}
+
+test('local heartbeat starts at the subscription receipt after a slow startup',async()=>{
+ const subscribe=deferred();
+ const {h,opening,advance,deliver,events}=await heartbeatHarness({subscribe});
+ for(let i=0;i<6;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ subscribe.resolve();await opening;
+ for(let i=0;i<3;i++)advance();
+ await deliver(1,true);
+ assert.deepEqual(events,[['paint','1'],['ack','1','1']]);
+ assert.equal(h.el('#input').disabled,false);
+});
+
+test('a lost local subscription times out and late IPC cannot reopen input',async()=>{
+ const subscribe=deferred();
+ const {h,opening,advance,deliver,events}=await heartbeatHarness({subscribe});
+ for(let i=0;i<9;i++)advance();
+ await opening;
+ assert.equal(h.timers.size,0);
+ assert.match(h.el('#status').textContent,/subscription timed out/);
+ subscribe.resolve();await tick();await deliver(1,true);
+ assert.deepEqual(events,[]);
+ for(const control of ['#input','#send','#resize'])assert.equal(h.el(control).disabled,true,control);
+});
+
+test('an overdue local heartbeat check yields to queued delivery once, ignoring wall-clock jumps and hidden time',async()=>{
+ const {h,opening,advance,deliver,events,jumpClock}=await heartbeatHarness();
+ await opening;
+ jumpClock();advance();
+ assert.equal(h.el('#input').disabled,false);
+ advance(18000);await deliver(1,true);
+ assert.deepEqual(events,[['paint','1'],['ack','1','1']]);
+ h.visibility(true);advance(60000);h.visibility(false);
+ for(let i=0;i<3;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ advance(18000);
+ assert.equal(h.el('#input').disabled,false);
+ advance(18000);
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+ assert.equal(h.el('#input').disabled,true);
+ await deliver(2,true);
+ assert.deepEqual(events,[['paint','1'],['ack','1','1']]);
+});
+
+test('a delivery before subscription settles starts the ordinary heartbeat timeout even when ACK hangs',async()=>{
+ const subscribe=deferred(),pending=deferred();
+ const {h,opening,advance,deliver}=await heartbeatHarness({subscribe,ack:()=>pending.promise});
+ const delivery=deliver(1,true);
+ for(let i=0;i<4;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ advance();
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+ pending.resolve();subscribe.resolve();await delivery;await opening;
+ assert.equal(h.el('#input').disabled,true);
+});
+
+test('only the latest local ACK can restart the heartbeat wait after backpressure',async()=>{
+ const first=deferred(),second=deferred();
+ const {h,opening,advance,deliver}=await heartbeatHarness({ack:n=>n==='1'?first.promise:second.promise});
+ await opening;
+ const older=deliver(1,true),latest=deliver(2);
+ for(let i=0;i<3;i++)advance();
+ second.resolve();await latest;
+ for(let i=0;i<3;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ first.resolve();await older;advance();advance();
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+ assert.equal(h.el('#input').disabled,true);
+});
+
 test('local binary cell and image delivery paints before ACK and a truncated packet pauses output',async()=>{
  const owner={session:'e'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));

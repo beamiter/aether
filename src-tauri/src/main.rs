@@ -444,7 +444,9 @@ async fn subscribe_local_shell<R: tauri::Runtime>(
     } else {
         local_sessions::FrameDelivery::Quoted
     };
-    run_bridge(shared, move |bridge| {
+    // Register the subscriber as an IPC waiter like a frame ACK. A busy PTY
+    // can otherwise reacquire the session lock on every immediate drain.
+    run_local(shared, move |bridge| {
         bridge.subscribe(owner, stream, observer, format, delivery, weak)
     })
     .await
