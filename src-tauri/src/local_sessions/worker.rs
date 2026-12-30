@@ -33,6 +33,20 @@ impl Drop for IpcWaiterGuard {
     }
 }
 
+// Give an already waiting key or ACK one turn before *each* lock attempt.
+// A pending PTY wake can return immediately from park_timeout. Sleep once,
+// without retaining the owner, then try even if more IPC calls have arrived.
+fn phase_owner<T>(
+    owner: &Weak<T>,
+    waiters: &AtomicUsize,
+    pause: impl FnOnce(Duration),
+) -> Option<Arc<T>> {
+    if waiters.load(Ordering::Relaxed) != 0 {
+        pause(LOCK_RETRY_FAST);
+    }
+    owner.upgrade()
+}
+
 pub(super) struct LocalWorker(Thread);
 
 impl LocalWorker {
@@ -41,13 +55,14 @@ impl LocalWorker {
             .name("aether-local-terminal".into())
             .spawn(move || {
                 let mut contended: u8 = 0;
+                let next_phase = || phase_owner(&owner, &IPC_WAITERS, thread::sleep);
                 loop {
                     // Do not keep the app owner alive across a sleep, nor queue
                     // for the lock behind a foreground IPC operation.
                     // Phase 1: keep lock hold minimal and deliver frames before
                     // background journaling/notifications/history bookkeeping.
                     let (mut wait, delivery, ran_delivery) = {
-                        let Some(owner) = owner.upgrade() else { break };
+                        let Some(owner) = next_phase() else { break };
                         let result = match owner.try_lock() {
                             Ok(mut local) => {
                                 contended = 0;
@@ -73,7 +88,7 @@ impl LocalWorker {
                     // Phase 2: run bookkeeping off the critical delivery path
                     // without blocking foreground IPC callers waiting on the mutex.
                     if ran_delivery {
-                        let Some(owner) = owner.upgrade() else { break };
+                        let Some(owner) = next_phase() else { break };
                         let bookkeeping_wait = match owner.try_lock() {
                             Ok(mut local) => local.pump_bookkeeping(),
                             Err(TryLockError::WouldBlock) => Some(TICK),
@@ -82,17 +97,7 @@ impl LocalWorker {
                         wait = wait.into_iter().chain(bookkeeping_wait).min();
                     }
                     match wait {
-                        // A yield can resume on this CPU before a woken IPC
-                        // thread runs. Repeated try_lock wins would then delay
-                        // keys and frame ACKs for many PTY reads. Only on a
-                        // contended immediate retry, leave one short interval
-                        // for the waiter. Unlike park_timeout, sleep cannot
-                        // consume a pending PTY wake and immediately re-enter.
-                        Some(delay) if delay.is_zero() => {
-                            if IPC_WAITERS.load(Ordering::Relaxed) > 0 {
-                                thread::sleep(LOCK_RETRY_FAST);
-                            }
-                        }
+                        Some(delay) if delay.is_zero() => {}
                         Some(delay) => thread::park_timeout(delay),
                         None => thread::park(),
                     }
@@ -127,5 +132,39 @@ impl Drop for LocalWorker {
         // A parked thread must see its Weak owner disappear without waiting
         // for another IPC call or retaining any PTY lifecycle authority.
         self.wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreground_can_enter_between_worker_phases_without_starving_the_worker() {
+        let local = Arc::new(Mutex::new(Vec::new()));
+        let owner = Arc::downgrade(&local);
+        let waiters = AtomicUsize::new(0);
+        let delivery = phase_owner(&owner, &waiters, |_| panic!("idle worker paused")).unwrap();
+        delivery.try_lock().unwrap().push("frame");
+        drop(delivery);
+
+        waiters.store(2, Ordering::Relaxed);
+        let bookkeeping = phase_owner(&owner, &waiters, |delay| {
+            assert_eq!(delay, LOCK_RETRY_FAST);
+            local.try_lock().unwrap().push("key");
+            // Another waiter remains. The worker still gets a lock attempt.
+            waiters.fetch_sub(1, Ordering::Relaxed);
+        })
+        .unwrap();
+        bookkeeping.try_lock().unwrap().push("bookkeeping");
+        assert_eq!(*local.lock().unwrap(), ["frame", "key", "bookkeeping"]);
+    }
+
+    #[test]
+    fn shutdown_during_foreground_handoff_does_not_keep_the_registry_alive() {
+        let local = Arc::new(Mutex::new(()));
+        let owner = Arc::downgrade(&local);
+        let waiters = AtomicUsize::new(1);
+        assert!(phase_owner(&owner, &waiters, |_| drop(local)).is_none());
     }
 }
