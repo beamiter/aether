@@ -461,7 +461,18 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     if (hide) display(false);
     clearQuery();
     if (restore) restorePosition();
-    else { origin = null; rows = []; }
+    else {
+      origin = null;
+      rows = [];
+      // Clearing value alone leaves native undo steps from the previous
+      // conversation in Chromium. Detach the hidden field to retire them
+      // without replacing its listeners or touching other editors.
+      const parent = query.parentNode, next = query.nextSibling;
+      if (parent) {
+        query.remove();
+        parent.insertBefore(query, next);
+      }
+    }
   }
   function locate() {
     const hit = selected;

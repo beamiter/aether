@@ -5018,3 +5018,19 @@ test('Recent recall defers to IME and only handles Alt+arrows in the search fiel
  recent.click();assert.equal(list.children.length,1);get('hide').click();assert(!dialog.open);
  assert.equal(list.children.length,0);
 });
+test('Switching conversations retires the native Find undo stack while keeping the field and listeners',()=>{
+ const entries=[message(1,'Test')];
+ const {h,get,field,recent}=recentFind(entries);
+ const bar=get('find-bar'),options=get('find-word');
+ bar.append(field,options);
+ let detached=0;
+ field.parentNode=bar;field.nextSibling=options;
+ field.remove=()=>{assert(bar.hidden);assert.equal(field.value,'');bar.removeChild(field);detached++;};
+ find(h,'Test');key(h,'Enter');key(h,'Escape');get('find-toggle').click();
+ find(h,'Test');h.api.render(view({entries,revision:2,thread_id:'one'}));
+ assert.equal(detached,0);
+ h.api.render(view({entries,revision:3,thread_id:'two'}));
+ assert.equal(detached,1);assert.equal(bar.children[0],field);assert.equal(bar.children[1],options);
+ assert(recent.disabled);get('find-toggle').click();find(h,'Test');key(h,'Enter');
+ assert(!recent.disabled);assert.equal(get('find-status').textContent,'1 / 1');
+});
