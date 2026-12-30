@@ -2134,7 +2134,7 @@ function stopTransport(){
     if(localStream.paintDeadline!==null){
       clearTimeout(localStream.paintDeadline);localStream.paintDeadline=null;
     }
-    localStream.flushActive=null;
+    localStream.flushActive=localStream.pendingPreview=null;
     localStream.channel.onmessage=()=>{};
     localStream.finishSubscriptionWait?.();
   }
@@ -2168,7 +2168,13 @@ function checkLocalHeartbeat(stream){
   // A delivery may precede the subscribe response. Once either has arrived
   // the ordinary heartbeat deadline applies, even with an outstanding ACK.
   const subscribing=!stream.ready&&stream.sequence===0n;
-  if(now-stream.lastSeen<=(subscribing?LOCAL_SUBSCRIBE_TIMEOUT_MS:LOCAL_HEARTBEAT_TIMEOUT_MS))return;
+  const timeout=subscribing?LOCAL_SUBSCRIBE_TIMEOUT_MS:LOCAL_HEARTBEAT_TIMEOUT_MS;
+  // Rust waits for the preview receipt before sending another heartbeat.
+  // Give rAF a turn, then use this visible tick if WebKit withheld it.
+  const preview=stream.pendingPreview;
+  if(preview&&(now-preview.queuedAt>=LOCAL_HEARTBEAT_TICK_MS||now-stream.lastSeen>timeout))
+    preview.flush();
+  if(now-stream.lastSeen<=timeout)return;
   // A late timer can run ahead of Channel callbacks queued while WebKit was
   // blocked. Yield one interval after a missed tick, only once per silence.
   if(!stream.deferredTimeout&&gap>=2*LOCAL_HEARTBEAT_TICK_MS){
@@ -2285,7 +2291,7 @@ function queueLocalStream(stream,event){
   const paint=()=>{
     if(stream.animation!==animation||(event.frame&&document.hidden))return;
     stream.animation=null;
-    stream.flushActive=null;
+    stream.flushActive=stream.pendingPreview=null;
     if(stream.paintDeadline!==null){
       clearTimeout(stream.paintDeadline);stream.paintDeadline=null;
     }
@@ -2296,14 +2302,15 @@ function queueLocalStream(stream,event){
   // WebKit can delay rAF until a second rendering update even when its
   // compositor can present faster. Race one bounded active deadline with rAF;
   // neither path repeats without another acknowledged output envelope.
+  const flush=()=>{
+    if(stream.animation!==animation||document.hidden)return;
+    cancelAnimationFrame(animation);
+    paint();
+  };
   if(event.frame){
-    stream.flushActive=()=>{
-      if(stream.animation!==animation||document.hidden)return;
-      cancelAnimationFrame(animation);
-      paint();
-    };
-    if(active)stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
-  }
+    stream.flushActive=flush;
+    if(active)stream.paintDeadline=setTimeout(flush,Math.ceil(remaining));
+  }else stream.pendingPreview={queuedAt:now,flush};
 }
 async function startTransport(onFirstPoll,openingGrid,openingPixels){
   if(!owner||localTransport==='recovery')return;
@@ -2325,7 +2332,7 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
     return poll(onFirstPoll);
   }
   const stream={owner,channel,openingGrid,openingPixels,frameVersion:CHANNEL_DENSE_VERSION,sequence:0n,frame:null,lastActivePaint:0,
-    animation:null,paintDeadline:null,flushActive:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
+    animation:null,paintDeadline:null,flushActive:null,pendingPreview:null,inputPaintUntil:0,inputPaintPending:false,paintQueued:false,observers:{multi:false,targets:[observerTarget(),null]},ready:false,adjusting:null};
   localStream=stream;
   stream.channel.onmessage=event=>{
     if(localStream!==stream||owner!==stream.owner)return;

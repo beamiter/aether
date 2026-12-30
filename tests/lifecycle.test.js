@@ -1871,7 +1871,7 @@ test('local Channel paints and acknowledges exact revisions, fencing a retired a
  assert.deepEqual([painted.length,sent.length],beforeDetach,'retired pending paint does not send an acknowledgement');
 });
 
-test('a passive Channel paint preserves the active frame deadline',async()=>{
+async function passiveChannelHarness(previewAck){
  const peer={session:'a'.repeat(32),epoch:1,generation:1},active={session:'b'.repeat(32),epoch:2,generation:2};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const snapshot=(owner,revision)=>channelSnapshot({...raw,session:owner.session,epoch:owner.epoch,revision});
@@ -1883,7 +1883,9 @@ test('a passive Channel paint preserves the active frame deadline',async()=>{
    case 'activate_local_tab':return {Ok:{owner:active,frame:snapshot(active,1),input_allowed:true}};
    case 'subscribe_local_shell':receivers.push(args.stream.onmessage);return null;
    case 'set_local_observer':layout=args.observer.layout;return null;
-   case 'ack_local_stream':receipts.push([args.sequence,args.revision,args.preview?.revision]);return null;
+   case 'ack_local_stream':
+    receipts.push([args.sequence,args.revision,args.preview?.revision]);
+    return args.preview?previewAck?.promise:null;
    case 'ack_shell':return null;
    default:throw Error('unexpected local IPC '+name);
   }
@@ -1893,23 +1895,64 @@ test('a passive Channel paint preserves the active frame deadline',async()=>{
   cancelAnimationFrame:handle=>animations.delete(handle),
  });
  const event=(sequence,frame,preview)=>({owner:active,kind:'update',sequence,frame,preview,status:channelHealth(2)});
- const animate=async()=>{
-  assert.equal(animations.size,1);
-  const [handle,draw]=animations.entries().next().value;
-  animations.delete(handle);draw();await tick();
- };
  await h.click('#open');await h.click('#new-local-tab');await h.click('#split-local');
  const receive=receivers[1];
  await receive(event('1',snapshot(active,1),null));
  assert.equal(animations.size,0);
+ assert.equal(h.timers.size,1);
+ const check=[...h.timers.values()][0];
+ return {h,animations,receipts,
+  advance(ms=2500){now+=ms;check();},
+  preview(delay=0){now+=delay;return receive(event('2',null,{layout,...directFrame(snapshot(peer,1))}));},
+  active:()=>receive(event('3',snapshot(active,2),null)),
+ };
+}
 
- now=20;
- await receive(event('2',null,{layout,...directFrame(snapshot(peer,1))}));
- await animate();
- now=21;
- await receive(event('3',snapshot(active,2),null));
+test('a passive Channel paint preserves the active frame deadline',async()=>{
+ const {animations,receipts,advance,preview,active}=await passiveChannelHarness();
+ advance(20);await preview();advance(1);
+ assert.equal(animations.size,1,'a fresh preview still waits for animation across a heartbeat check');
+ const [handle,draw]=animations.entries().next().value;
+ animations.delete(handle);draw();await tick();
+ await active();
  assert.equal(animations.size,0);
  assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1'],['3','2',undefined]]);
+});
+
+test('a withheld passive animation cannot block local heartbeats after visibility resumes',async()=>{
+ const {h,animations,receipts,advance,preview,active}=await passiveChannelHarness();
+ h.visibility(true);await preview();
+ const late=animations.values().next().value;
+ assert.equal(typeof late,'function');
+ advance(60000);h.visibility(false);await tick();
+ assert.deepEqual(receipts,[['1','1',undefined]],'visibility only flushes active frames immediately');
+ advance();await tick();
+ assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1']]);
+ assert.equal(animations.size,0);
+ late();await tick();await active();
+ assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1'],['3','2',undefined]]);
+ for(let i=0;i<4;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ advance();
+ assert.equal(h.el('#input').disabled,true);
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+});
+
+test('a passive preview at the heartbeat deadline gets one receipt and a hung ACK still times out',async()=>{
+ const ack=deferred();
+ const {h,animations,receipts,advance,preview}=await passiveChannelHarness(ack);
+ for(let i=0;i<4;i++)advance();
+ await preview(2499); // Arrives just before the first check past ten seconds.
+ advance(1);await tick();
+ assert.deepEqual(receipts,[['1','1',undefined],['2',null,'1']]);
+ assert.equal(animations.size,0);
+ for(let i=0;i<4;i++)advance();
+ assert.equal(h.el('#input').disabled,false);
+ advance();
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+ ack.resolve(null);await tick();
+ assert.equal(h.el('#input').disabled,true);
+ assert.equal(h.timers.size,0);
 });
 
 test('recent local input spends one prompt paint then restores Channel pacing',async()=>{
