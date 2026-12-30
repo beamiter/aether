@@ -1805,7 +1805,8 @@ fn real_pty_final_drain_releases_unclosed_hold() {
                     .contains("DRAIN")
             });
             if has_final {
-                assert!(bridge.status(epoch).unwrap().drained);
+                let status = bridge.status(epoch).unwrap();
+                assert!(status.exited && status.drained);
                 drain_published = true;
             }
             bridge.acknowledge(epoch, frame.revision).unwrap();

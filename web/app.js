@@ -1987,6 +1987,8 @@ function validateShellStatus(info,expectedEpoch){
   if(exitNotice!=null&&(typeof exitNotice!=='string'||exitNotice.length>256))throw new Error('invalid exit output notice');
   const local = owner?.session !== sshSession;
   if(local){
+    // Only an exited PTY may retire the local heartbeat after its last ACK.
+    if(info.drained&&!info.exited)throw new Error('invalid session status');
     validateChatStatus(info.chat);
     if(info.inline_agy_history!==undefined&&typeof info.inline_agy_history!=='boolean')
       throw new Error('invalid local Antigravity history state');
@@ -2281,7 +2283,7 @@ function queueLocalStream(stream,event){
     });
   }
   const paint=()=>{
-    if(stream.animation!==animation)return;
+    if(stream.animation!==animation||(event.frame&&document.hidden))return;
     stream.animation=null;
     stream.flushActive=null;
     if(stream.paintDeadline!==null){
@@ -2294,13 +2296,13 @@ function queueLocalStream(stream,event){
   // WebKit can delay rAF until a second rendering update even when its
   // compositor can present faster. Race one bounded active deadline with rAF;
   // neither path repeats without another acknowledged output envelope.
-  if(active){
+  if(event.frame){
     stream.flushActive=()=>{
       if(stream.animation!==animation||document.hidden)return;
       cancelAnimationFrame(animation);
       paint();
     };
-    stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
+    if(active)stream.paintDeadline=setTimeout(stream.flushActive,Math.ceil(remaining));
   }
 }
 async function startTransport(onFirstPoll,openingGrid,openingPixels){
@@ -2335,9 +2337,12 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
   // An acknowledged stream can outlive a lost subscribe reply. Retirement
   // releases the same wait, but never marks an obsolete attachment ready.
   const confirmedOrRetired=new Promise(resolve=>{stream.finishSubscriptionWait=resolve;});
-  try{await Promise.race([confirmedOrRetired,invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
-    frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true})]);}
-  catch(error){failLocalStream(stream,error);}
+  try{
+    const reply=await Promise.race([confirmedOrRetired,invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,
+      observer:stream.observers.targets[0],frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,
+      cellSpans:true,previewDeltas:true})]);
+    if(reply!=null)throw new Error('invalid local stream subscription');
+  }catch(error){failLocalStream(stream,error);}
   stream.finishSubscriptionWait=null;
   if(localStream===stream&&owner===stream.owner){
     if(stream.sequence===0n)resetLocalHeartbeat(stream);
@@ -2351,7 +2356,12 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
 }
 document.addEventListener?.('visibilitychange',()=>{
   if(document.hidden)ime.reset();
-  if(localStream)resetLocalHeartbeat(localStream);
+  if(localStream){
+    resetLocalHeartbeat(localStream);
+    // An active frame can arrive hidden or lose its deadline while hidden.
+    // Resume it once even if WebKit does not resume animation callbacks.
+    if(!document.hidden&&localStream.flushActive)void Promise.resolve().then(localStream.flushActive);
+  }
   sshPoller.onVisibilityChange({isSshBatch:Boolean(!localStream&&sshPoll&&sshPoll.owner===owner),poll});
 });
 

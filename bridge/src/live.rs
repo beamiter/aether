@@ -1573,10 +1573,13 @@ impl LiveBridge {
     pub fn status(&self, epoch: u32) -> Result<SessionStatus, String> {
         self.check(epoch)?;
         let session = self.session.as_ref().unwrap();
+        // The PTY leader may exit between two reads. Only report a drained
+        // stream for a snapshot that already observed the exit.
+        let exited = session.is_exited();
         Ok(SessionStatus {
             epoch,
-            exited: session.is_exited(),
-            drained: session.is_drained(),
+            exited,
+            drained: exited && session.is_drained(),
             write_error: session.write_error().map(str::to_owned),
             exit_output_notice: session
                 .exit_status()

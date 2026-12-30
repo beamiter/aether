@@ -1284,7 +1284,7 @@ function testChannel(){
  return class {constructor(){this.id=++number;}};
 }
 
-async function heartbeatHarness({subscribe,ack}={}){
+async function heartbeatHarness({subscribe,ack,animation}={}){
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const events=[];
@@ -1297,7 +1297,7 @@ async function heartbeatHarness({subscribe,ack}={}){
    default:throw Error(name);
   }
  },undefined,undefined,(_canvas,frame)=>events.push(['paint',frame.revision]),{},testChannel(),{
-  performance:{now:()=>now},Date:class extends Date{static now(){return now+wallOffset;}},
+  performance:{now:()=>now},Date:class extends Date{static now(){return now+wallOffset;}},...animation,
  });
  const opening=h.click('#open');await tick();
  assert.equal(typeof receive,'function');
@@ -1310,6 +1310,90 @@ async function heartbeatHarness({subscribe,ack}={}){
    frame:paint?channelSnapshot({...raw,session:owner.session,revision:String(n)}):null,...overrides});},
  };
 }
+
+test('a malformed local subscription reply cannot confirm a pending startup',async()=>{
+ const subscribe=deferred();
+ const {h,opening,deliver,events}=await heartbeatHarness({subscribe});
+ subscribe.resolve({accepted:false});await opening;
+ assert.match(h.el('#status').textContent,/invalid local stream subscription/);
+ assert.equal(h.timers.size,0);
+ assert.equal(h.el('#input').disabled,true);
+ await deliver(1,true);
+ assert.deepEqual(events,[]);
+});
+
+test('a confirmed local base wins over a malformed late subscription reply',async()=>{
+ const subscribe=deferred();
+ const {h,opening,deliver,events}=await heartbeatHarness({subscribe});
+ await deliver(1,true);await opening;
+ subscribe.resolve(false);await tick();await deliver(2);
+ assert.equal(h.timers.size,1);
+ assert.equal(h.el('#input').disabled,false);
+ assert.deepEqual(events,[['paint','1'],['ack','1','1'],['ack','2',null]]);
+});
+
+test('a running local shell cannot stop the heartbeat by claiming drained output',async()=>{
+ const {h,opening,deliver,events}=await heartbeatHarness();
+ await opening;
+ await deliver(1,true,{status:{...channelHealth(1),drained:true}});
+ assert.deepEqual(events,[]);
+ assert.match(h.el('#status').textContent,/invalid session status/);
+ assert.equal(h.el('#input').disabled,true);
+ assert.equal(h.timers.size,0);
+});
+
+test('an exited local shell retains the heartbeat through the final output ACK',async()=>{
+ const ack=deferred();
+ const {h,opening,deliver,events}=await heartbeatHarness({ack:n=>n==='2'?ack.promise:null});
+ await opening;
+ const status={...channelHealth(1),exited:true};
+ await deliver(1,true,{status});
+ assert.equal(h.el('#input').disabled,true);
+ assert.equal(h.timers.size,1);
+ const last=deliver(2,true,{status:{...status,drained:true}});
+ await tick();
+ assert.deepEqual(events,[['paint','1'],['ack','1','1'],['paint','2'],['ack','2','2']]);
+ assert.equal(h.timers.size,1);
+ ack.resolve(null);await last;
+ assert.equal(h.timers.size,0);
+});
+
+test('visibility resumes only pending active output when WebKit withholds animation',async()=>{
+ for(const scenario of ['hidden-arrival','expired-deadline','hidden-callback','passive']){
+  const frames=new Map(),deadlines=new Map();
+  let id=0;
+  const {h,opening,deliver,events}=await heartbeatHarness({animation:{
+   requestAnimationFrame(draw){frames.set(++id,draw);return id;},
+   cancelAnimationFrame(id){frames.delete(id);},
+   setTimeout(callback){deadlines.set(++id,callback);return id;},
+   clearTimeout(id){deadlines.delete(id);},
+  }});
+  await opening;await deliver(1,true);
+  if(scenario==='hidden-arrival')h.visibility(true);
+  if(scenario==='passive')await deliver(2,false,{preview:{layout:1}});
+  else await deliver(2,true);
+  const late=frames.values().next().value;
+  assert.equal(typeof late,'function');
+  if(scenario!=='hidden-arrival')h.visibility(true);
+  if(scenario==='expired-deadline')deadlines.values().next().value();
+  if(scenario==='hidden-callback')late();
+  await tick();
+  assert.deepEqual(events,[['paint','1'],['ack','1','1']],scenario);
+  h.visibility(false);await tick();
+  if(scenario==='passive'){
+   assert.deepEqual(events,[['paint','1'],['ack','1','1']]);
+   assert.equal(deadlines.size,0);
+   late();await tick();
+   assert.deepEqual(events.at(-1),['ack','2',null]);
+   continue;
+  }
+  assert.equal(frames.size,0,scenario);
+  assert.equal(deadlines.size,0,scenario);
+  late();await tick();
+  assert.deepEqual(events,[['paint','1'],['ack','1','1'],['paint','2'],['ack','2','2']],scenario);
+  assert.equal(h.el('#input').disabled,false);
+ }
+});
 
 test('a confirmed local frame completes startup despite a lost subscription reply',async()=>{
  const subscribe=deferred(),ack=deferred();
