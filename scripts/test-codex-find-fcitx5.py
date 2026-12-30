@@ -136,8 +136,20 @@ def session(backend, root):
             wait_for(lambda: b'@server=fcitx' in subprocess.check_output(
                 ['xprop', '-root', 'XIM_SERVERS'], timeout=3), 'Fcitx XIM')
         else:
-            wait_for(lambda: subprocess.run(['fcitx5-remote', '-n'], timeout=3,
-                                            capture_output=True).returncode == 0, 'Fcitx D-Bus')
+            # Calling fcitx5-remote before name acquisition can auto-start a
+            # second daemon. Ask the bus itself, without activating a service.
+            from gi.repository import Gio, GLib
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+            def registered():
+                if fcitx.poll() is not None:
+                    raise RuntimeError('Fcitx exited before acquiring its bus name')
+                return bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                     'org.freedesktop.DBus', 'NameHasOwner',
+                                     GLib.Variant('(s)', ('org.fcitx.Fcitx5',)), None,
+                                     Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()[0]
+
+            wait_for(registered, 'Fcitx D-Bus')
         exercise(backend)
         if fcitx.poll() is not None:
             raise RuntimeError('Fcitx exited during test')
