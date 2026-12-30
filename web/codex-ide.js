@@ -582,7 +582,7 @@ export function installCodexIde(document, invoke) {
       clearPreview();
       files.switchThread(previousThread, thread, projectChanged,
         navigation?.action === 'archive' && thread === null);
-      search.reset();
+      search.switchConversation();
       drafts.switchTo(thread, projectChanged);
       expanded.clear();
       entryCache.clear();

@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  find-ime:
+    name: Codex Find · Fcitx5 Pinyin (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [x11, wayland]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install WebKitGTK and input services
+        run: |
+          bash scripts/install-native-ci-dependencies.sh \
+            python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 dbus-daemon \
+            fcitx5 fcitx5-frontend-gtk3 fcitx5-pinyin libime-data fonts-noto-cjk \
+            xvfb xauth xdotool sway wtype
+          npm ci --ignore-scripts
+      - name: Exercise native preedit, history and focus
+        timeout-minutes: 2
+        run: /usr/bin/python3 scripts/test-codex-find-fcitx5.py "${{ matrix.backend }}"
+
   contracts:
     name: Contracts, real PTY and Linux build
     runs-on: ubuntu-24.04

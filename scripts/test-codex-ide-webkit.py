@@ -1044,12 +1044,17 @@ def exercise(html, bundle, width, height):
     print(f"PASS {width}×{height}")
 
 
-if __name__ == "__main__":
+def fixture():
     source = (ROOT / "web/index.html").read_text()
     html = re.sub(r"<script\b[^>]*></script>", "", source)
     bundle = subprocess.check_output(
         ["node_modules/.bin/esbuild", "web/codex-ide.js", "--bundle", "--global-name=codex"],
         cwd=ROOT, text=True,
     )
+    return html, bundle
+
+
+if __name__ == "__main__":
+    html, bundle = fixture()
     for dimensions in [(1080, 720), (730, 508), (360, 750)]:
         exercise(html, bundle, *dimensions)

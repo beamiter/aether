@@ -69,6 +69,11 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     } else controls();
     change(parts);
   }
+  function pagePosition() {
+    // WebKit may update activeElement before the roving tab stop catches up.
+    const active = page.findIndex(row => row.input === document.activeElement);
+    return start + (active < 0 ? Math.max(0, page.findIndex(row => row.input.tabIndex === 0)) : active);
+  }
   function activate(input) {
     for (const row of page) row.input.tabIndex = row.input === input ? 0 : -1;
   }
@@ -186,7 +191,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
   only.addEventListener('click', () => {
     if (picker.hidden || only.disabled) return;
     span = null;
-    if (!review) resume = page.find(row => row.input.tabIndex === 0)?.part.at ?? start;
+    if (!review) resume = pagePosition();
     review = review ? null : ordered();
     showPage(review ? 0 : resume);
   });
@@ -250,7 +255,7 @@ export function installExcerptChoices(document, get, source, {limit, change, war
     // position belongs to the filtered list, not the original results.
     pause() {
       if (!chosen.size) return close();
-      pausedAt = start + Math.max(0, page.findIndex(row => row.input.tabIndex === 0));
+      pausedAt = pagePosition();
       hide();
     },
     close,

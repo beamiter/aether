@@ -2055,6 +2055,11 @@ conversation, including their filters. In the search field, press
 Moving to a match saves the search in memory. **Clear recent** removes
 the list. Switching conversations or projects also clears it.
 
+After confirming an input method candidate, press `Ctrl+Z` to undo the edit
+in Find or `Ctrl+Shift+Z` to redo it. Switching conversations closes Find.
+Press `Ctrl+F` to search the new conversation with a fresh editor.
+See [Fcitx5 keyboard tests](docs/codex-find-fcitx5.md).
+
 In Find, press `Ctrl+G` or click the **#** counter. Choose **Match** to
 count every occurrence or **Message** to count each matching message once.
 If the first reply has three hits, message 2 starts at match 4. Type a

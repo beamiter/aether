@@ -85,6 +85,7 @@ function matchRange(document, block, start, end) {
 
 export function installConversationSearch(document, get, entryCache, onNavigate, resize) {
   const items = get('entries'), status = get('find-status');
+  let edited = false, pendingClear = null;
   let query = get('find'), input = bindQuery(query);
   const previous = get('find-prev'), next = get('find-next'), clear = get('find-clear');
   const scope = get('find-scope'), go = get('find-go');
@@ -120,6 +121,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     onNavigate();
   });
   function bindQuery(field) {
+    edited = false;
     return bindFilterInput(field, () => {
       if (field === query) find();
     }, () => {
@@ -459,6 +461,8 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     }
   }
   function reset(restore = false, hide = true) {
+    pendingClear?.(false);
+    const retire = !restore || input.composing;
     if (!restore) {
       recent.clear();
       bookmarks.clear();
@@ -470,15 +474,25 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
     else {
       origin = null;
       rows = [];
-      // WebKit can replay an old native undo step even after removing
-      // and reattaching a cleared field. Start with a fresh editing host.
-      if (query.parentNode) {
-        const fresh = query.cloneNode(false);
-        query.replaceWith(fresh);
-        query = fresh;
-        input = bindQuery(query);
-      }
     }
+    // Retire native undo across conversations and pending IME commits on
+    // explicit cancellation. Removal itself can dispatch blur/input.
+    if (retire && query.parentNode) {
+      const old = query;
+      query = old.cloneNode(false);
+      input = bindQuery(query);
+      old.replaceWith(query);
+    }
+  }
+  function switchConversation() {
+    const ownsFocus = () => [bar, get('find-results'), get('recent-dialog'), get('match-dialog'), get('excerpts')]
+      .some(node => node.contains?.(document.activeElement));
+    const restore = ownsFocus();
+    reset();
+    // Keep Ctrl+F in the panel without sending the next key to a draft
+    // or an action button. Respect focus moved elsewhere during teardown.
+    if (restore && !get('panel').hidden && !document.hidden && document.hasFocus?.() !== false &&
+        (document.activeElement === document.body || ownsFocus())) items.focus({preventScroll:true});
   }
   function locate() {
     const hit = selected;
@@ -524,6 +538,7 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   }
   function find() {
     if (query.value === term) { updateControls(); return; }
+    edited = true;
     if (!query.value && !savedOnly) { reset(true, false); return; }
     recent.reset();
     runQuery();
@@ -560,6 +575,24 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
       if (event.target !== query || event.key !== 'Escape') return false;
       event.preventDefault();
       return true;
+    }
+    // WebKitGTK can expose native history without binding the accelerators.
+    // Its undo manager is page-wide, so veto edits targeting another host.
+    if (event.target === query && document.activeElement === query && !bar.hidden &&
+        event.ctrlKey && !event.altKey && !event.metaKey && document.execCommand) {
+      const key = event.key.toLowerCase();
+      if (key === 'z' || (key === 'y' && !event.shiftKey)) {
+        event.preventDefault();
+        if (!edited) return true;
+        const guard = edit => {
+          if (edit.target !== query && (edit.inputType === 'historyUndo' || edit.inputType === 'historyRedo'))
+            edit.preventDefault();
+        };
+        document.addEventListener('beforeinput', guard, true);
+        try { document.execCommand(key === 'y' || event.shiftKey ? 'redo' : 'undo'); }
+        finally { document.removeEventListener('beforeinput', guard, true); }
+        return true;
+      }
     }
     if (results.keydown(event)) return true;
     if (event.altKey) {
@@ -671,12 +704,43 @@ export function installConversationSearch(document, get, entryCache, onNavigate,
   next.addEventListener('click', () => move(1));
   sensitive.addEventListener('click', () => toggleOption(sensitive));
   word.addEventListener('click', () => toggleOption(word));
-  clear.addEventListener('click', () => { reset(true, false); query.focus(); });
+  clear.addEventListener('click', () => {
+    if (!input.composing || (document.activeElement !== query && document.activeElement !== clear)) {
+      reset(true, false);
+      query.focus();
+      return;
+    }
+    // WebKitGTK finishes a preedit asynchronously on blur. Refocusing a
+    // replacement immediately can leave the next preedit without a target.
+    const old = query, fresh = old.cloneNode(false);
+    input.reset();
+    query = fresh;
+    input = bindQuery(query);
+    old.removeAttribute('id');
+    old.classList.add('sr-only');
+    old.tabIndex = -1;
+    old.after(fresh);
+    reset(true, false);
+    old.addEventListener('keydown', event => event.stopPropagation());
+    const finish = (restore = true) => {
+      if (pendingClear !== finish) return;
+      pendingClear = null;
+      clearTimeout(fallback);
+      const focused = document.activeElement;
+      old.remove();
+      if (restore && query === fresh && [old, clear, document.body].includes(focused) &&
+          !bar.hidden && !get('panel').hidden && document.hasFocus()) fresh.focus({preventScroll:true});
+    };
+    pendingClear = finish;
+    const fallback = setTimeout(finish, 180);
+    old.addEventListener('compositionend', () => queueMicrotask(finish), {once:true});
+    old.blur();
+  });
   toggle.addEventListener('click', () => bar.hidden ? open() : close());
   get('find-close').addEventListener('click', close);
   setOptions(false, false);
   updateControls();
-  return {refresh, reset, keydown, picker, excerpts, recent, visibleHit, keepVisible, hideResults, get active() { return !!compiled; },
+  return {refresh, reset, switchConversation, keydown, picker, excerpts, recent, visibleHit, keepVisible, hideResults, get active() { return !!compiled; },
     autoExpanded(node) { return autoOpened === node; },
     shift(delta) { if (origin) origin.top += delta; }};
 }

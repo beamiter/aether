@@ -5043,3 +5043,103 @@ test('Switching conversations replaces the native Find editor and ignores late i
  assert(key(h,'ArrowUp',fresh,{altKey:true}));assert.equal(fresh.value,'Test');
  assert(key(h,'ArrowDown',fresh));assert(!get('find-results').hidden);
 });
+
+test('Find cancels an unfinished edit on clear, close and conversation changes, including reentrant input',t=>{
+ for(const action of ['clear','close','switch']){
+  const entries=[message(1,'你好 中国')];
+  const {h,get,field,recent,status}=recentFind(entries);
+  const bar=get('find-bar'),fresh=new Element(),lookup=h.document.querySelector;
+  field.parentNode=bar;
+  field.cloneNode=()=>fresh;
+  field.replaceWith=node=>{
+   // Removing the editing host can synchronously finish its preedit.
+   field.value='中国';field.handlers.input({isComposing:false});
+   h.document.querySelector=s=>s==='#codex-ide-find'?node:lookup(s);
+  };
+  find(h,'你好');key(h,'Enter');
+  field.handlers.compositionstart();field.value='zhong';
+  field.handlers.compositionend({data:''});
+  if(action==='switch')h.api.render(view({entries,revision:2,thread_id:'two'}));
+  else get('find-'+action).click();
+  assert.equal(status(),'');assert.equal(recent.disabled,action==='switch');
+  assert.equal(bar.hidden,action!=='clear');
+  if(bar.hidden)get('find-toggle').click();
+  assert(fresh.focused,action);
+  fresh.value='你好';fresh.handlers.input({});
+  field.handlers.compositionstart();field.handlers.compositionend({data:''});
+  field.value='late';field.handlers.input({isComposing:false});field.handlers.keyup({});
+  field.handlers.compositionstart();field.handlers.blur();
+  t.mock.timers.tick(200);
+  assert.equal(fresh.value,'你好');assert.equal(status(),'1 / 1');assert(!get('find-next').disabled);
+  assert.equal(recent.disabled,action==='switch');
+ }
+});
+
+test('Switching Find leaves a neutral keyboard target only if it owned focus in the foreground',()=>{
+ for(const owner of ['find','find-list','recent-list','input','moved','background','hidden']){
+  const entries=[message(1,'你好')];
+  const {h,get,field}=recentFind(entries),doc=h.document;
+  doc.body=new Element();
+  get('panel').hidden=owner==='hidden';
+  doc.hasFocus=()=>owner!=='background';
+  const controls={'find-bar':field,'find-results':get('find-list'),'recent-dialog':get('recent-list')};
+  for(const [id,node] of Object.entries(controls))get(id).contains=target=>target===node;
+  doc.activeElement=['find-list','recent-list','input'].includes(owner)?get(owner):field;
+  field.parentNode=get('find-bar');field.cloneNode=()=>new Element();
+  field.replaceWith=()=>{
+   if(owner!=='input')doc.activeElement=owner==='moved'?get('threads'):doc.body;
+  };
+  h.api.render(view({entries,revision:2,thread_id:'two'}));
+  assert.equal(!!get('entries').focused,['find','find-list','recent-list'].includes(owner),owner);
+ }
+});
+
+test('Only focused Find history handles undo and redo, and native replay cannot edit the composer',()=>{
+ const {h,field,get}=recentFind([message(1,'你好')]),doc=h.document;
+ const commands=[],ctrl=(letter,extra={})=>key(h,letter,field,{ctrlKey:true,...extra});
+ doc.activeElement=field;
+ doc.removeEventListener=(event,handler,capture)=>{
+  assert(capture);assert.equal(handler,doc.handlers[event]);delete doc.handlers[event];
+ };
+ doc.execCommand=command=>{
+  commands.push(command);
+  const inputType=command==='undo'?'historyUndo':'historyRedo';
+  for(const target of [field,get('input')]){
+   let cancelled=false;
+   doc.handlers.beforeinput({target,inputType,preventDefault(){cancelled=true;}});
+   assert.equal(cancelled,target!==field);
+  }
+ };
+ assert(ctrl('z'));assert.deepEqual(commands,[]);
+ find(h,'你好');assert(ctrl('z'));assert(ctrl('Z',{shiftKey:true}));assert(ctrl('y'));
+ assert(!doc.handlers.beforeinput);
+ for(const extra of [{altKey:true},{metaKey:true},{keyCode:229},{isComposing:true}])assert(!ctrl('z',extra));
+ field.handlers.compositionstart();field.handlers.compositionend({data:''});
+ assert(!ctrl('z'));field.handlers.keyup({});
+ doc.activeElement=get('input');assert(!ctrl('z'));
+ assert(!key(h,'z',get('input'),{ctrlKey:true}));
+ assert.deepEqual(commands,['undo','redo','redo']);
+});
+
+test('Clearing live preedit retires late commits once and never reclaims focus after navigation',async t=>{
+ for(const outcome of ['commit','missing','moved','switch']){
+  const entries=[message(1,'你好')],{h,get,field,status}=recentFind(entries);
+  const doc=h.document,fresh=new Element(),lookup=doc.querySelector;
+  get('panel').hidden=false;doc.hasFocus=()=>true;doc.body=new Element();doc.activeElement=field;
+  let removals=0;
+  Object.assign(field,{cloneNode:()=>fresh,removeAttribute(){},classList:{add(){}},
+   after(node){doc.querySelector=s=>s==='#codex-ide-find'?node:lookup(s);},
+   blur(){doc.activeElement=doc.body;},remove(){removals++;}});
+  find(h,'你好');field.handlers.compositionstart();field.value='ni';
+  get('find-clear').click();assert.equal(status(),'');assert(!fresh.focused);
+  if(outcome==='moved')doc.activeElement=get('input');
+  if(outcome==='switch')h.api.render(view({entries,revision:2,thread_id:'two'}));
+  if(outcome!=='missing'){
+   field.value='迟到';field.handlers.input({});field.handlers.compositionend({data:'迟到'});
+   await settle();
+  }
+  t.mock.timers.tick(200);
+  assert.equal(removals,1);assert.equal(status(),'');assert.equal(fresh.value,'');
+  assert.equal(!!fresh.focused,['commit','missing'].includes(outcome));
+ }
+});
