@@ -193,7 +193,8 @@ impl Controls {
         }
     }
 
-    pub fn update(&self, scale: Scale) {
+    pub fn update(&self, pic: &Snapshot) {
+        let scale = pic.scale();
         // Discard partial touchpad motion across pages or a keyboard zoom.
         self.wheel.set(0.);
         let label = match scale {
@@ -214,8 +215,16 @@ impl Controls {
         }
         self.smaller
             .set_sensitive(scale != Scale::Percent(STEPS[0]));
-        self.larger
-            .set_sensitive(scale != Scale::Percent(STEPS[STEPS.len() - 1]));
+        self.update_limit(pic);
+    }
+
+    pub fn update_limit(&self, pic: &Snapshot) {
+        let can_enlarge = match pic.scale() {
+            Scale::Width => pic.area.allocated_width() < pic.dimensions().0 * 4,
+            Scale::Percent(p) => p < STEPS[STEPS.len() - 1],
+            Scale::Fit => true,
+        };
+        self.larger.set_sensitive(can_enlarge);
     }
 
     pub fn wheel(&self, event: &gdk::EventScroll) -> Option<Zoom> {
@@ -428,7 +437,21 @@ impl Snapshot {
         self.rotation.get().dimensions(self.width, self.height)
     }
 
+    // Ctrl+2 and the next transform can arrive in one frame. Resolve the
+    // actual width (including any scrollbar) and the new height before
+    // reading the scale or center. At most one height correction is needed.
+    fn settle_width(&self, scroll: &gtk::ScrolledWindow) {
+        if self.scale() == Scale::Width && self.pending.get().is_some() && scroll.is_mapped() {
+            scroll.check_resize();
+            if self.pending.get().is_some() {
+                self.area.queue_resize();
+                scroll.check_resize();
+            }
+        }
+    }
+
     pub fn rotate(&self, turn: Turn, scroll: &gtk::ScrolledWindow) {
+        self.settle_width(scroll);
         let before = self.area.size_request();
         let pending = self.pending.take();
         self.rotation.set(self.rotation.get().turned(turn));
@@ -471,6 +494,7 @@ impl Snapshot {
     }
 
     pub fn apply(&self, command: Zoom, scroll: &gtk::ScrolledWindow, pointer: Option<(f64, f64)>) {
+        self.settle_width(scroll);
         let (width, height) = self.dimensions();
         // A rapid Fit followed by + can arrive before the old,
         // oversized drawing area has been reallocated.

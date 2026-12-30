@@ -1181,7 +1181,7 @@ impl Reader {
     fn rotate_image(&self, turn: image_zoom::Turn) {
         if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
             pic.rotate(turn, &self.scroll);
-            self.zoom.update(pic.scale());
+            self.zoom.update(pic);
         }
     }
 
@@ -1192,7 +1192,7 @@ impl Reader {
     fn zoom_at(&self, command: Zoom, pointer: Option<(f64, f64)>) {
         if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
             pic.apply(command, &self.scroll, pointer);
-            self.zoom.update(pic.scale());
+            self.zoom.update(pic);
             self.mode.set_active(pic.scale() == Scale::Percent(100));
         }
     }
@@ -1233,7 +1233,16 @@ impl Reader {
                 if let Some(View::Image(previous)) = old {
                     pic.restore(&previous, center);
                 }
-                self.zoom.update(pic.scale());
+                self.zoom.update(pic);
+                // A narrow image can reach 400% simply by widening the panel.
+                let weak = Rc::downgrade(self);
+                pic.area.connect_size_allocate(move |_, _| {
+                    if let Some(reader) = weak.upgrade() {
+                        if let Some(View::Image(image)) = reader.content.borrow().as_ref() {
+                            reader.zoom.update_limit(image);
+                        }
+                    }
+                });
                 image_pointer::bind(self, pic);
                 self.scroll.add(&pic.area);
             }
