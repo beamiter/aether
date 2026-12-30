@@ -2044,6 +2044,12 @@ move between messages or Enter in the search field to step through each
 match. Esc closes the list first. Press Alt+Enter in the search field to
 keep reading at the match or Esc to return to your previous position.
 
+Choose **Recent…** in Find to reuse up to ten searches from this
+conversation, including their filters. In the search field, press
+`Alt+↑` to go back and `Alt+↓` to go forward to your unfinished input.
+Moving to a match saves the search in memory. **Clear recent** removes
+the list. Switching conversations or projects also clears it.
+
 In Find, press `Ctrl+G` or click the **#** counter. Choose **Match** to
 count every occurrence or **Message** to count each matching message once.
 If the first reply has three hits, message 2 starts at match 4. Type a
@@ -2184,7 +2190,9 @@ GTK 预览，原会话保持打开。在图片或 PDF 页按 `Ctrl++`、`Ctrl+-`
 可按档缩放预览快照（5% 至 400%）。按 `Ctrl+1` 查看 **1:1** 快照，
 点击百分比或按 `Ctrl+0` 恢复适应窗口。双击图片可放大查看，按住左键拖动可以平移，
 再次双击恢复适应窗口。按住 Ctrl 滚动滚轮时，预览尽量保留鼠标指向的位置。
-按 `R` 向右旋转 90°，按 `Shift+R` 向左旋转 90°。翻到下一张图时保留倍率和角度，
+阅读长图时按 `Ctrl+2` 或点击 **Fit**，图片会随侧栏宽度缩放，可上下滚动阅读。
+点击 **Width** 或按 `Ctrl+0` 回到整页。按 `R` 向右旋转 90°，按 `Shift+R` 向左旋转 90°。
+翻到下一张图时保留缩放模式和角度，
 原文件保持不变。在文本页用 **Wrap** 切换自动换行。
 聚焦预览后，可以用箭头按钮或 `Alt+PageUp`、`Alt+PageDown` 翻页，用 `Alt+Home`、
 `Alt+End` 跳到首页或末页。页数显示后，连续翻页会从最新目标页继续计数。
@@ -2214,8 +2222,10 @@ Ctrl and the mouse wheel to zoom the preview snapshot from 5% to 400%.
 Press `Ctrl+1` for **1:1** snapshot pixels. Click the percentage or press
 `Ctrl+0` to fit the panel. Double-click an area to zoom in, drag to pan
 and double-click again to fit. Ctrl and the mouse wheel zoom around
-the pointer. Press `R` to rotate right by 90° or `Shift+R` to rotate
-left. The next image keeps your zoom and rotation. The file stays unchanged.
+the pointer. For tall pages, press `Ctrl+2` or click **Fit** to match
+the sidebar width and scroll vertically. Click **Width** or press
+`Ctrl+0` to see the whole page again. Press `R` to rotate right by 90°
+or `Shift+R` to rotate left. The next image keeps your zoom mode and rotation. The file stays unchanged.
 On text pages, use **Wrap** to wrap long lines.
 With the preview focused, use the arrow buttons or `Alt+PageUp` and `Alt+PageDown`
 to change pages. Press `Alt+Home` or `Alt+End` for the first or last page.
