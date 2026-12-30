@@ -212,6 +212,15 @@ fn wait_notice_due(action: Action, elapsed: Duration) -> bool {
     crate::codex_document::native_open(action) && elapsed >= Duration::from_millis(600)
 }
 
+// The core's extended wait and the final dispatch must agree. HTML uses a
+// separate WebKit process, so it stays on the ordinary launch deadline.
+fn native_viewer(action: Action) -> Option<fn(&std::path::Path) -> bool> {
+    if !crate::codex_document::native_open(action) {
+        return None;
+    }
+    Some(|path| !crate::codex_document::is_html(path))
+}
+
 pub(crate) async fn try_open_count<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     sessions: &Arc<Mutex<LocalSessions>>,
@@ -268,9 +277,10 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                 }) {
                     return Ok(None);
                 }
-                let Some(mut preview) =
-                    screen(&frame).and_then(|text| Preview::begin(&text, pid, action))
-                else {
+                let Some(mut preview) = screen(&frame).and_then(|text| match native_viewer(action) {
+                    Some(viewer) => Preview::begin_with_viewer(&text, pid, action, viewer),
+                    None => Preview::begin(&text, pid, action),
+                }) else {
                     return Ok(None);
                 };
                 if !preview.capture(|row, col| cell_style(&frame, row, col)) {
@@ -410,8 +420,7 @@ pub(crate) async fn try_open_count<R: tauri::Runtime>(
                 // Core routes source files to Vim and media to the desktop.
                 // Only the original Open gesture opts into the native panel.
                 Ok(Poll::Restore(Some(Target::System(path) | Target::Vim(path, _))))
-                    if crate::codex_document::native_open(action)
-                        && !crate::codex_document::is_html(&path) =>
+                    if native_viewer(action).is_some_and(|accept| accept(&path)) =>
                 {
                     return Receipt::Document { host, owner, path };
                 }
@@ -567,6 +576,48 @@ mod burst_tests {
 mod tests {
     use super::*;
     use jterm_engine::terminal::Terminal;
+
+    #[test]
+    fn extended_wait_only_covers_files_opened_in_the_read_only_sheet() {
+        use std::path::Path;
+        for action in [
+            Action::Open,
+            Action::Click {
+                row: 0,
+                col: 2,
+                double: true,
+            },
+            Action::Click {
+                row: 9,
+                col: 4,
+                double: false,
+            },
+        ] {
+            let accepts = native_viewer(action).unwrap();
+            for file in ["code.rs", "figure.png", "book.cbz", "index.html.txt"] {
+                assert!(accepts(Path::new(file)), "{file}");
+            }
+            for file in ["site.HTML", "index.HtM", "doc.xhtml"] {
+                assert!(!accepts(Path::new(file)), "{file}");
+            }
+        }
+        for action in [
+            Action::Edit,
+            Action::EditSelection,
+            Action::Folder,
+            Action::Reference,
+            Action::Add,
+            Action::Raw,
+            Action::Quote,
+            Action::Click {
+                row: 9,
+                col: 4,
+                double: true,
+            },
+        ] {
+            assert!(native_viewer(action).is_none(), "{action:?}");
+        }
+    }
 
     #[test]
     fn wait_feedback_is_delayed_and_only_for_native_open_gestures() {

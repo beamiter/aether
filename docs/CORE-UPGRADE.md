@@ -1,5 +1,9 @@
 # Shared core upgrades
 
+## 5271d1a · 2026-12-29
+
+The session, bridge and desktop use `5271d1a4016de264b0d998c164e2b954f6a144ab`. The native read-only viewer can wait up to six seconds for Codex to confirm the path and return to the focused reader. External viewers, editing and clipboard actions keep their original deadlines.
+
 ## 147ff80 · 2026-12-28
 
 The session, bridge and desktop use `147ff80852e0f980259fd6b7aeeaee34ef7e8389` for paged terminal handoffs, shared search and history improvements. A pair of simultaneous pickers now verifies that both original provider processes survive each handoff.
