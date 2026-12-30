@@ -13,6 +13,8 @@ pub(super) enum Zoom {
     In,
     Out,
     Fit,
+    Width,
+    ToggleFit,
     Actual,
     DoubleClick,
 }
@@ -30,22 +32,67 @@ pub(super) fn shortcut(key: gdk::keys::Key, mods: gdk::ModifierType) -> Option<Z
         key::minus | key::KP_Subtract => Some(Zoom::Out),
         key::_0 | key::KP_0 => Some(Zoom::Fit),
         key::_1 | key::KP_1 => Some(Zoom::Actual),
+        key::_2 | key::KP_2 => Some(Zoom::Width),
         _ => None,
     }
 }
 
-fn step(current: f64, command: Zoom) -> Option<u16> {
-    match command {
-        Zoom::In => STEPS.iter().copied().find(|&n| f64::from(n) > current),
-        Zoom::Out => STEPS
-            .iter()
-            .rev()
-            .copied()
-            .find(|&n| f64::from(n) < current),
-        Zoom::Actual => Some(100),
-        Zoom::DoubleClick => Some(if current >= 100. { 200 } else { 100 }),
-        Zoom::Fit => None,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scale {
+    Fit,
+    Width,
+    Percent(u16),
+}
+
+impl Scale {
+    fn factor(self, w: i32, h: i32, width: i32, height: i32) -> f64 {
+        match self {
+            Self::Fit => fit(w, h, width, height),
+            Self::Width => (w as f64 / width as f64).min(4.),
+            Self::Percent(p) => f64::from(p) / 100.,
+        }
     }
+
+    fn request(self, panel: i32, width: i32, height: i32) -> (i32, i32) {
+        match self {
+            Self::Fit => (-1, -1),
+            // Only request a height. The viewport always controls our width,
+            // even when it shrinks or a scrollbar takes up part of the panel.
+            Self::Width => (-1, height_at_width(panel, width, height)),
+            Self::Percent(p) => {
+                let size = |n| (n * i32::from(p) + 99) / 100;
+                (size(width), size(height))
+            }
+        }
+    }
+
+    fn target(self, current: f64, command: Zoom) -> Self {
+        match command {
+            Zoom::In | Zoom::Out => {
+                // Compare scale factors directly. Converting the current
+                // scale back to a percentage can miss a step at 110%.
+                let mut levels = STEPS.iter().copied();
+                let step = if command == Zoom::In {
+                    levels.find(|&p| f64::from(p) / 100. > current)
+                } else {
+                    levels.rfind(|&p| f64::from(p) / 100. < current)
+                };
+                step.map_or(self, Self::Percent)
+            }
+            Zoom::Actual => Self::Percent(100),
+            Zoom::DoubleClick if self == Self::Fit => {
+                Self::Percent(if current >= 1. { 200 } else { 100 })
+            }
+            Zoom::ToggleFit if self == Self::Fit => Self::Width,
+            Zoom::Width => Self::Width,
+            Zoom::DoubleClick | Zoom::ToggleFit | Zoom::Fit => Self::Fit,
+        }
+    }
+}
+
+fn height_at_width(panel: i32, width: i32, height: i32) -> i32 {
+    // Round up so that the last row of the image is reachable.
+    (panel.clamp(1, width * 4) * height + width - 1) / width
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +179,6 @@ impl Controls {
         let smaller = action("zoom-out-symbolic", "Zoom out (Ctrl+−)");
         let larger = action("zoom-in-symbolic", "Zoom in (Ctrl++)");
         let reset = gtk::Button::with_label("Fit");
-        reset.set_tooltip_text(Some("Fit to panel (Ctrl+0) · Drag the image to pan"));
         for button in [&smaller, &reset, &larger] {
             button.set_focus_on_click(false);
             bar.pack_start(button, false, false, 0);
@@ -147,20 +193,29 @@ impl Controls {
         }
     }
 
-    pub fn update(&self, percent: Option<u16>) {
+    pub fn update(&self, scale: Scale) {
         // Discard partial touchpad motion across pages or a keyboard zoom.
         self.wheel.set(0.);
-        self.reset
-            .set_label(&percent.map_or_else(|| "Fit".into(), |p| format!("{p}%")));
+        let label = match scale {
+            Scale::Fit => "Fit".into(),
+            Scale::Width => "Width".into(),
+            Scale::Percent(p) => format!("{p}%"),
+        };
+        self.reset.set_label(&label);
+        self.reset.set_tooltip_text(Some(if scale == Scale::Fit {
+            "Fit to width (Ctrl+2) · Scroll to read tall pages"
+        } else {
+            "Fit to panel (Ctrl+0) · Fit to width (Ctrl+2)"
+        }));
         // Reserve room for three digits so the minus button stays under
         // the pointer as the value crosses 100% or leaves Fit.
         if let Some(label) = self.reset.child().and_downcast::<gtk::Label>() {
             label.set_width_chars(5);
         }
-        self.reset.set_sensitive(percent.is_some());
         self.smaller
-            .set_sensitive(percent != STEPS.first().copied());
-        self.larger.set_sensitive(percent != STEPS.last().copied());
+            .set_sensitive(scale != Scale::Percent(STEPS[0]));
+        self.larger
+            .set_sensitive(scale != Scale::Percent(STEPS[STEPS.len() - 1]));
     }
 
     pub fn wheel(&self, event: &gdk::EventScroll) -> Option<Zoom> {
@@ -194,7 +249,7 @@ pub(super) struct Snapshot {
     width: i32,
     height: i32,
     rotation: Rc<Cell<Rotation>>,
-    percent: Rc<Cell<Option<u16>>>,
+    scale: Rc<Cell<Scale>>,
     pending: Rc<Cell<Option<Anchor>>>,
 }
 
@@ -239,7 +294,7 @@ impl Anchor {
         // Use the same rounded margins as the Cairo drawing code. Empty
         // space outside the image falls back to centered zoom.
         let axis = |p: f64, extent: f64, size: f64, start: f64, visible: f64| {
-            let image = (p - ((extent - size) / 2.).floor()) / size;
+            let image = (p - margin(extent, size)) / size;
             let viewport = (p - start) / visible;
             ((0.0..=1.0).contains(&image) && (0.0..=1.0).contains(&viewport))
                 .then_some((image, viewport))
@@ -251,6 +306,12 @@ impl Anchor {
             viewport: (u, v),
         })
     }
+}
+
+// Avoid shifting an edge by one pixel when width * scale overshoots
+// the integer canvas width by a floating point rounding error.
+fn margin(extent: f64, size: f64) -> f64 {
+    ((extent - size).max(0.) / 2.).floor()
 }
 
 fn center(adj: &gtk::Adjustment) -> f64 {
@@ -280,19 +341,17 @@ impl Snapshot {
         // could not create a Cairo surface for this display.
         let source = pixels.create_surface(1, None::<&gdk::Window>).ok_or(pixels);
         let area = gtk::DrawingArea::new();
-        let percent = Rc::new(Cell::new(None::<u16>));
-        let zoom = percent.clone();
+        let scale = Rc::new(Cell::new(Scale::Fit));
+        let zoom = scale.clone();
         let rotation = Rc::new(Cell::new(Rotation::default()));
         let angle = rotation.clone();
         area.connect_draw(move |area, cr| {
             let (w, h) = (area.allocated_width(), area.allocated_height());
             let (rw, rh) = angle.get().dimensions(width, height);
-            let scale = zoom
-                .get()
-                .map_or_else(|| fit(w, h, rw, rh), |p| f64::from(p) / 100.);
+            let scale = zoom.get().factor(w, h, rw, rh);
             cr.translate(
-                ((w as f64 - rw as f64 * scale) / 2.).floor(),
-                ((h as f64 - rh as f64 * scale) / 2.).floor(),
+                margin(w as f64, rw as f64 * scale),
+                margin(h as f64, rh as f64 * scale),
             );
             cr.scale(scale, scale);
             cr.transform(angle.get().matrix(width, height));
@@ -310,12 +369,43 @@ impl Snapshot {
         // of zoom keys before that allocation shares the same focal point.
         let pending = Rc::new(Cell::new(None::<Anchor>));
         let anchor = pending.clone();
+        let sizing = scale.clone();
+        let angle = rotation.clone();
         area.connect_size_allocate(move |area, _| {
-            let Some(point) = anchor.take() else { return };
             let Some(port) = area.parent().and_downcast::<gtk::Viewport>() else {
                 return;
             };
-            if let (Some(x), Some(y)) = (port.hadjustment(), port.vadjustment()) {
+            let (Some(x), Some(y)) = (port.hadjustment(), port.vadjustment()) else {
+                return;
+            };
+            if sizing.get() == Scale::Width {
+                let (rw, rh) = angle.get().dimensions(width, height);
+                let height = height_at_width(area.allocated_width(), rw, rh);
+                if area.height_request() != height {
+                    if anchor.get().is_none() {
+                        // Keep the top and bottom pinned when already there.
+                        let focus = if y.value() == 0. {
+                            0.
+                        } else if y.value() + y.page_size() >= y.upper() {
+                            1.
+                        } else {
+                            center(&y)
+                        };
+                        anchor.set(Some(Anchor::centered((0.5, focus))));
+                    }
+                    area.set_height_request(height);
+                    // GTK ignores a resize queued during allocation. Schedule
+                    // the new height for the next layout, after this pass.
+                    let weak = area.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(area) = weak.upgrade() {
+                            area.queue_resize();
+                        }
+                    });
+                    return;
+                }
+            }
+            if let Some(point) = anchor.take() {
                 point.place(&x, &y);
             }
         });
@@ -325,13 +415,13 @@ impl Snapshot {
             width,
             height,
             rotation,
-            percent,
+            scale,
             pending,
         }
     }
 
-    pub fn percent(&self) -> Option<u16> {
-        self.percent.get()
+    pub fn scale(&self) -> Scale {
+        self.scale.get()
     }
 
     fn dimensions(&self) -> (i32, i32) {
@@ -342,8 +432,8 @@ impl Snapshot {
         let before = self.area.size_request();
         let pending = self.pending.take();
         self.rotation.set(self.rotation.get().turned(turn));
-        self.set(self.percent());
-        if self.percent().is_none() {
+        self.set(self.scale(), scroll.hadjustment().page_size() as i32);
+        if self.scale() == Scale::Fit {
             return;
         }
         let mut point = pending.unwrap_or_else(|| Anchor::centered(viewport_center(scroll)));
@@ -356,60 +446,50 @@ impl Snapshot {
         }
     }
 
-    pub fn set(&self, percent: Option<u16>) {
+    pub fn set(&self, scale: Scale, panel: i32) {
         // Any transform invalidates the drag origin, even if the canvas
         // keeps its size (for example, rotating a square snapshot).
         self.drag.finish(&self.area);
-        self.percent.set(percent);
-        let size = |n: i32| percent.map_or(-1, |p| (n * i32::from(p) + 99) / 100);
+        self.scale.set(scale);
         let (width, height) = self.dimensions();
-        self.area.set_size_request(size(width), size(height));
+        let (w, h) = scale.request(panel, width, height);
+        self.area.set_size_request(w, h);
         self.area.queue_draw();
     }
 
     pub fn restore(&self, previous: &Self, center: Option<(f64, f64)>) {
         self.rotation.set(previous.rotation.get());
-        if let Some(percent) = previous.percent() {
+        if previous.scale() != Scale::Fit {
             self.pending.set(center.map(|p| {
                 previous
                     .pending
                     .get()
                     .unwrap_or_else(|| Anchor::centered(p))
             }));
-            self.set(Some(percent));
+            self.set(previous.scale(), previous.area.allocated_width());
         }
     }
 
     pub fn apply(&self, command: Zoom, scroll: &gtk::ScrolledWindow, pointer: Option<(f64, f64)>) {
-        let command = if command == Zoom::DoubleClick && self.percent().is_some() {
-            Zoom::Fit
-        } else {
-            command
-        };
         let (width, height) = self.dimensions();
-        let current = self.percent().map_or_else(
-            || {
-                // A rapid Fit followed by + can arrive before the old,
-                // oversized drawing area has been reallocated.
-                let extent = |adj: gtk::Adjustment, fallback| match adj.page_size() as i32 {
-                    0 => fallback,
-                    px => px,
-                };
-                fit(
-                    extent(scroll.hadjustment(), self.area.allocated_width()),
-                    extent(scroll.vadjustment(), self.area.allocated_height()),
-                    width,
-                    height,
-                ) * 100.
-            },
-            f64::from,
-        );
-        let target = step(current, command);
-        if (target.is_none() && command != Zoom::Fit) || self.percent() == target {
+        // A rapid Fit followed by + can arrive before the old,
+        // oversized drawing area has been reallocated.
+        let extent = |adj: gtk::Adjustment, fallback| match adj.page_size() as i32 {
+            0 => fallback,
+            px => px,
+        };
+        let panel = extent(scroll.hadjustment(), self.area.allocated_width());
+        let visible = extent(scroll.vadjustment(), self.area.allocated_height());
+        let current = self.scale().factor(panel, visible, width, height);
+        let target = self.scale().target(current, command);
+        if self.scale() == target {
             return;
         }
-        if command == Zoom::Fit {
+        if target == Scale::Fit {
             self.pending.set(Some(Anchor::centered((0.5, 0.5))));
+        } else if target == Scale::Width && self.scale() == Scale::Fit {
+            // Start a tall page at the top, not halfway down.
+            self.pending.set(Some(Anchor::centered((0.5, 0.))));
         } else if self.pending.get().is_none() {
             let anchor = pointer
                 .and_then(|point| {
@@ -417,10 +497,7 @@ impl Snapshot {
                     Anchor::at_pointer(
                         point,
                         (x.upper(), y.upper()),
-                        (
-                            width as f64 * current / 100.,
-                            height as f64 * current / 100.,
-                        ),
+                        (width as f64 * current, height as f64 * current),
                         (x.value(), y.value()),
                         (x.page_size(), y.page_size()),
                     )
@@ -428,7 +505,15 @@ impl Snapshot {
                 .unwrap_or_else(|| Anchor::centered(viewport_center(scroll)));
             self.pending.set(Some(anchor));
         }
-        self.set(target);
+        // A non-overlay scrollbar consumes width. Letting it disappear when
+        // the narrower page fits would make the taller page bring it back
+        // every other frame. Reserve the gutter only in Width mode.
+        scroll.set_vscrollbar_policy(if target == Scale::Width {
+            gtk::PolicyType::Always
+        } else {
+            gtk::PolicyType::Automatic
+        });
+        self.set(target, panel);
     }
 }
 
@@ -487,17 +572,42 @@ mod tests {
     fn fit_is_bounded_and_steps_start_at_the_actual_fit_scale() {
         assert_eq!(fit(840, 720, 300, 280), 1.);
         assert_eq!(fit(320, 400, 640, 900), 400. / 900.);
-        let current = fit(320, 400, 640, 900) * 100.;
-        assert_eq!(step(current, Zoom::In), Some(50));
-        assert_eq!(step(current, Zoom::Out), Some(33));
-        assert_eq!(step(400., Zoom::In), None);
-        assert_eq!(step(5., Zoom::Out), None);
-        assert_eq!(step(400., Zoom::Actual), Some(100));
-        assert_eq!(step(100., Zoom::Fit), None);
+        let current = fit(320, 400, 640, 900);
+        use Scale::{Fit, Percent, Width};
+        assert_eq!(Fit.target(current, Zoom::In), Percent(50));
+        assert_eq!(Fit.target(current, Zoom::Out), Percent(33));
+        assert_eq!(Percent(400).target(4.0, Zoom::In), Percent(400));
+        assert_eq!(Percent(5).target(0.05, Zoom::Out), Percent(5));
+        assert_eq!(Percent(400).target(4.0, Zoom::Actual), Percent(100));
+        assert_eq!(Percent(100).target(1.0, Zoom::Fit), Fit);
         for pair in STEPS.windows(2) {
-            assert_eq!(step(pair[0].into(), Zoom::In), Some(pair[1]));
-            assert_eq!(step(pair[1].into(), Zoom::Out), Some(pair[0]));
+            assert_eq!(
+                Width.target(f64::from(pair[0]) / 100., Zoom::In),
+                Percent(pair[1])
+            );
+            assert_eq!(
+                Width.target(f64::from(pair[1]) / 100., Zoom::Out),
+                Percent(pair[0])
+            );
         }
+    }
+
+    #[test]
+    fn fit_width_tracks_the_viewport_and_never_requests_horizontal_space() {
+        use Scale::{Fit, Percent, Width};
+        assert_eq!(Fit.target(0.35, Zoom::ToggleFit), Width);
+        assert_eq!(Width.target(0.5, Zoom::ToggleFit), Fit);
+        assert_eq!(Width.target(0.5, Zoom::DoubleClick), Fit);
+        assert_eq!(Percent(150).target(1.5, Zoom::Width), Width);
+        assert_eq!(Width.request(300, 601, 1440), (-1, 719));
+        assert_eq!(Width.request(300, 32, 96), (-1, 384));
+        assert_eq!(Width.factor(300, 90, 32, 96), 4.);
+        assert_eq!(Width.factor(300, 90, 600, 1440), 0.5);
+        assert_eq!(Width.target(0.5, Zoom::Out), Percent(33));
+        let current = Width.factor(330, 150, 300, 1000);
+        assert_eq!(Width.target(current, Zoom::Out), Percent(100));
+        assert_eq!(Width.target(0.5, Zoom::In), Percent(67));
+        assert_eq!(margin(300., 300.00000000000006), 0.);
     }
 
     #[test]
@@ -528,8 +638,14 @@ mod tests {
         assert!(locate((80., 109.)).is_none());
         assert!(locate((80., 291.)).is_none());
         assert!(Anchor::at_pointer((0., 0.), (1., 1.), (1., 1.), (0., 0.), (0., 0.)).is_none());
-        assert_eq!(step(33., Zoom::DoubleClick), Some(100));
-        assert_eq!(step(100., Zoom::DoubleClick), Some(200));
+        assert_eq!(
+            Scale::Fit.target(0.33, Zoom::DoubleClick),
+            Scale::Percent(100)
+        );
+        assert_eq!(
+            Scale::Fit.target(1.0, Zoom::DoubleClick),
+            Scale::Percent(200)
+        );
     }
 
     #[test]
@@ -543,6 +659,8 @@ mod tests {
             (key::KP_Subtract, Zoom::Out),
             (key::_0, Zoom::Fit),
             (key::KP_1, Zoom::Actual),
+            (key::_2, Zoom::Width),
+            (key::KP_2, Zoom::Width),
         ] {
             assert_eq!(shortcut(key, ctrl), Some(cmd));
             assert_eq!(shortcut(key, Mods::empty()), None);

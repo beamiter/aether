@@ -17,7 +17,7 @@ use tauri::Manager;
 mod image_pointer;
 mod image_zoom;
 mod line_numbers;
-use image_zoom::Zoom;
+use image_zoom::{Scale, Zoom};
 
 const PANEL: &str = "aether-codex-document";
 
@@ -612,7 +612,7 @@ impl Reader {
             if let Some(reader) = weak.upgrade() {
                 let active = button.is_active();
                 match reader.content.borrow().as_ref() {
-                    Some(View::Image(pic)) if active != (pic.percent() == Some(100)) => {
+                    Some(View::Image(pic)) if active != (pic.scale() == Scale::Percent(100)) => {
                         reader.zoom_image(if active { Zoom::Actual } else { Zoom::Fit });
                     }
                     Some(View::Text(view)) => set_wrap(view, active),
@@ -630,7 +630,7 @@ impl Reader {
         for (button, zoom) in [
             (&reader.zoom.smaller, Zoom::Out),
             (&reader.zoom.larger, Zoom::In),
-            (&reader.zoom.reset, Zoom::Fit),
+            (&reader.zoom.reset, Zoom::ToggleFit),
         ] {
             let weak = Rc::downgrade(&reader);
             button.connect_clicked(move |_| {
@@ -1181,7 +1181,7 @@ impl Reader {
     fn rotate_image(&self, turn: image_zoom::Turn) {
         if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
             pic.rotate(turn, &self.scroll);
-            self.zoom.update(pic.percent());
+            self.zoom.update(pic.scale());
         }
     }
 
@@ -1192,8 +1192,8 @@ impl Reader {
     fn zoom_at(&self, command: Zoom, pointer: Option<(f64, f64)>) {
         if let Some(View::Image(pic)) = self.content.borrow().as_ref() {
             pic.apply(command, &self.scroll, pointer);
-            self.zoom.update(pic.percent());
-            self.mode.set_active(pic.percent() == Some(100));
+            self.zoom.update(pic.scale());
+            self.mode.set_active(pic.scale() == Scale::Percent(100));
         }
     }
 
@@ -1214,7 +1214,7 @@ impl Reader {
         }
         self.mode.set_label(if image { "1:1" } else { "Wrap" });
         self.mode.set_tooltip_text(Some(if image {
-            "Snapshot pixels (Ctrl+1) / fit to panel (Ctrl+0)\nDouble-click to zoom or fit · Drag to pan · Ctrl+wheel to zoom here"
+            "Snapshot pixels (Ctrl+1) / fit to width (Ctrl+2) / fit to panel (Ctrl+0)\nDouble-click to zoom or fit · Drag to pan · Ctrl+wheel to zoom here"
         } else {
             "Wrap long lines"
         }));
@@ -1223,6 +1223,8 @@ impl Reader {
         self.zoom.rotate.set_visible(image);
         match &view {
             View::Text(widget) => {
+                self.scroll
+                    .set_vscrollbar_policy(gtk::PolicyType::Automatic);
                 set_wrap(widget, self.mode.is_active());
                 line_numbers::set_visible(widget, self.numbers.is_active());
                 self.scroll.add(widget);
@@ -1231,7 +1233,7 @@ impl Reader {
                 if let Some(View::Image(previous)) = old {
                     pic.restore(&previous, center);
                 }
-                self.zoom.update(pic.percent());
+                self.zoom.update(pic.scale());
                 image_pointer::bind(self, pic);
                 self.scroll.add(&pic.area);
             }
@@ -1631,13 +1633,13 @@ mod tests {
             rgba: vec![255; 128],
         });
         let View::Image(pic) = &image else { panic!() };
-        pic.set(Some(100));
+        pic.set(Scale::Percent(100), 4);
         assert_eq!(pic.area.size_request(), (8, 4));
-        pic.set(Some(125));
+        pic.set(Scale::Percent(125), 4);
         assert_eq!(pic.area.size_request(), (10, 5));
-        pic.set(Some(5));
+        pic.set(Scale::Percent(5), 4);
         assert_eq!(pic.area.size_request(), (1, 1));
-        pic.set(None);
+        pic.set(Scale::Fit, 4);
         assert_eq!(pic.area.size_request(), (-1, -1));
 
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -1646,14 +1648,14 @@ mod tests {
         pic.apply(Zoom::Actual, &scroll, None);
         pic.apply(Zoom::Fit, &scroll, None);
         pic.apply(Zoom::In, &scroll, None);
-        assert_eq!(pic.percent(), Some(67));
+        assert_eq!(pic.scale(), Scale::Percent(67));
         pic.apply(Zoom::Fit, &scroll, None);
         pic.apply(Zoom::Out, &scroll, None);
-        assert_eq!(pic.percent(), Some(33));
+        assert_eq!(pic.scale(), Scale::Percent(33));
         pic.apply(Zoom::DoubleClick, &scroll, None);
-        assert_eq!(pic.percent(), None);
+        assert_eq!(pic.scale(), Scale::Fit);
         pic.apply(Zoom::DoubleClick, &scroll, None);
-        assert_eq!(pic.percent(), Some(100));
+        assert_eq!(pic.scale(), Scale::Percent(100));
         pic.rotate(image_zoom::Turn::Right, &scroll);
         assert_eq!(pic.area.size_request(), (4, 8));
         let next = image_zoom::Snapshot::new(7, 9, vec![0; 7 * 9 * 4]);
@@ -1667,8 +1669,24 @@ mod tests {
         next.apply(Zoom::Actual, &scroll, None);
         assert_eq!(next.area.size_request(), (9, 7));
 
+        // Width follows the viewport, including after a turn, rather
+        // than retaining a fixed percentage from the first image.
+        next.apply(Zoom::Width, &scroll, None);
+        assert_eq!(next.area.size_request(), (-1, 4));
+        assert_eq!(scroll.vscrollbar_policy(), gtk::PolicyType::Always);
+        next.rotate(image_zoom::Turn::Right, &scroll);
+        assert_eq!(next.area.size_request(), (-1, 6));
+        next.apply(Zoom::ToggleFit, &scroll, None);
+        assert_eq!(next.scale(), Scale::Fit);
+        assert_eq!(scroll.vscrollbar_policy(), gtk::PolicyType::Automatic);
+        next.apply(Zoom::ToggleFit, &scroll, None);
+        assert_eq!(next.scale(), Scale::Width);
+        next.apply(Zoom::In, &scroll, None);
+        assert_eq!(next.scale(), Scale::Percent(67));
+        assert_eq!(scroll.vscrollbar_policy(), gtk::PolicyType::Automatic);
+
         let square = image_zoom::Snapshot::new(8, 8, vec![0; 8 * 8 * 4]);
-        square.set(Some(100));
+        square.set(Scale::Percent(100), 4);
         square.drag.begin(&square.area, (2., 3.));
         square.rotate(image_zoom::Turn::Right, &scroll);
         assert_eq!(square.area.size_request(), (8, 8));
