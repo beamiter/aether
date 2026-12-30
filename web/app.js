@@ -2134,7 +2134,7 @@ function stopTransport(){
     }
     localStream.flushActive=null;
     localStream.channel.onmessage=()=>{};
-    localStream.cancelSubscriptionWait?.();
+    localStream.finishSubscriptionWait?.();
   }
   localStream=null;
 }
@@ -2229,12 +2229,16 @@ async function receiveLocalStream(stream,event){
       if(localTabGeometry.get(epoch)===retry&&!protectSavedLayout&&!retainedLayoutBlocked&&!privatePane(epoch))
         persistLocalLayout(false);
     }
-    await acknowledging;
-    if(stream.acknowledging===acknowledging){
+    const reply=await acknowledging;
+    if(localStream===stream&&owner===stream.owner&&stream.sequence===sequence&&stream.acknowledging===acknowledging){
       stream.acknowledging=null;
+      if(reply!=null)throw new Error('invalid local stream acknowledgement');
       // Rust holds the next heartbeat until the current receipt is applied.
       // An older ACK returning after a newer delivery proves no new progress.
       resetLocalHeartbeat(stream);
+      // Rust accepted this owner's current channel and pending receipt. Once
+      // the active base has painted, that also confirms a lost subscribe reply.
+      if(stream.frame)stream.finishSubscriptionWait?.();
     }
     // A later terminal update can arrive before the preceding ACK resolves.
     // Keep decoding through continuous text output and ignore stale responses.
@@ -2328,13 +2332,14 @@ async function startTransport(onFirstPoll,openingGrid,openingPixels){
   };
   resetLocalHeartbeat(stream);
   timer=setInterval(()=>checkLocalHeartbeat(stream),LOCAL_HEARTBEAT_TICK_MS);
-  // Let callers finish if a lost subscribe reply outlives the stream.
-  const retired=new Promise(resolve=>{stream.cancelSubscriptionWait=resolve;});
-  try{await Promise.race([retired,invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
+  // An acknowledged stream can outlive a lost subscribe reply. Retirement
+  // releases the same wait, but never marks an obsolete attachment ready.
+  const confirmedOrRetired=new Promise(resolve=>{stream.finishSubscriptionWait=resolve;});
+  try{await Promise.race([confirmedOrRetired,invoke('subscribe_local_shell',{owner:stream.owner,stream:stream.channel,observer:stream.observers.targets[0],
     frameVersion:stream.frameVersion,directFrames:true,binaryRasters:true,binaryCells:true,cellSpans:true,previewDeltas:true})]);}
   catch(error){failLocalStream(stream,error);}
-  stream.cancelSubscriptionWait=null;
-  if(localStream===stream){
+  stream.finishSubscriptionWait=null;
+  if(localStream===stream&&owner===stream.owner){
     if(stream.sequence===0n)resetLocalHeartbeat(stream);
     stream.ready=true;
     // The opening pane already rendered its split controls. Readiness only

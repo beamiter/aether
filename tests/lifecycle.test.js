@@ -1306,10 +1306,77 @@ async function heartbeatHarness({subscribe,ack}={}){
  return {h,opening,events,
   advance(ms=2500){now+=ms;check();},
   jumpClock(){wallOffset+=3600000;},
-  deliver(n,paint=false){return receive({owner,kind:'update',sequence:String(n),status:channelHealth(1),
-   frame:paint?channelSnapshot({...raw,session:owner.session,revision:String(n)}):null});},
+  deliver(n,paint=false,overrides={}){return receive({owner,kind:'update',sequence:String(n),status:channelHealth(1),
+   frame:paint?channelSnapshot({...raw,session:owner.session,revision:String(n)}):null,...overrides});},
  };
 }
+
+test('a confirmed local frame completes startup despite a lost subscription reply',async()=>{
+ const subscribe=deferred(),ack=deferred();
+ const {h,opening,advance,deliver,events}=await heartbeatHarness({subscribe,ack:()=>ack.promise});
+ let opened=false;opening.then(()=>{opened=true;});
+ const first=deliver(1,true);await tick();
+ assert.deepEqual(events,[['paint','1'],['ack','1','1']]);
+ assert.equal(opened,false,'a painted frame with an unresolved ACK is insufficient');
+ ack.resolve(null);await first;await tick();
+ assert.equal(opened,true,'the confirmed frame must release the opening caller');
+ for(let n=2;n<=11;n++){advance(4000);await deliver(n);}
+ subscribe.reject(Error('late subscribe error'));await tick();
+ assert.equal(h.el('#input').disabled,false);
+ assert.equal(h.timers.size,1);
+ for(let i=0;i<5;i++)advance();
+ assert.match(h.el('#status').textContent,/no local output heartbeat/);
+ assert.equal(h.el('#input').disabled,true);
+});
+
+test('a superseded local ACK cannot establish readiness ahead of the latest receipt',async()=>{
+ const subscribe=deferred(),first=deferred(),second=deferred();
+ const {h,opening,deliver}=await heartbeatHarness({subscribe,ack:n=>n==='1'?first.promise:second.promise});
+ let opened=false;opening.then(()=>{opened=true;});
+ const older=deliver(1,true);await tick();
+ const latest=deliver(2);await tick();
+ first.resolve(null);await older;await tick();
+ assert.equal(opened,false);
+ second.resolve(null);await latest;await tick();
+ assert.equal(opened,true,'the current receipt confirms progress after the active snapshot');
+ subscribe.reject(Error('late subscribe error'));await tick();
+ assert.equal(h.el('#input').disabled,false);
+});
+
+test('local startup requires a validated active base and a successful ACK on the current stream',async()=>{
+ for(const overrides of [{kind:'unknown'},{frame:'{}'},{sequence:'2'},{status:{}},
+   {owner:{session:'a'.repeat(32),epoch:1,generation:2}}]){
+  const subscribe=deferred();
+  const {h,opening,deliver,events}=await heartbeatHarness({subscribe});
+  await deliver(1,true,overrides);await tick();
+  assert.deepEqual(events,[]);
+  assert.equal(h.el('#input').disabled,true);
+  assert.equal(h.timers.size,0);
+  subscribe.resolve(null);await opening;
+  assert.equal(h.el('#input').disabled,true);
+ }
+ const subscribe=deferred();
+ const {h,opening,deliver}=await heartbeatHarness({subscribe});
+ let opened=false;opening.then(()=>{opened=true;});
+ await deliver(1);await tick();
+ assert.equal(opened,false,'a status-only reply cannot stand in for the initial snapshot');
+ subscribe.reject(Error('subscription failed'));await opening;
+ assert.equal(h.el('#input').disabled,true);
+});
+
+test('a failed local startup ACK cannot mask a subscription failure or unlock input',async()=>{
+ for(const malformed of [false,true]){
+  const subscribe=deferred(),ack=deferred();
+  const {h,opening,deliver}=await heartbeatHarness({subscribe,ack:()=>ack.promise});
+  const first=deliver(1,true);await tick();
+  if(malformed)ack.resolve({accepted:false});else ack.reject(Error('wrong acknowledgement'));
+  await first;await tick();
+  assert.equal(h.el('#input').disabled,true);
+  subscribe.resolve(null);await opening;
+  assert.equal(h.el('#input').disabled,true);
+  assert.equal(h.timers.size,0);
+ }
+});
 
 test('local heartbeat starts at the subscription receipt after a slow startup',async()=>{
  const subscribe=deferred();
