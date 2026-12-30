@@ -1975,6 +1975,11 @@ and enter the eight-digit PIN. The first view is read-only.
 jwm-remote terminal serve --apps aether --allow-lan
 ```
 
+In read-only mode, tap the magnifier to freeze and search the current
+screen. Close search to resume live output. With input enabled, the phone
+counts UTF-8 bytes and lets you pin navigation keys from the keyboard menu.
+Check the target again before enabling input after a reconnect.
+
 Add `--allow-input` and confirm the exact tab on the phone to write to its
 PTY. This can run commands as the shell owner. Healthy local tabs that
 retained write permission when parked also work in the background. Explicit
