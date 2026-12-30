@@ -42,11 +42,14 @@ impl Drop for ScanPermit {
     }
 }
 
-// The capture fits in 8 MiB. Keep each row index within eight bytes even
-// with the physical row's wrap flag.
+// Keep the original physical row number in the padding beside the wrap
+// flag. After compaction, adjacent entries may be far apart in history.
+const _: () = assert!(MAX_CAPTURE_ROWS <= u16::MAX as usize + 1);
+const _: () = assert!(std::mem::size_of::<RowStart>() == 8);
 #[derive(Debug)]
 struct RowStart {
     byte: u32,
+    physical: u16,
     wrapped: bool,
 }
 
@@ -59,16 +62,18 @@ fn append_row_starts(
     // full cell offset table for the usual case of unwrapped terminal logs.
     if (0..page.row_count).all(|i| page.row(i).is_some_and(|row| !row.wrapped)) {
         let before = offsets.len();
-        let hard = |byte: usize| RowStart {
+        let hard = |index: usize, byte: usize| RowStart {
+            physical: (before + index) as u16,
             byte: byte as u32,
             wrapped: false,
         };
-        offsets.push(hard(base));
+        offsets.push(hard(0, base));
         offsets.extend(
             page.text
                 .match_indices('\n')
                 .take(page.row_count)
-                .map(|(i, _)| hard(base + i + 1)),
+                .enumerate()
+                .map(|(row, (i, _))| hard(row + 1, base + i + 1)),
         );
         if offsets.len() - before == page.row_count {
             return Ok(());
@@ -86,6 +91,7 @@ fn append_row_starts(
         bytes += byte_at_utf16(&page.text[bytes..], delta).ok_or(invalid)?;
         offsets.push(RowStart {
             byte: (base + bytes) as u32,
+            physical: offsets.len() as u16,
             wrapped: page.row(index).ok_or(invalid)?.wrapped,
         });
         units = start;
@@ -205,9 +211,8 @@ fn scan(
 }
 
 struct Source {
-    // Validate against the original snapshot even after dropping outer rows.
+    // Validate against the original snapshot even after dropping unrelated rows.
     extent: Range<u64>,
-    first_row: u64,
     revision: u64,
     text: Arc<str>,
     row_offsets: Vec<RowStart>,
@@ -217,20 +222,9 @@ struct Source {
 }
 
 impl Source {
-    // A long log can have several hits in a tiny cluster. Once the worker
-    // has found all ranges, retain only the logical lines enclosing them.
-    // Bound both the copy and the work to rebase ranges on the RPC thread.
-    fn compact(&mut self, matches: &mut [CachedMatch]) {
-        const BUDGET: usize = 64 * 1024;
-        let bytes = |text: usize, rows: &[RowStart]| text + std::mem::size_of_val(rows);
-        let original = bytes(self.text.len(), &self.row_offsets);
-        if matches.len() < 2 || original <= BUDGET || std::mem::size_of_val(matches) > BUDGET {
-            return;
-        }
-        // Starts are ordered. Ranges may overlap. Include the row after a
-        // matched hard newline and never slice through a soft wrap.
-        let start = matches[0].start;
-        let end = matches.iter().map(|m| m.end).max().unwrap();
+    // Keep complete logical lines, including the row after a hard newline
+    // at the end of a match. No hit can cross a gap between retained spans.
+    fn logical_rows(&self, start: u32, end: u32) -> Range<usize> {
         let mut first = self.row_offsets.partition_point(|row| row.byte <= start) - 1;
         while first > 0 && self.row_offsets[first - 1].wrapped {
             first -= 1;
@@ -239,29 +233,78 @@ impl Source {
         while after < self.row_offsets.len() && self.row_offsets[after - 1].wrapped {
             after += 1;
         }
-        let rows = &self.row_offsets[first..after];
-        let base = rows[0].byte;
-        let limit = self
+        first..after
+    }
+
+    fn span_bytes(&self, rows: &Range<usize>) -> Range<usize> {
+        let start = self.row_offsets[rows.start].byte as usize;
+        let end = self
             .row_offsets
-            .get(after)
+            .get(rows.end)
             .map_or(self.text.len(), |row| row.byte as usize - 1);
-        let kept = bytes(limit - base as usize, rows);
+        start..end
+    }
+
+    fn compact(&mut self, mut matches: &mut [CachedMatch]) {
+        const BUDGET: usize = 64 * 1024;
+        let original = self.text.len() + std::mem::size_of_val(&self.row_offsets[..]);
+        if matches.len() < 2 || original <= BUDGET || std::mem::size_of_val(matches) > BUDGET {
+            return;
+        }
+        // Bound row lookups on the RPC thread. Dense results still use just
+        // two lookups for their enclosing span, even for overlapping matches.
+        let mut spans: Vec<Range<usize>> = Vec::new();
+        if matches.len() > 256 {
+            let end = matches.iter().map(|m| m.end).max().unwrap();
+            spans.push(self.logical_rows(matches[0].start, end));
+        } else {
+            for hit in matches.iter() {
+                let span = self.logical_rows(hit.start, hit.end);
+                if let Some(last) = spans.last_mut().filter(|last| span.start <= last.end) {
+                    last.end = last.end.max(span.end);
+                } else {
+                    spans.push(span);
+                }
+            }
+        }
+        // Join nonadjacent spans at hard breaks only after the scan ends.
+        // The separator keeps the same trimming rules for the last row of
+        // every span. It is never searched or shown across a gap.
+        let row_count: usize = spans.iter().map(Range::len).sum();
+        let text_len = spans
+            .iter()
+            .map(|s| self.span_bytes(s).len())
+            .sum::<usize>()
+            + spans.len()
+            - 1;
+        let kept = text_len + row_count * std::mem::size_of::<RowStart>();
         if kept > BUDGET || original - kept < BUDGET {
             return;
         }
-        self.text = Arc::from(&self.text[base as usize..limit]);
-        self.row_offsets = rows
-            .iter()
-            .map(|row| RowStart {
-                byte: row.byte - base,
-                wrapped: row.wrapped,
-            })
-            .collect();
-        self.first_row += first as u64;
-        for hit in matches {
-            hit.start -= base;
-            hit.end -= base;
+        let mut text = String::with_capacity(text_len);
+        let mut rows = Vec::with_capacity(row_count);
+        for span in spans {
+            if !rows.is_empty() {
+                text.push('\n');
+            }
+            let bytes = self.span_bytes(&span);
+            let removed = (bytes.start - text.len()) as u32;
+            let count = matches.partition_point(|hit| hit.start < bytes.end as u32);
+            let (here, rest) = matches.split_at_mut(count);
+            for hit in here {
+                hit.start -= removed;
+                hit.end -= removed;
+            }
+            matches = rest;
+            rows.extend(self.row_offsets[span].iter().map(|row| RowStart {
+                byte: row.byte - removed,
+                ..*row
+            }));
+            text.push_str(&self.text[bytes]);
         }
+        debug_assert!(matches.is_empty());
+        self.text = Arc::from(text);
+        self.row_offsets = rows;
     }
 
     // Row starts are the core's copy boundaries *after* trimming. A hard
@@ -355,7 +398,6 @@ impl HistorySearch {
                 .map_err(|error| format!("Unable to start history search: {error}"))?;
             self.source = Some(Source {
                 extent: extent.clone(),
-                first_row: extent.start,
                 revision,
                 text,
                 row_offsets,
@@ -416,8 +458,13 @@ impl HistorySearch {
                 "History match exceeds its 128-row display limit. Refine the expression.".into(),
             );
         }
-        let offset = (extent.end - source.first_row) as usize - last - 1;
-        let key = (source.first_row + first as u64, row_count);
+        let physical = source.row_offsets[first].physical as u64;
+        debug_assert_eq!(
+            source.row_offsets[last].physical as u64,
+            physical + row_count as u64 - 1
+        );
+        let key = (source.extent.start + physical, row_count);
+        let offset = (extent.end - key.0) as usize - row_count;
         let text = if let Some(id) = windows.index(key) {
             Arc::clone(&windows.pages[id as usize].text)
         } else if let Some(window) = source.captured_window(first, last) {
@@ -701,6 +748,69 @@ mod tests {
     }
 
     #[test]
+    fn scattered_matches_preserve_hard_breaks_and_original_rows_after_append() {
+        let mut terminal = Terminal::new(2, 32).unwrap();
+        terminal.set_history_row_limit(4096);
+        let gap = b"ordinary output record\r\n".repeat(1200);
+        for _ in 0..2 {
+            terminal.feed("🙂 needle\r\nend\r\n".as_bytes()).unwrap();
+            terminal.feed(&gap).unwrap();
+        }
+        terminal.feed(b"needle\r\n\r\n\r\n").unwrap();
+        assert_eq!(terminal.history_rows(), 2406);
+        let mut search =
+            HistorySearch::new(Regex::new(r"needle\n").unwrap(), false, 65536).unwrap();
+        for row in [2404, 1202, 0] {
+            let HistorySearchProgress::Match(hit) = ready(&mut search, &terminal) else {
+                panic!("missing scattered result")
+            };
+            assert_eq!(hit.row_count, 2);
+            assert_eq!(hit.offset, terminal.history_rows() - row - 2);
+            assert_eq!(
+                &*hit.text,
+                if row == 2404 {
+                    "needle\n"
+                } else {
+                    "🙂 needle\nend"
+                }
+            );
+            assert_eq!(&hit.text[hit.range], "needle\n");
+            let source = search.source.as_ref().unwrap();
+            assert_eq!(source.row_offsets.len(), 6);
+            assert_eq!(&*source.text, "🙂 needle\nend\n🙂 needle\nend\nneedle\n");
+            terminal.feed(b"appended needle\r\n").unwrap();
+        }
+        assert!(matches!(
+            ready(&mut search, &terminal),
+            HistorySearchProgress::End
+        ));
+    }
+
+    #[test]
+    fn scattered_overlapping_matches_keep_soft_wraps_and_expire_on_eviction() {
+        let mut terminal = Terminal::new(2, 8).unwrap();
+        terminal.set_history_row_limit(10000);
+        terminal.feed(b"123456aaaa\r\n").unwrap();
+        terminal.feed(&b"plain\r\n".repeat(6000)).unwrap();
+        terminal.feed(b"123456aaaa\r\n\r\n").unwrap();
+        let mut search = HistorySearch::new(Regex::new("aaa").unwrap(), true, 65536).unwrap();
+        for (offset, start) in [(0, 7), (0, 6), (6002, 7)] {
+            let HistorySearchProgress::Match(hit) = ready(&mut search, &terminal) else {
+                panic!("missing wrapped result")
+            };
+            assert_eq!(hit.row_count, 2);
+            assert_eq!(hit.offset, offset);
+            assert_eq!(&*hit.text, "123456aaaa");
+            assert_eq!(hit.range, start..start + 3);
+            let source = search.source.as_ref().unwrap();
+            assert_eq!(source.row_offsets.len(), 4);
+            assert_eq!(&*source.text, "123456aaaa\n123456aaaa");
+        }
+        terminal.set_history_row_limit(6003);
+        assert!(search.step(&terminal, &SearchWindows::default()).is_err());
+    }
+
+    #[test]
     fn regex_capture_reaches_older_than1024_rows_with_core_bounded_pages() {
         let mut terminal = Terminal::new(2, 32).unwrap();
         terminal.set_history_row_limit(4096);
@@ -832,7 +942,6 @@ mod tests {
             let retained = Arc::downgrade(&text);
             search.source = Some(Source {
                 extent: terminal.history_extent(),
-                first_row: terminal.history_extent().start,
                 revision,
                 text,
                 row_offsets,
