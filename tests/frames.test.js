@@ -1727,3 +1727,34 @@ test('owned neutral background bands merge only adjacent complete spans with ide
   assert.deepEqual(b.pixels(),a.pixels());
  }
 });
+
+test('opaque atlas covers full damaged runs including split-color wide glyphs',()=>{
+ const raw=smallPaintFrame({cols:80,rows:8,cursor_visible:false});
+ const frame=acceptFull(null,{...raw,rows:raw.rows.map((row,y)=>row.map((cell,x)=>({...cell,
+  text:x%4===1?'界':x%4===2?' ':'X',width:x%4===1?2:x%4===2?0:1,
+  background:(x+y)%2?'#112233':'#445566'})))});
+ function model(){
+  const view=atlasModel(),fill=view.g.fillRect;
+  view.fills=[];
+  view.g.fillRect=(...args)=>{view.fills.push(args);fill(...args);};
+  return view;
+ }
+ for(const scale of [1,2]){
+  const fast=model(),shared=model(),options={ownedOpaqueContext:true,cursorLayer:true};
+  paint(shared.canvas,frame,scale);
+  paint(fast.canvas,frame,scale,undefined,options);
+  assert.equal(shared.fills.length,640);
+  assert.equal(fast.fills.length,0);
+  assert.deepEqual(fast.words(),shared.words());
+  const next=deltaFrom(frame,{rows:[{index:1,cells:frame.rows[0].map((cell,x)=>
+   x===40?{...cell,text:' '}:cell)}]});
+  paint(fast.canvas,next,scale,undefined,options);
+  paint(shared.canvas,next,scale);
+  assert.ok(fast.fills.length>0,'a missing tile must replace the previous glyph with a blank');
+  assert.deepEqual(fast.words(),shared.words());
+  const paper=model();
+  setTerminalPaper(paper.canvas,'#112233');
+  paint(paper.canvas,frame,scale,undefined,options);
+  assert.equal(paper.fills.length,320,'wallpaper keeps normal background painting');
+ }
+});

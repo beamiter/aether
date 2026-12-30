@@ -927,13 +927,22 @@ export function backingGeometry(rows, cols, scale = globalThis.devicePixelRatio 
   return {width, height, cssWidth, cssHeight, scale, mergeBackgrounds};
 }
 
-function paintBackgrounds(g, frame, damage, merge, paper, covered, bands) {
+function paintBackgrounds(g, frame, damage, merge, paper, covered, bands, opaqueSlots) {
   const cw = CELL_WIDTH, ch = CELL_HEIGHT;
   let backgroundSet = false, previousBackground;
   for (let index=0; index<damage.length; index++) {
     const {y,first,last} = damage[index];
     const row = frame.rows[y];
     const limit = Math.min(last,row.length);
+    // Owned, pixel-aligned atlas blits already include both backgrounds of
+    // each wide glyph. A blank, native fallback or cold slot keeps the normal
+    // background pass for this span. Wallpaper tiles can contain transparency.
+    if (opaqueSlots && limit === last) {
+      const offset = y * frame.cols;
+      let x = first;
+      while (x < last && opaqueSlots[offset+x]) x += row[x].width;
+      if (x === last) continue;
+    }
     let height = 1;
     for (let start=first; start<limit;) {
       const background = row[start].background;
@@ -1220,7 +1229,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
   g.setTransform(scale, 0, 0, scale, 0, 0);
   // A wide glyph can cover its trailing cell, so its background goes down first.
   if (!rasterized && !batched)
-    paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered,backgroundBands);
+    paintBackgrounds(g,frame,damage,mergeBackgrounds,paper,covered,backgroundBands,
+      backgroundBands && paper === undefined && canvasAtlas ? slots : null);
   if (!(rasterized && rasterized.completeInk)) {
     // Styled ink restores this actual outer alpha after each glyph. Atlas
     // textures keep their independent explicit alpha setup.
