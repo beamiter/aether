@@ -979,6 +979,33 @@ EXERCISE = r"""
   Object.assign(snapshot, {entries:[sharedChange], error:null});
   render();
   check(retryHistory.hidden && input.value === 'confidential text', 'retry survived successful history load');
+
+  // Native editing commands have their own undo stack. Clearing .value
+  // and the JavaScript history is insufficient after several replacements.
+  const editSearch = text => {
+    const field = get('find');
+    field.focus();
+    field.select();
+    check(document.execCommand('insertText', false, text) && field.value === text,
+          'native search edit failed');
+  };
+  get('find-toggle').click();
+  editSearch('路由'); editSearch('拼音'); editSearch('Cache'); editSearch('Cache log');
+  const retiredField = get('find');
+  snapshot.thread_id = 'beta';
+  render();
+  get('find-toggle').click();
+  const activeField = get('find');
+  for (const command of ['undo','undo','redo','redo']) {
+    document.execCommand(command);
+    check(!activeField.value && recent.disabled, 'native search history crossed a conversation on ' + command);
+  }
+  retiredField.dispatchEvent(new CompositionEvent('compositionstart'));
+  retiredField.value = 'late';
+  retiredField.dispatchEvent(new CompositionEvent('compositionend',{data:'late'}));
+  check(!activeField.value && !get('find-status').textContent, 'retired input changed the active query');
+  editSearch('fresh');
+  check(get('find-status').textContent === 'No matches', 'new conversation lost its search listeners');
   return JSON.stringify([innerWidth, innerHeight, entries.length]);
 })()
 """
