@@ -112,7 +112,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
  const context={directoryCopyAction,installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,installCodexHintOverlay,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){}}),
+ installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){},editing:()=>false}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){},layoutChanged(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
@@ -139,6 +139,26 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   },
   windowFocus(focused){fire(windowEvents,focused?'focus':'blur');}};
 }
+
+test('Files dialogs keep both the command palette and terminal search out of an active edit',async()=>{
+ let editing=true;
+ const h=harness(async name=>name==='open_shell'?1:undefined,undefined,undefined,undefined,{},undefined,{
+  installSshFiles:()=>({updateOwner(){},editing:()=>editing}),
+ });
+ await h.click('#open');await tick();
+ const key=letter=>{
+  const event={key:letter,code:'Key'+letter,ctrlKey:true,shiftKey:true,
+   target:{closest:selector=>selector.includes('#terminal-stage')||selector.includes('#terminal-tools')},
+   preventDefault(){this.defaultPrevented=true;}};
+  h.keydown(event);h.keyup(event);
+ };
+ const palette=h.el('#command-palette'),history=h.el('#terminal-history');
+ key('P');key('F');
+ assert.ok(!palette.open&&!history.open);
+ editing=false;
+ key('P');
+ assert.ok(palette.open);
+});
 
 test('a display scale change refreshes every passive terminal and inline history exactly once',()=>{
  const repaints=[];

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {installSnapshotSearch} from '../web/file-snapshot-search.js';
 import {indexSourceText} from '../web/file-preview-source.js';
 
-function snapshot(value) {
+function snapshot(value, defaultView) {
   const fields = new Map();
   function element() {
     const handlers = new Map();
@@ -13,12 +13,14 @@ function snapshot(value) {
       fire(type, event = {}) { handlers.get(type)?.(event); },
       focus() { document.activeElement = this; },
       select() { this.selected = true; },
+      scrollIntoView(options) { this.reveal = options; },
       replaceChildren(...nodes) { this.children = nodes; },
       set textContent(text) { this.children = [text]; },
       get textContent() { return this.children.map(child => child.textContent ?? child).join(''); },
     };
   }
   const document = {
+    ...element(), defaultView,
     createElement: element,
     getElementById(id) {
       if (!fields.has(id)) fields.set(id, element());
@@ -155,4 +157,60 @@ test('dense previews bound matches, keep a single mark and reset scroll for the 
   assert.equal(get('text').scrollTop, 0);
   assert.equal(get('find').value, '');
   assert.equal(mark(), undefined);
+});
+
+test('snapshot shortcuts reveal the field and ignore held keys through GTK modifier changes', () => {
+  const {document, key, type, get, status} = snapshot('hit\nhit');
+  function blocked(key, code, options = {}) {
+    let prevented = false;
+    document.fire('keydown', {key, code, ...options,
+      preventDefault() { prevented = true; }, stopPropagation() {}});
+    return prevented;
+  }
+  for (const [letter, code, id] of [['f','KeyF','find'], ['g','KeyG','goto-line']]) {
+    assert.ok(key('text', letter, {ctrlKey:true, code}));
+    assert.equal(document.activeElement, get(id));
+    assert.deepEqual(get(id).reveal, {block:'nearest', inline:'nearest'});
+    document.fire('keyup', {key:'Control', code:'ControlLeft'});
+    assert.ok(blocked(letter, code));
+    document.fire('keyup', {key:letter, code});
+    assert.ok(!blocked(letter, code));
+  }
+  type('find', 'hit');
+  const query = get('find');
+  query.fire('compositionstart');
+  assert.ok(!key('find', 'Process', {code:'Enter', shiftKey:true}));
+  query.fire('compositionend', {data:''});
+  assert.ok(key('find', 'f', {ctrlKey:true}), 'do not let the outer filter take over the pending commit');
+  query.fire('keyup', {isComposing:false});
+  document.fire('keyup', {key:'Shift', code:'ShiftLeft'});
+  assert.ok(blocked('Enter', 'Enter'));
+  document.fire('keyup', {key:'Enter', code:'Enter'});
+  assert.equal(status(), 'Match 1 of 2 · Line 1');
+  assert.ok(key('find', 'Enter', {code:'Enter'}));
+  assert.ok(blocked('Enter', 'Enter', {repeat:true}));
+  assert.equal(status(), 'Match 2 of 2 · Line 2');
+});
+
+test('only a held physical key is stopped before document shortcuts, even after GTK restarts preedit', () => {
+  const listeners = new Map();
+  const win = {addEventListener(name, handler) { listeners.set(name, handler); }};
+  const {get, key} = snapshot('中文', win);
+  const dispatch = (name, key, extra = {}) => {
+    let stopped = false;
+    listeners.get(name)({key, code:key, preventDefault() {}, stopPropagation() { stopped = true; }, ...extra});
+    return stopped;
+  };
+  for (const code of ['Enter', 'Escape']) {
+    assert.equal(dispatch('keydown', code), false, 'fresh document shortcut');
+    get('find').fire('compositionstart');
+    key('find', 'Process', {code, isComposing:true, shiftKey:true});
+    get('find').fire('compositionend', {data:'文'});
+    dispatch('keyup', 'Shift', {code:'ShiftLeft'});
+    assert.equal(dispatch('keydown', code), true, 'modifier change before release');
+    dispatch('keyup', code);
+    assert.equal(dispatch('keydown', code), false);
+  }
+  key('text', 'f', {code:'KeyF', ctrlKey:true});
+  assert.equal(dispatch('keydown', 'f', {code:'KeyF', ctrlKey:true}), false, 'recover a missed keyup');
 });

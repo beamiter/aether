@@ -147,7 +147,8 @@ async function files(first = page(), ...replies) {
   function key(target, key, options = {}) {
     let prevented = false;
     const panel = target === 'center-heading' ? target : 'ssh-files';
-    document.getElementById(panel).fire('keydown', {key, target: get(target),
+    const origin = target === 'center-heading' ? document.getElementById(target) : get(target);
+    document.getElementById(panel).fire('keydown', {key, target: origin,
       preventDefault() { prevented = true; }, stopPropagation() {}, ...options});
     return prevented;
   }
@@ -519,6 +520,81 @@ test('Files navigation restores keyboard focus only while the list still owns it
   assert.equal(document.activeElement, get('filter'));
 });
 
+test('Files toolbar and path navigation return to usable controls, including errors and empty folders', async () => {
+  const child = page(local, rows, {path: 'src10'});
+  const {get, document, choose} = await files(page(), child, page(), child, page(), child, page(), page(local, []));
+  document.body = {};
+  async function activate(id, target = 'entries') {
+    const button = get(id);
+    button.focus();
+    if (id === 'path') get('go').fire('submit', {preventDefault() {}});
+    else button.click();
+    document.activeElement = document.body;
+    await settle();
+    assert.equal(document.activeElement, get(target), id);
+  }
+  choose('src10');
+  for (const id of ['enter','back','forward','parent']) await activate(id);
+  get('path').value = '/outside';
+  await activate('path', 'path');
+  assert.equal(get('path').value, '/outside');
+  get('path').value = '/work/src10';
+  await activate('path');
+  await activate('home');
+  await activate('next', 'filter');
+});
+
+test('Files captures physical shortcut repeats even while a disabled list has dropped focus', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const {get, document, entries, key, actions, change} = await files(page(), pending);
+  function blocked(key, options = {}) {
+    let prevented = false;
+    document.fire('keydown', {key, code:key, ...options,
+      preventDefault() { prevented = true; }, stopPropagation() {}});
+    return prevented;
+  }
+  document.body = {};
+  entries.focus();
+  assert.equal(key('entries', 'F5', {code:'F5'}), true);
+  document.activeElement = document.body;
+  assert.ok(blocked('F5', {repeat:true}));
+  finish(page());
+  await settle();
+  assert.equal(document.activeElement, entries);
+  assert.ok(blocked('F5', {repeat:true}));
+  document.fire('keyup', {key:'F5', code:'F5'});
+  assert.ok(!blocked('F5'));
+  change('filter', 'src');
+  assert.ok(key('entries', 'f', {code:'KeyF', ctrlKey:true}));
+  document.fire('keyup', {key:'Control', code:'ControlLeft'});
+  assert.ok(blocked('f', {code:'KeyF'}));
+  document.fire('keyup', {key:'f', code:'KeyF'});
+  assert.ok(!blocked('f', {code:'KeyF'}));
+  assert.equal(get('filter').value, 'src');
+  assert.equal(actions.length, 2);
+});
+
+test('a pending Files refresh keeps shortcuts in Files and respects a newer focus choice', async () => {
+  for (const target of ['entries', 'filter', 'close']) {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const {get, document, entries, key, actions} = await files(page(), pending);
+    document.getElementById('terminal-tools').dataset.center = 'ssh-files';
+    entries.focus();
+    assert.ok(key('entries', 'F5'));
+    assert.equal(document.activeElement, document.getElementById('center-heading'));
+    assert.ok(key('center-heading', 'F5'));
+    assert.ok(key('center-heading', 'ArrowLeft', {altKey:true}));
+    if (target !== 'entries') assert.ok(key('center-heading', 'f', {ctrlKey:true}));
+    if (target === 'close') get('close').focus();
+    finish(page());
+    await settle();
+    assert.equal(document.activeElement, get(target), target);
+    assert.equal(actions.length, 2, 'no second browse while the first is pending');
+  }
+});
+
 test('Files Ctrl+F and arrow keys preserve IME and multiple selection and never activate an entry', async () => {
   const {get, key, document, change, choose, entries, selected, actions, api} = await files();
   const tools = document.getElementById('terminal-tools');
@@ -869,5 +945,303 @@ test('invalid cross-project completion cancels only the original transfer and ke
     assert.equal(h.get('paste').disabled, false);
     assert.equal(h.get('transfer').hidden, true);
     assert.equal(h.get('projects').disabled, false);
+  }
+});
+
+test('a repeated preview preserves a live search and scroll only for unchanged snapshot text', async () => {
+  const pending = Promise.withResolvers();
+  const {get, document} = await files(page(), previewReceipt('one\ntwo'), pending.promise, previewReceipt('updated'));
+  await get('preview').click();
+  const reading = get('preview').click();
+  const find = get('find'), position = get('goto-line'), text = get('text');
+  find.focus();
+  find.value = 'missing';
+  find.fire('input');
+  find.fire('compositionstart');
+  find.value = 'missingni';
+  find.fire('input', {isComposing: true});
+  position.value = '2';
+  text.scrollTop = 180;
+  pending.resolve(previewReceipt('one\ntwo'));
+  await reading;
+  assert.equal(document.activeElement, find);
+  assert.equal(find.value, 'missingni');
+  find.value = 'missing你';
+  find.fire('compositionend', {data: '你'});
+  assert.equal(get('find-status').textContent, 'No matches');
+  assert.equal(position.value, '2');
+  assert.equal(text.scrollTop, 180);
+  await get('preview').click();
+  assert.equal(find.value, '');
+  assert.equal(position.value, '');
+  assert.equal(text.scrollTop, 0);
+  assert.equal(text.textContent, 'updated');
+});
+
+test('a failed Close restores the displayed preview and its download guard', async () => {
+  const reading = Promise.withResolvers(), closing = Promise.withResolvers();
+  const {get, actions, document} = await files(page(), previewReceipt('one'), reading.promise, closing.promise,
+    downloadReceipt('two'), {kind: 'closed'});
+  await get('preview').click();
+  const refresh = get('preview').click();
+  get('close').focus();
+  get('close').click();
+  document.activeElement = document.body = {};
+  assert.equal(get('snapshot').hidden, true);
+  closing.reject(Error('Project is busy.'));
+  await settle();
+  reading.resolve(previewReceipt('two'));
+  await refresh;
+  assert.equal(get('status').textContent, 'Project is busy.');
+  assert.equal(document.activeElement, get('close'));
+  assert.equal(get('snapshot').hidden, false);
+  assert.equal(get('text').textContent, 'one');
+  await get('download').click();
+  assert.deepEqual(actions.at(-1).expected, fileReference('one').version);
+  assert.match(get('status').textContent, /version changed/);
+  get('close').click();
+  await settle();
+  assert.equal(get('snapshot').hidden, true);
+  assert.equal(get('text').textContent, '');
+  assert.equal(get('version').textContent, '');
+});
+
+test('following a new directory restores focus only when the retired preview still owns it', async t => {
+  let scheduled;
+  t.mock.method(globalThis, 'setTimeout', callback => { scheduled = callback; return 0; });
+  for (const target of ['find', 'text', 'kind']) {
+    const {get, document} = filesDocument();
+    const pending = Promise.withResolvers();
+    installSshFiles(document, async (_, {action}) => {
+      if (action.operation === 'inspect') return page();
+      if (action.operation === 'read') return previewReceipt('one');
+      return pending.promise;
+    }, {getTerminal: () => ({owner: 'terminal', location: 'local'})});
+    await settle();
+    get('snapshot').contains = node => node === get('find') || node === get('text');
+    await get('preview').click();
+    get('follow-terminal').checked = true;
+    get('follow-terminal').fire('change');
+    const moving = scheduled();
+    get(target).focus();
+    pending.resolve(page(local, rows, {path: 'child'}));
+    await moving;
+    assert.equal(get('snapshot').hidden, true);
+    assert.equal(get('text').textContent, '');
+    assert.equal(document.activeElement, get(target === 'kind' ? 'kind' : 'filter'));
+  }
+});
+
+test('Files displays reversible names without changing a lookup, preview or clipboard operation', async () => {
+  const names = ['hello, 世界.md', 'a b', 'a  b', ' a b', 'a b ', 'a\u00a0b', 'a\u200bb', 'a\u202eb',
+    'a\\u200bb', 'a"b', 'a\u034fb', 'a\u2060b', 'a\u{e0001}b', 'a\u2028b', 'a\u200db'];
+  const list = names.map(name => ({name, kind: 'file', stamp: name}));
+  const target = 'a\u200bb';
+  const {get, entries, choose, change, actions} = await files(page(local, list),
+    previewReceipt('x', fileReference('x', target)), {kind: 'managed', project: local, clipboard_count: 1, failures: []});
+  const labels = entries.options.map(option => option.textContent);
+  assert.deepEqual(labels.slice(0, 2), names.slice(0, 2));
+  assert.equal(new Set(labels).size, names.length);
+  for (const [index, option] of entries.options.entries()) {
+    assert.equal(option.title, option.textContent);
+    assert.doesNotMatch(option.title, /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]|^ | $|  /u);
+    assert.equal(JSON.parse('"' + option.title + '"'), names[index]);
+    assert.equal(option.value, names[index]);
+  }
+  choose(target);
+  change('filter', '\u200b');
+  assert.deepEqual(entries.options.map(option => option.value), [target]);
+  await get('preview').click();
+  assert.equal(actions.at(-1).name, target);
+  assert.ok(get('version').textContent.includes('/work/a\\u200bb · SHA-256'));
+  await get('copy').click();
+  assert.deepEqual(actions.at(-1).management.names, [target]);
+  assert.equal(projectRelative('/work', '/work/ a /' + target), ' a /' + target);
+});
+
+test('Files deletion confirms every name separately while preserving the exact selected entries', async () => {
+  const names = ['a, b', 'c', 'a', 'b, c', 'script', 'scr\u200bipt', '"', ' x ', 'a\u202eb', 'a\\u202eb'];
+  const original = page(local, names.map(name => ({name, kind: 'file', stamp: name})));
+  const {get, choose, actions} = await files(original, {kind: 'managed', project: local, clipboard_count: 0,
+    failures: [], changed: names.length}, page(local, []));
+  const dialog = get('delete-dialog');
+  dialog.showModal = () => {dialog.open = true;};
+  dialog.close = () => {dialog.open = false;};
+  choose(...names);
+  get('delete').click();
+  const lines = get('delete-description').textContent.split('\n');
+  assert.equal(get('delete-title').textContent, 'Delete 10 entries?');
+  assert.deepEqual(lines.slice(1).map(line => JSON.parse(line)), names);
+  assert.doesNotMatch(get('delete-description').textContent, /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u);
+  get('delete-form').fire('submit', {preventDefault() {}});
+  await settle();
+  assert.deepEqual(actions[1].management, {kind: 'delete', names});
+});
+
+test('Files warns before recursive deletion, resets the list and keeps cancel free of side effects', async () => {
+  const {get, choose, actions, api} = await files();
+  const dialog = get('delete-dialog');
+  dialog.showModal = () => {dialog.open = true;};
+  dialog.close = () => {dialog.open = false; dialog.fire('close');};
+  choose('src10');
+  get('delete').click();
+  assert.ok(api.editing());
+  assert.equal(get('delete-title').textContent, 'Delete 1 entry?');
+  assert.match(get('delete-description').textContent, /all their contents will be deleted/);
+  get('delete-description').scrollTop = 100;
+  get('delete-cancel').click();
+  assert.ok(!api.editing());
+  choose('file2.txt');
+  get('delete').click();
+  assert.equal(get('delete-description').scrollTop, 0);
+  assert.equal(get('delete-description').textContent, 'Local · /work\n"file2.txt"');
+  get('delete-cancel').click();
+  assert.deepEqual(actions.map(a => a.operation), ['inspect']);
+});
+
+test('Files keeps invalid and unchanged renames in the dialog and submits an exact valid name only once', async () => {
+  const oldName = rows[0].name;
+  const newName = ' ' + '文'.repeat(84) + '  ';
+  const {get, actions} = await files(page(), {kind: 'managed', project: local, clipboard_count: 0,
+    failures: [], changed: 1}, page(local, [{...rows[0], name: newName}]));
+  const dialog = get('rename-dialog');
+  const name = get('rename-name');
+  const confirm = get('rename-confirm');
+  const submit = () => get('rename-form').fire('submit', {preventDefault() {}});
+  dialog.showModal = () => {dialog.open = true;};
+  dialog.close = () => {dialog.open = false;};
+  get('rename').click();
+  assert.equal(name.value, oldName);
+  assert.ok(confirm.disabled);
+  assert.equal(get('rename-error').textContent, '');
+  submit();
+  for (const value of ['../outside', '.', '', newName + 'a']) {
+    name.value = value;
+    name.fire('input');
+    assert.ok(confirm.disabled);
+    assert.ok(get('rename-error').textContent);
+    submit();
+    assert.ok(dialog.open);
+  }
+  assert.equal(actions.length, 1);
+  name.value = newName;
+  name.fire('input');
+  assert.equal(get('rename-error').textContent, '');
+  assert.ok(!confirm.disabled);
+  submit();
+  submit();
+  await settle();
+  assert.ok(!dialog.open);
+  assert.deepEqual(actions.filter(a => a.operation === 'manage').map(a => a.management),
+    [{kind: 'rename', name: oldName, new_name: newName}]);
+});
+
+test('Files waits for the IME commit and never promotes the same pointer press into a rename', async () => {
+  const {get, actions} = await files(page(), {kind: 'managed', project: local, clipboard_count: 0,
+    failures: [], changed: 1}, page());
+  const dialog = get('rename-dialog');
+  const name = get('rename-name');
+  const confirm = get('rename-confirm');
+  const submit = () => get('rename-form').fire('submit', {preventDefault() {}});
+  dialog.showModal = () => {dialog.open = true;};
+  dialog.close = () => {dialog.open = false; dialog.fire('close');};
+  get('rename').click();
+  name.fire('compositionstart');
+  name.value = 'zhong';
+  name.fire('input', {isComposing: true});
+  assert.ok(confirm.disabled);
+  let prevented = false;
+  dialog.fire('cancel', {preventDefault() { prevented = true; }});
+  assert.ok(prevented, 'Escape dismisses the candidate without closing the rename dialog');
+  prevented = false;
+  confirm.fire('pointerdown', {preventDefault() { prevented = true; }});
+  assert.ok(prevented);
+  submit();
+  name.fire('compositionend', {data: ''});
+  assert.ok(confirm.disabled);
+  submit();
+  assert.equal(actions.length, 1);
+  name.value = '中';
+  name.fire('input');
+  name.fire('keyup', {isComposing: false});
+  assert.ok(!confirm.disabled);
+  confirm.fire('pointerdown', {preventDefault() { assert.fail('blocked committed text'); }});
+  submit();
+  await settle();
+  assert.deepEqual(actions[1].management, {kind: 'rename', name: rows[0].name, new_name: '中'});
+});
+
+test('Files returns Ctrl+F to the list immediately after Escape even before the queued close event', async () => {
+  for (const kind of ['delete', 'rename']) {
+    const {get, api, document, key} = await files();
+    const dialog = get(kind + '-dialog');
+    dialog.showModal = () => {dialog.open = true;};
+    get(kind).click();
+    assert.ok(api.editing());
+    assert.ok(!key(kind, 'f', {ctrlKey: true}));
+    dialog.open = false;
+    assert.ok(!api.editing());
+    assert.ok(key(kind, 'f', {ctrlKey: true}));
+    assert.equal(document.activeElement, get('filter'));
+    get(kind).click();
+    dialog.fire('close');
+    assert.ok(api.editing());
+  }
+});
+
+test('Creating files and folders requires a committed, valid UTF-8 name and returns focus to the field', async () => {
+  for (const kind of ['mkdir', 'new-file']) {
+    const name = ' 文.txt ';
+    const receipt = kind === 'mkdir'
+      ? {kind: 'created_directory', project: local, path: name}
+      : {kind: 'managed', project: local, clipboard_count: 0, failures: [], changed: 1};
+    const {get, document, actions} = await files(page(), receipt, page());
+    const field = get('name');
+    const submit = () => get('new-directory').fire('submit', {preventDefault() {}});
+    const activate = () => kind === 'mkdir' ? submit() : get(kind).fire('click');
+    field.focus();
+    field.value = '文'.repeat(86);
+    field.fire('input');
+    assert.match(get('name-error').textContent, /255 UTF-8 bytes/);
+    assert.ok(get(kind).disabled);
+    activate();
+    field.fire('compositionstart');
+    field.value = 'wen';
+    field.fire('input', {isComposing: true});
+    let prevented = false;
+    get(kind).fire('pointerdown', {preventDefault() { prevented = true; }});
+    assert.ok(prevented);
+    assert.ok(get(kind).disabled);
+    activate();
+    field.fire('compositionend', {data: ''});
+    activate();
+    assert.equal(actions.length, 1);
+    field.value = name;
+    field.fire('input');
+    field.fire('keyup', {isComposing: false});
+    assert.ok(!get(kind).disabled);
+    assert.equal(get('name-error').textContent, '');
+    get(kind).focus();
+    await activate();
+    await settle();
+    assert.equal(kind === 'mkdir' ? actions[1].name : actions[1].management.name, name);
+    assert.equal(actions[1].operation, kind === 'mkdir' ? 'create_directory' : 'manage');
+    assert.equal(field.value, '');
+    assert.equal(document.activeElement, field);
+  }
+});
+
+test('a Create file collision keeps the exact draft only in the same folder', async () => {
+  for (const stamp of ['root', 'replaced']) {
+    const {get, document} = await files(page(),
+      {kind: 'managed', project: local, clipboard_count: 0, changed: 0, failures: ['Name in use']},
+      page(local, rows, {folder_stamp: stamp}));
+    get('name').value = ' Untitled file.txt ';
+    get('name').fire('input');
+    get('new-file').focus();
+    await get('new-file').click();
+    assert.match(get('status').textContent, /Name in use/);
+    assert.equal(get('name').value, stamp === 'root' ? ' Untitled file.txt ' : '');
+    assert.equal(document.activeElement, get('name'));
   }
 });

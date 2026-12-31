@@ -1537,7 +1537,8 @@ limit. Downloads go into the configured Downloads folder. Uploads and streamed d
 preserve existing destinations. The browser skips symlinks. A preview labels
 the host, path and SHA-256.
 Downloading a previewed file requires the same bytes. Preview again to select
-a changed version. If that read fails, the previous snapshot and its download
+a changed version. Reopening the same revision keeps your search, jump and
+scroll position. If the read fails, the previous snapshot and its download
 check remain in effect.
 Linux virtual files that report a zero size use a snapshot capped at 1 MiB.
 
@@ -1587,8 +1588,13 @@ builds can set `AETHER_DOCKER_FILES_HELPER` to the absolute path of the static
 helper produced by `scripts/build-release.sh`.
 
 With a current helper, create empty files, rename entries, and copy or cut
-selected files and directories to another folder in the same project. Delete
-asks for confirmation, including when the selection contains directories.
+selected files and directories to another folder in the same project.
+Names can contain up to 255 UTF-8 bytes, including any spaces at either end.
+Files uses escapes for hard-to-see characters such as leading spaces
+(`\u0020`) and zero-width spaces (`\u200b`). Filtering, **Copy paths** and
+renaming use the actual names. **Delete** opens a review with each selected
+name on a separate line. Folder deletion includes the contents. Focus starts
+on **Cancel**. Press Tab to review the list and use the arrow keys to scroll.
 Copy preserves symbolic links inside a directory as links and supports up to
 512 MiB per selected entry. Existing destinations are preserved. A batch
 reports per-item failures and keeps failed cut entries available for retry.

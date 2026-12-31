@@ -61,6 +61,14 @@ def exercise_snapshot_search(driver):
          == "Match 2 of 2 · Line 2", "next occurrence on same line")
     driver.type("#files-goto-line", "1:16\ue007")
     wait(lambda: marked() == "中", "Unicode column in SSH preview")
+    driver.click("#files-preview")
+    wait(lambda: driver.execute("return !document.querySelector('#files-preview').disabled"),
+         "re-reading the SSH preview")
+    assert marked() == "中", "previewing the same revision discarded the jump"
+    assert driver.execute("""
+        return document.querySelector('#files-find').value === 'script' &&
+               document.querySelector('#files-goto-line').value === '1:16'
+    """)
 
 
 def exercise_files(driver, owned, *, wayland_env=None, files_only=False, file_protocol=4):
@@ -378,6 +386,18 @@ def exercise_local_files(driver, owned, remote, choose, status_contains, *, wayl
     wait(lambda: driver.execute("return document.querySelector('#files-text').textContent") == "Local files project\n",
          "file preview used the wrong location")
     driver.click("#files-rename")
+    assert driver.execute("return document.querySelector('#files-rename-confirm').disabled")
+    driver.keys("\ue009", "\ue008", "p")  # Ctrl+Shift+P
+    wait(lambda: driver.execute("""
+        return document.activeElement.id === 'files-rename-name' &&
+               document.querySelectorAll('dialog[open]').length === 1
+    """), "command palette took over the rename dialog")
+    driver.clear("#files-rename-name")
+    driver.type("#files-rename-name", "bad/name")
+    assert driver.execute("""
+        return document.querySelector('#files-rename-confirm').disabled &&
+               !!document.querySelector('#files-rename-error').textContent
+    """)
     driver.clear("#files-rename-name")
     driver.type("#files-rename-name", "renamed.txt")
     driver.click("#files-rename-confirm")
@@ -412,7 +432,18 @@ def exercise_local_files(driver, owned, remote, choose, status_contains, *, wayl
     assert not (project / "same.md").exists() and (subtree / "same.md").is_file()
     choose("same.md")
     driver.click("#files-delete")
-    driver.click("#files-delete-cancel")
+    wait(lambda: driver.execute("return document.activeElement.id === 'files-delete-cancel'"),
+         "deletion did not default to Cancel")
+    driver.keys("\ue004")
+    wait(lambda: driver.execute("return document.activeElement.id === 'files-delete-description'"),
+         "Tab did not reach the list of selected entries")
+    assert driver.execute("return document.querySelector('#files-delete-description').textContent").splitlines()[-1] == '"same.md"'
+    driver.keys("\ue008", "\ue004")
+    wait(lambda: driver.execute("return document.activeElement.id === 'files-delete-cancel'"),
+         "Shift+Tab did not return to Cancel")
+    driver.keys("\ue007")
+    wait(lambda: driver.execute("return !document.querySelector('#files-delete-dialog').open"),
+         "Cancel did not close the deletion review")
     assert (subtree / "same.md").is_file()
     driver.click("#files-delete")
     driver.click("#files-delete-confirm")

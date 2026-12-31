@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 import {detectLanguage, extractOutline} from '../web/file-preview-syntax.js';
 
@@ -47,6 +48,27 @@ test('Markdown tables keep escaped pipes, shell pipelines and the entire last ce
    '[doc](a(1)|b__c__d)', 'saved', 'slashes\\\\', 'final', 'last', 'escaped|']);
  assert.equal(tags('strong').length, 1);
  assert.equal(tags('code').length, 3);
+});
+
+test('repeated Markdown previews keep native table headers and limit the resize fix to screens', () => {
+ const render = preview();
+ const source = 'Name | Status\n---|---\nTest | Ready\n\n'.repeat(43);
+ for (let i = 0; i < 3; i++) {
+  const {tags} = render(source);
+  assert.equal(tags('table').length, 43);
+  for (const table of tags('table')) {
+   const [head, body] = table.children;
+   assert.equal(head.tag, 'thead');
+   assert.equal(body.tag, 'tbody');
+   assert.deepEqual(head.children[0].children.map(cell => [cell.tag, cell.textContent]),
+    [['th', 'Name'], ['th', 'Status']]);
+  }
+  assert.equal(render('Next file').tags('table').length, 0);
+ }
+ // Chromium computes "auto" on screen with or without this override.
+ // Check that the explicit declaration survives without timing the engine in CI.
+ const style = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
+ assert.match(style, /@media\s+screen\s*\{\s*#preview-markdown\s+thead\s*\{[^}]*\bbreak-inside:\s*auto\b/);
 });
 
 test('a malformed table cannot discard extra fields or consume a new Markdown block', () => {

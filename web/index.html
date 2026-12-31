@@ -2095,23 +2095,25 @@
       <button id="files-delete" type="button">Delete</button>
     </div>
     <form id="files-new-directory" class="workspace-controls">
-      <label>File or folder name <input id="files-name" maxlength="255" autocomplete="off" required></label>
+      <label>File or folder name <input id="files-name" aria-describedby="files-name-error" autocomplete="off" required></label>
       <button id="files-mkdir">Create folder</button>
       <button id="files-new-file" type="button">Create file</button>
+      <p id="files-name-error" role="status"></p>
     </form>
     <dialog id="files-rename-dialog" aria-labelledby="files-rename-title">
       <h2 id="files-rename-title">Rename entry</h2>
       <form id="files-rename-form" class="workspace-controls">
-        <label>New name <input id="files-rename-name" maxlength="255" autocomplete="off" required autofocus></label>
+        <label>New name <input id="files-rename-name" aria-describedby="files-rename-error" autocomplete="off" required autofocus></label>
+        <p id="files-rename-error" role="status"></p>
         <button id="files-rename-confirm" type="submit">Rename entry</button>
         <button id="files-rename-cancel" type="button">Cancel</button>
       </form>
     </dialog>
     <dialog id="files-delete-dialog" aria-labelledby="files-delete-title">
       <h2 id="files-delete-title">Delete entries</h2>
-      <p id="files-delete-description"></p>
+      <p id="files-delete-description" tabindex="0" role="region" aria-label="Entries to delete"></p>
       <form id="files-delete-form" class="workspace-controls">
-        <button id="files-delete-confirm" type="submit">Delete selected entries</button>
+        <button id="files-delete-confirm" type="submit" aria-label="Delete selected entries">Delete</button>
         <button id="files-delete-cancel" type="button" autofocus>Cancel</button>
       </form>
     </dialog>

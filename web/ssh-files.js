@@ -1,3 +1,5 @@
+import {bindEntryName, entryNameIssue, installFileDialogControls} from './file-entry-dialog.js';
+import {createHeldKeys} from './shortcut-settings.js';
 import {bindFilterInput} from './filter-input.js';
 import {installSnapshotSearch} from './file-snapshot-search.js';
 import {
@@ -14,7 +16,18 @@ const navigationKeys = {ArrowLeft: 'back', ArrowRight: 'forward', ArrowUp: 'pare
 const sameProject = (a, b) => a && b && a.view === b.view && a.host === b.host && a.root === b.root;
 const join = (dir, name) => dir ? dir + '/' + name : name;
 const absolute = (project, path) => path ? project.root.replace(/\/$/, '') + '/' + path : project.root;
-const safeLabel = value => value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '\ufffd');
+
+// Display only. Keep ordinary spaces but expose those collapsed by <option>
+// and any invisible formatting. JSON escapes distinguish literal backslashes.
+function safeLabel(value) {
+  return JSON.stringify(value).slice(1, -1).replace(/[\p{Z}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu,
+    (ch, i, path) => {
+      if (ch === ' ' && i > 0 && i + 1 < path.length && !' /'.includes(path[i - 1]) && !' /'.includes(path[i + 1])) return ch;
+      return ch.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+    });
+}
+const fileLabel = (project, path) => safeLabel(project.host) + ' · ' + safeLabel(absolute(project, path));
+
 const sourceLabel = (location, host, includeSsh = false) => location === 'local' ? 'Local'
   : location === 'docker' ? `Docker ${safeLabel(host)}` : `${includeSsh ? 'SSH ' : ''}${safeLabel(host)}`;
 const projectLabel = ({location, project, terminal_follow}, includeSsh = false) => terminal_follow
@@ -28,7 +41,7 @@ export function projectRelative(root, path) {
   const suffix = path.slice(prefix.length);
   if (suffix === '/') throw Error('Choose a path without empty components.');
   const relative = suffix.replace(/\/$/, '');
-  if (relative && relative.split('/').some(part => !part || part === '.' || part === '..' || safeLabel(part) !== part)) {
+  if (relative && relative.split('/').some(part => !part || part === '.' || part === '..' || /[\p{Cc}\p{Bidi_Control}]/u.test(part))) {
     throw Error('Choose a path without empty, dot or control components.');
   }
   return relative;
@@ -62,18 +75,28 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   const entries = el('entries'), picker = el('local'), status = el('status');
   const query = el('filter'), hidden = el('hidden'), type = el('kind'), sort = el('sort'), count = el('count');
   const panel = document.getElementById('ssh-files'), tools = document.getElementById('terminal-tools');
-  const followControl = el('follow-terminal');
+  const followControl = el('follow-terminal'), heading = document.getElementById('center-heading');
   let folder = null, snapshot = null, intent = 0, busy = false, closing = false;
   let destination = 0, pickerDestination = null;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
-  let page = [], ordered = [], order = null, term = '';
+  let page = [], ordered = [], order = null, term = '', filterTicket = null;
   const input = bindFilterInput(query, filterEntries, controls);
-  const previewSearch = installSnapshotSearch(document);
+  const createName = el('name');
+  const creationControls = [createName, el('mkdir'), el('new-file')];
+  const createInput = bindEntryName(createName, creationControls.slice(1), controls);
+  const held = createHeldKeys();
+  const previewSearch = installSnapshotSearch(document, {held});
   const navigationByView = new Map();
+  const navigationControls = new Set([
+    ...['back', 'forward', 'home', 'parent', 'refresh', 'next', 'enter', 'go-button', 'path', 'rename', 'delete'].map(el),
+    ...creationControls,
+  ]);
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
+  let retiredFocus = null;
   function clearSnapshot() {
+    if (snapshot && el('snapshot').contains?.(document.activeElement)) retiredFocus = document.activeElement;
     snapshot = null;
     el('snapshot').hidden = true;
     previewSearch.clear();
@@ -115,8 +138,10 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('preview').disabled = el('download').disabled = selectionLocked || entry?.kind !== 'file';
     el('download-folder').disabled = selectionLocked || !folder?.directory_transfers || entry?.kind !== 'directory';
     el('upload-folder').disabled = locked || !folder?.directory_transfers;
-    el('name').disabled = picker.disabled = locked;
-    el('mkdir').disabled = locked || !el('name').value;
+    createName.disabled = picker.disabled = locked;
+    const issue = !createName.value || createInput.composing ? '' : entryNameIssue(createName.value);
+    if (el('name-error').textContent !== issue) el('name-error').textContent = issue;
+    el('mkdir').disabled = locked || !createName.value || createInput.composing || !!issue;
     el('upload').disabled = locked || picker.files?.length !== 1;
     el('close').disabled = !folder || closing || !!transfer || !!syncingDirectory;
     el('terminal-here').hidden = folder?.location !== 'local';
@@ -130,7 +155,14 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('copy').disabled = el('cut').disabled = el('delete').disabled = !managed || el('copy-path').disabled;
     el('rename').disabled = selectionLocked || !managed || !entry;
     el('paste').disabled = locked || !managed || clipboardCount === 0;
-    el('new-file').disabled = locked || !managed || !el('name').value;
+    el('new-file').disabled = !managed || el('mkdir').disabled;
+    // Hide the reader while closing, but keep its version pinned if Close fails.
+    if (snapshot && el('snapshot').hidden !== closing) el('snapshot').hidden = closing;
+    if (!busy && retiredFocus) {
+      const opener = retiredFocus;
+      retiredFocus = null;
+      if (folder && !snapshot && canRestoreFocus(opener)) focusFilter();
+    }
   }
   // Only sort the displayed page. Keep the host's order and continuation
   // token intact and reuse the option nodes as the name filter changes.
@@ -168,7 +200,8 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       }
     } else {
       destination++;
-      picker.value = el('name').value = '';
+      createInput.reset();
+      picker.value = createName.value = '';
     }
     if (folder && !sameView) navigationByView.set(folder.project.view, {
       project: folder.project, history, historyIndex, filter: term, hidden: hidden.checked,
@@ -181,7 +214,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     order = null;
     page = (folder?.directory.entries ?? []).map(entry => {
       const option = document.createElement('option');
-      option.textContent = safeLabel(entry.name) + (entry.kind === 'directory' ? '/' : '');
+      option.title = option.textContent = safeLabel(entry.name) + (entry.kind === 'directory' ? '/' : '');
       option.value = entry.name;
       return {entry, option, search: entry.name.toLowerCase()};
     });
@@ -205,7 +238,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     for (const item of folder.projects ?? []) {
       const option = document.createElement('option');
       option.value = item.project.view;
-      option.textContent = projectLabel(item, true) + ' · ' + safeLabel(item.project.root);
+      option.title = option.textContent = projectLabel(item, true) + ' · ' + safeLabel(item.project.root);
       option.selected = sameProject(item.project, project);
       el('projects').append(option);
     }
@@ -239,20 +272,31 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     if (busy && !interrupt) return;
     const ticket = ++intent;
     const opener = document.activeElement;
-    const restore = !syncingDirectory && (opener === entries || opener === query);
+    const restore = !syncingDirectory && (opener === entries || opener === query || navigationControls.has(opener));
+    // A disabled list or toolbar loses focus. While browsing, its existing
+    // heading still owns F5 and Alt+Left, even on a fresh physical press.
+    if (restore && tools.dataset?.center === 'ssh-files' && canRestoreFocus(opener)) heading.focus({preventScroll: true});
+    const owner = document.activeElement;
+    let failed = false;
     busy = true; closing = interrupt; controls();
     if (!quiet) status.textContent = '';
     const current = () => ticket === intent;
     return operation(current).catch(error => {
+      failed = true;
       const message = String(error?.message ?? error);
       if (current() && status.textContent !== message) status.textContent = message;
     }).finally(() => {
       if (!current()) return;
       busy = closing = false;
       controls();
-      if (restore && folder && canRestoreFocus(opener)) {
-        if (opener === entries && !entries.disabled) entries.focus();
-        else focusFilter();
+      if (restore && folder && canRestoreFocus(owner)) {
+        if (filterTicket === ticket) {
+          focusFilter();
+          query.select();
+        } else if (creationControls.includes(opener)) createName.focus();
+        else if (failed && (opener === el('path') || opener === el('go-button'))) el('path').focus();
+        else if (opener === query || entries.disabled) focusFilter();
+        else entries.focus();
       }
     });
   }
@@ -291,7 +335,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   // Never pull it back from another control or a different tool.
   function canRestoreFocus(opener) {
     return visible() && document.hasFocus?.() !== false &&
-      (document.activeElement === opener || document.activeElement === document.body);
+      (document.activeElement === opener || opener !== heading && document.activeElement === document.body);
   }
   function scheduleFollow(delay = FOLLOW_INTERVAL) {
     if (followTimer !== null) clearTimeout(followTimer);
@@ -357,13 +401,29 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     // Keep both the query and the top of the list in view on short screens.
     el('filters').scrollIntoView({block: 'start', inline: 'nearest'});
   }
+  // The close event can arrive a frame after Escape returned focus.
+  function editing() {
+    return !!edit && el(edit.kind + '-dialog').open;
+  }
   function keydown(event) {
-    if (!panel.open || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        input.composing || edit || event.metaKey || event.shiftKey) return;
+    if (!panel.open || editing()) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process' || input.composing ||
+        (event.target === createName && createInput.composing)) {
+      held.holdComposition(event);
+      return;
+    }
+    if (event.defaultPrevented || event.metaKey || event.shiftKey || event.getModifierState?.('AltGraph')) return;
     const target = event.target;
     if (event.ctrlKey) {
-      if (!event.altKey && !adding && !query.disabled && event.key.toLowerCase() === 'f') {
+      if (!event.altKey && !adding && folder && event.key.toLowerCase() === 'f') {
         event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        held.hold(event);
+        if (query.disabled) {
+          if (target === heading) filterTicket = intent;
+          return;
+        }
         focusFilter();
         query.select();
       }
@@ -378,15 +438,22 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       entries.focus();
       return;
     }
-    const editing = target?.isContentEditable || target?.matches?.('input, textarea:not([readonly])');
-    const control = event.altKey ? !editing && navigationKeys[event.key] : event.key === 'F5' && 'refresh';
+    if (event.key === 'Enter' && !event.altKey && navigationControls.has(target)) {
+      if (event.repeat) event.preventDefault();
+      else held.hold(event);
+      return;
+    }
+    const inField = target?.isContentEditable || target?.matches?.('input, textarea:not([readonly])');
+    const control = event.altKey ? !inField && navigationKeys[event.key] : event.key === 'F5' && 'refresh';
     if (!control) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat) return;
+    held.hold(event);
     if (!el(control).disabled) el(control).click();
   }
   panel.addEventListener('keydown', keydown);
-  document.getElementById('center-heading').addEventListener('keydown', event => {
+  heading.addEventListener('keydown', event => {
     if (tools.dataset.center === 'ssh-files') keydown(event);
   });
 
@@ -449,8 +516,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   el('close').addEventListener('click', () => {
     if (!folder || closing || transfer || syncingDirectory) return;
     pauseFollow();
-    const view = folder.project.view;
-    clearSnapshot();
+    const view = folder.project.view, opener = document.activeElement;
     void run(async current => {
       const reply = await call({operation: 'close', view});
       if (!current()) return;
@@ -458,7 +524,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       if (reply.kind === 'closed') display(null);
       else setFolder(reply, null, reply?.folder?.directory?.path);
       status.textContent = 'File project closed.';
-    }, true);
+    }, true).then(() => {
+      if (opener === el('close') && folder?.project.view === view && canRestoreFocus(opener)) opener.focus();
+    });
   });
   el('terminal-here').addEventListener('click', () => run(async current => {
     const reply = await call({operation: 'prepare_terminal_directory', selection: selection()});
@@ -505,6 +573,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     const button = el(entry.kind === 'directory' ? 'enter' : 'preview');
     if (button.disabled) return;
     event.preventDefault();
+    if (event.key === 'Enter') held.hold(event);
     button.click();
   }
   entries.addEventListener('dblclick', activateEntry);
@@ -539,10 +608,12 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
           /[\0\ud800-\udfff]/u.test(text) || new TextEncoder().encode(text).length !== ref.version.bytes) {
         throw Error('Invalid UTF-8 file preview.');
       }
+      // A refresh can finish while the reader is searching or scrolling.
+      const unchanged = snapshot && matchesFile(ref, project, path, snapshot.version) && el('text').textContent === text;
       snapshot = ref;
-      el('version').textContent = safeLabel(project.host + ' · ' + absolute(project, path)) + ' · SHA-256 ' + ref.version.sha256;
+      el('version').textContent = fileLabel(project, path) + ' · SHA-256 ' + ref.version.sha256;
       el('snapshot').hidden = false;
-      previewSearch.show(text);
+      if (!unchanged) previewSearch.show(text);
       if (canRestoreFocus(opener)) {
         el('text').focus({preventScroll: true});
         el('text').scrollIntoView({block: 'nearest', inline: 'nearest'});
@@ -559,7 +630,6 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   }
   el('preview').addEventListener('click', () => run(current => read(current, true)));
   el('download').addEventListener('click', () => run(current => read(current, false)));
-  el('name').addEventListener('input', controls);
   // Follow can change the destination while the system chooser is open,
   // before there is a file in the input for display() to clear.
   picker.addEventListener('click', () => { pickerDestination = destination; });
@@ -630,8 +700,8 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     const {project, directory} = folder;
     const completed = await stream(current, {direction: 'upload', name: 'Local folder', directory: true, selection: selection()});
     if (current() && completed) {
-      const path = absolute(project, join(directory.path, completed.name));
-      await refreshAfterCreate(current, true, 'Created ' + project.host + ' · ' + safeLabel(path));
+      const path = join(directory.path, completed.name);
+      await refreshAfterCreate(current, true, 'Created ' + fileLabel(project, path));
     }
   }));
 
@@ -646,9 +716,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     const {project, directory} = folder, target = selection();
     const file = picker.files?.[0];
     if (upload && !file) throw Error('Choose a local file.');
-    const name = upload ? file?.name : el('name').value;
+    const name = upload ? file?.name : createName.value;
     const path = join(directory.path, name);
-    const confirmed = 'Created ' + project.host + ' · ' + absolute(project, path);
+    const confirmed = 'Created ' + fileLabel(project, path);
     if (upload && folder.streamed_transfers === true) {
       const outcome = await stream(current, {direction: 'upload', name, file, selection: target});
       if (current() && outcome) await refreshAfterCreate(current, true, confirmed);
@@ -671,13 +741,17 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     await refreshAfterCreate(current, upload, confirmed);
   }
   async function refreshAfterCreate(current, upload, confirmed) {
-    if (upload) picker.value = ''; else el('name').value = '';
+    if (upload) picker.value = ''; else createName.value = '';
     try { await browse(current, {kind: 'refresh'}); }
     catch (error) { if (current()) status.textContent = confirmed + '. Refresh failed: ' + error; return; }
     if (current()) status.textContent = confirmed;
   }
   for (const [form, upload] of [['upload-form', true], ['new-directory', false]]) {
-    el(form).addEventListener('submit', event => { event.preventDefault(); void run(current => create(current, upload)); });
+    el(form).addEventListener('submit', event => {
+      event.preventDefault();
+      if (!upload && (createInput.composing || el('mkdir').disabled || entryNameIssue(createName.value))) return;
+      void run(current => create(current, upload));
+    });
   }
   async function manage(current, management, label, fixedSelection = selection()) {
     const project = folder.project;
@@ -698,8 +772,12 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       status.textContent = `${label} ${clipboardCount} ${clipboardCount === 1 ? 'entry' : 'entries'}.`;
       return;
     }
+    // A name collision is correctable. Retain the draft unless the host
+    // confirmed creation or the refreshed folder has another identity.
+    if (management.kind === 'new_file' && reply.changed === 1 && createName.value === management.name)
+      createName.value = '';
     const message = `${label} ${reply.changed} ${reply.changed === 1 ? 'entry' : 'entries'}.`;
-    const failures = reply.failures.length ? ` ${reply.failures.length} failed. ${safeLabel(reply.failures.slice(0, 5).join('  '))}` : '';
+    const failures = reply.failures.length ? ` ${reply.failures.length} failed. ${reply.failures.slice(0, 5).map(safeLabel).join(' · ')}` : '';
     try { await browse(current, {kind: 'refresh'}); }
     catch (error) { if (current()) status.textContent = `${message}${failures} Refresh failed: ${error}`; return; }
     if (current()) status.textContent = message + failures;
@@ -729,7 +807,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     // Native appends the warning about an already published copy last.
     const issues = progress.failures;
     const failures = issues.length
-      ? ` ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}. ${safeLabel(issues.slice(-5).join('  '))}` : '';
+      ? ` ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}. ${issues.slice(-5).map(safeLabel).join(' · ')}` : '';
     const message = (progress.state === 'cancelled' ? 'Transfer canceled. ' : '') +
       `Pasted ${progress.changed} ${progress.changed === 1 ? 'entry' : 'entries'}.` + failures;
     if (progress.changed || issues.length) {
@@ -748,28 +826,62 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el(button).addEventListener('click', () => run(current => manage(current, {kind: 'capture', names: names(), cut}, cut ? 'Cut' : 'Copied')));
   }
   el('paste').addEventListener('click', () => run(current => manage(current, {kind: 'paste'}, 'Pasted')));
-  el('new-file').addEventListener('click', () => run(async current => {
-    await manage(current, {kind: 'new_file', name: el('name').value}, 'Created');
-    if (current()) el('name').value = '';
-  }));
+  el('new-file').addEventListener('click', () => {
+    if (createInput.composing || el('new-file').disabled || entryNameIssue(createName.value)) return;
+    return run(current => manage(current, {kind: 'new_file', name: createName.value}, 'Created'));
+  });
+  const nameField = el('rename-name');
+  const renameInput = bindEntryName(nameField, [el('rename-confirm')], validateRename);
+  el('rename-dialog').addEventListener('cancel', event => {
+    if (renameInput.composing) event.preventDefault();
+  });
+  function validateRename() {
+    const issue = renameInput.composing ? '' : entryNameIssue(nameField.value);
+    el('rename-error').textContent = issue;
+    el('rename-confirm').disabled = renameInput.composing || !!issue || nameField.value === edit?.chosen[0];
+    return !el('rename-confirm').disabled;
+  }
   for (const kind of ['rename', 'delete']) {
     const dialog = el(kind + '-dialog');
+    installFileDialogControls(el, kind, held);
     el(kind).addEventListener('click', () => {
       const chosen = names();
       edit = {kind, view: folder, chosen, selection: selection()};
-      if (kind === 'rename') el('rename-name').value = chosen[0];
-      else el('delete-description').textContent = `${folder.project.host} · ${safeLabel(absolute(folder.project, folder.directory.path))}\nDelete ${chosen.length} ${chosen.length === 1 ? 'entry' : 'entries'} including folder contents?\n${safeLabel(chosen.slice(0, 5).join(', '))}${chosen.length > 5 ? '…' : ''}`;
+      if (kind === 'rename') {
+        renameInput.reset();
+        nameField.value = chosen[0];
+        validateRename();
+      } else {
+        const description = chosen.length === 1 ? '1 entry' : chosen.length + ' entries';
+        const recursive = folder.directory.entries.some(item => item.kind === 'directory' && chosen.includes(item.name));
+        el('delete-title').textContent = 'Delete ' + description + '?';
+        el('delete-description').textContent = [
+          fileLabel(folder.project, folder.directory.path),
+          ...(recursive ? ['Selected folders and all their contents will be deleted.'] : []),
+          ...chosen.map(name => '"' + safeLabel(name) + '"'),
+        ].join('\n');
+      }
       dialog.showModal();
+      if (kind === 'delete') el('delete-description').scrollTop = 0;
       if (kind === 'rename') el('rename-name').select();
     });
     el(kind + '-cancel').addEventListener('click', () => dialog.close());
-    dialog.addEventListener('close', () => { if (edit?.kind === kind && !dialog.open) edit = null; });
+    dialog.addEventListener('close', () => {
+      if (edit?.kind !== kind || dialog.open) return;
+      if (kind === 'rename') renameInput.reset();
+      edit = null;
+    });
     el(kind + '-form').addEventListener('submit', event => {
       event.preventDefault();
       const fixed = edit;
       if (fixed?.view !== folder || fixed?.kind !== kind) { dialog.close(); return; }
+      if (!dialog.open || (kind === 'rename' && !validateRename())) return;
       const action = kind === 'rename' ? {kind, name: fixed.chosen[0], new_name: el('rename-name').value} : {kind, names: fixed.chosen};
       dialog.close();
+      // The opener will be disabled during the refresh. WebKit may have
+      // already sent focus to the document instead of the toolbar.
+      if (document.body && document.activeElement === document.body && visible())
+        el(kind).focus({preventScroll: true});
       void run(current => manage(current, action, kind === 'rename' ? 'Renamed' : 'Deleted', fixed.selection));
     });
   }
@@ -805,5 +917,5 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('location').dispatchEvent(new Event('change'));
     return true;
   }
-  return {updateOwner,canFilter,filter,openLocalDirectory,prepareHost};
+  return {updateOwner,canFilter,filter,openLocalDirectory,prepareHost,editing};
 }

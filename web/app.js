@@ -6129,10 +6129,11 @@ const commandPalette=installTerminalShell(document,{
     if(action.id&&/^(session|pane|terminal|block|workflow|search):/.test(action.id))workbench.closeCenter(false);
   },
   isComposing:()=>ime.isComposing(),
-  paletteScope:target=>!target?.closest?.('#vim9-workbench')&&!commandBatchDialog.open&&pasteReviewPanel.hidden&&(target===document.body||
+  paletteScope:target=>!target?.closest?.('#vim9-workbench')&&!commandBatchDialog.open&&!terminalFiles?.editing()&&
+    pasteReviewPanel.hidden&&(target===document.body||
     !!target?.closest?.('#app-header, #workspace-nav, #terminal-main, #remote-panel, #terminal-tools')),
   keyboardScope:(target,action,event)=>{
-    if(terminalPanel.hidden||!pasteReviewPanel.hidden||commandBatchDialog.open)return false;
+    if(terminalPanel.hidden||!pasteReviewPanel.hidden||commandBatchDialog.open||terminalFiles?.editing())return false;
     const inTerminal=target===document.body||!!target?.closest?.('#terminal-stage, #workspace-nav, #app-header, #terminal-history');
     if(sessionTools.contains(target)||workspaceTools.contains(target)||
         document.getElementById('api-dock').contains(target)||

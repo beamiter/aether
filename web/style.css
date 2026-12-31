@@ -1344,6 +1344,11 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   display: block;
   overflow-x: auto;
 }
+/* Chromium 156 gets slower at resizing with each discarded table header.
+   Explicitly set the screen default and leave print pagination to the browser. */
+@media screen {
+  #preview-markdown thead {break-inside: auto;}
+}
 #preview-markdown th, #preview-markdown td {
   padding: 5px 9px;
   border: 1px solid var(--border);
@@ -1495,7 +1500,41 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #ssh-files, #ssh-workspace {max-width: 1080px; margin: 0 auto 20px; padding: 0 20px;}
 #ssh-files > summary, #ssh-workspace > summary {cursor: pointer; font-weight: 650;}
 #ssh-files form[hidden], #ssh-workspace form[hidden] {display: none;}
-#files-delete-description {white-space: pre-wrap; overflow-wrap: anywhere;}
+#files-delete-dialog[open], #files-rename-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 24px);
+  gap: 14px;
+}
+#files-delete-dialog > h2, #files-rename-dialog > h2 {margin: 0; flex: none;}
+#files-delete-description {
+  min-height: 3em;
+  max-height: min(48vh,24rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-input);
+  border-radius: var(--radius-sm);
+  color: var(--ui-text);
+  margin: 0;
+  padding: 8px 10px;
+}
+#terminal-tools :is(#files-rename-form, #files-delete-form) {
+  flex: none;
+  justify-content: flex-end;
+  margin: 0;
+  gap: 8px;
+}
+#files-rename-form label {flex: 1 0 100%; display: grid; gap: 5px;}
+#files-rename-name {width: 100%; min-width: 0; box-sizing: border-box;}
+#files-name-error, #files-rename-error {flex: 1 0 100%; margin: 0; color: var(--failure); font-size: .92rem;}
+#files-name-error:empty, #files-rename-error:empty {display: none;}
+:is(#files-find,#files-goto-line,#tools-find,#tools-goto-line,#rws-find,#rws-goto-line) {scroll-margin-block: 3px;}
+@media (max-width: 480px), (max-height: 380px) {
+  #files-delete-dialog[open], #files-rename-dialog[open] {padding: 12px; gap: 8px;}
+  #files-delete-dialog > h2, #files-rename-dialog > h2 {padding-bottom: 6px;}
+}
 #files-transfer[hidden] {display: none;}
 #files-transfer label {display: grid; gap: .25rem; overflow-wrap: anywhere;}
 #files-transfer progress {width: 100%; accent-color: var(--accent);}

@@ -1,10 +1,13 @@
+import {createHeldKeys} from './shortcut-settings.js';
 import {indexSourceText, nextSourceMatch, parseSourcePosition, sourceMatchStatus} from './file-preview-source.js';
 import {bindFilterInput} from './filter-input.js';
 import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.js';
 
 // Each reader owns just its displayed text. Find and Go to never fetch a
 // new file or replace a document's version, revision or download pin.
-export function installSnapshotSearch(document, {prefix = 'files', sectionId = 'snapshot', textId = 'text', onExit} = {}) {
+export function installSnapshotSearch(document, {
+  prefix = 'files', sectionId = 'snapshot', textId = 'text', onExit, held = createHeldKeys(),
+} = {}) {
   const get = id => document.getElementById(prefix + '-' + id);
   const section = get(sectionId), text = get(textId), status = get('find-status');
   const query = get('find'), sensitive = get('match-case'), word = get('whole-word');
@@ -88,34 +91,55 @@ export function installSnapshotSearch(document, {prefix = 'files', sectionId = '
     mark(range, message);
   }
   function focus(field) {
-    field.focus();
+    // WebKit can leave half of a focused field behind the title bar.
+    field.focus({preventScroll: true});
     field.select();
+    field.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
   }
-  section.addEventListener('keydown', event => {
-    if (!source || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        event.altKey || event.metaKey || findInput.composing || gotoInput.composing) return;
-    const key = event.key;
-    if (event.ctrlKey && !event.shiftKey && ['f', 'g'].includes(key.toLowerCase())) {
+
+  // A held key can reach another control after focus moves. Suppress its
+  // repeats before document-level custom shortcuts get the event.
+  const capture = win?.addEventListener ? win : document;
+  capture.addEventListener?.('keydown', event => {
+    if (held.blocks(event)) {
       event.preventDefault();
       event.stopPropagation();
-      focus(key.toLowerCase() === 'f' ? query : position);
-    } else if (!event.ctrlKey && (key === 'F3' || (key === 'Enter' && event.target === query))) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!query.value) focus(query);
-      else step(event.shiftKey);
-    } else if (!event.ctrlKey && !event.shiftKey && key === 'Enter' && event.target === position) {
-      event.preventDefault();
-      event.stopPropagation();
-      jump();
-    } else if (!event.ctrlKey && !event.shiftKey && key === 'Escape' && (event.target === query || onExit)) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.target !== query) return onExit();
-      query.value = '';
-      search();
-      text.focus({preventScroll: true});
     }
+  }, true);
+  capture.addEventListener?.('keyup', held.release, true);
+  win?.addEventListener?.('blur', held.clear);
+  section.addEventListener('keydown', event => {
+    if (!source || event.defaultPrevented) return;
+    const {key, ctrlKey, shiftKey} = event;
+    const shortcut = ctrlKey && !shiftKey && !event.altKey && !event.metaKey && key.toLowerCase();
+    const field = shortcut === 'f' ? query : shortcut === 'g' ? position : null;
+    if (event.isComposing || event.keyCode === 229 || key === 'Process' || findInput.composing || gotoInput.composing) {
+      held.holdComposition(event);
+      // Keep the surrounding Files filter from taking over a pending commit.
+      if (field) {
+        event.stopPropagation();
+        if (!event.isComposing && event.keyCode !== 229) event.preventDefault();
+      }
+      return;
+    }
+    if (event.altKey || event.metaKey || event.getModifierState?.('AltGraph')) return;
+    const find = !ctrlKey && (key === 'F3' || (key === 'Enter' && event.target === query));
+    const goto = !ctrlKey && !shiftKey && key === 'Enter' && event.target === position;
+    const escape = !ctrlKey && !shiftKey && key === 'Escape' && (event.target === query || onExit);
+    if (!field && !find && !goto && !escape) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key !== 'F3') {
+      if (event.repeat) return;
+      held.hold(event);
+    }
+    if (field) return focus(field);
+    if (find) return query.value ? step(shiftKey) : focus(query);
+    if (goto) return jump();
+    if (event.target !== query) return onExit();
+    query.value = '';
+    search();
+    text.focus({preventScroll: true});
   });
   for (const field of [sensitive, word]) field.addEventListener('change', search);
   previous.addEventListener('click', () => step(true));
