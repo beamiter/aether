@@ -2567,6 +2567,10 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
         wait_for(lambda: state()["writable"] and driver.execute("return !document.querySelector('#workflows').disabled;"),
                  "integrated shell has not reached its input-ready prompt")
         driver.type("#input", command)
+        assert driver.execute("""
+            return document.querySelector('#input').value === arguments[0] &&
+                !document.querySelector('#send').disabled;
+        """, [command]), "shell draft changed before submission"
         driver.click("#send")
         wait_for(lambda: state()["writable"] and state()["draft"] == "", "shell command input is still pending")
 
@@ -2683,11 +2687,19 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     wait_for(lambda: driver.execute("return document.querySelector('#command-block-status').textContent") ==
              "Command inserted at the shell prompt.", "command was not inserted at the live prompt")
     recalled = owned / "recalled-line"
-    driver.type("#ime-input", f"; printf recalled > {shlex.quote(str(recalled))}\ue007")
+    suffix = f"; printf recalled > {shlex.quote(str(recalled))}"
+    driver.type("#ime-input", suffix + "\ue007")
     wait_for(lambda: recalled.is_file() and recalled.read_text() == "recalled",
              "the appended recall command did not run after explicit Enter")
-    wait_for(lambda: driver.execute("return !document.querySelector('#workflows').disabled;"),
-             "the integrated shell did not return to its input-ready prompt after recall")
+    # The file can appear before the UI retires the preceding prompt.
+    # Require the appended command's completed card and an editable prompt
+    # in the same observation before writing the foreground read fixture.
+    wait_for(lambda: driver.execute("""
+        return !document.querySelector('#workflows').disabled &&
+            !document.querySelector('#command-block-refresh').disabled &&
+            Array.from(document.querySelectorAll('#command-block-list .command-block-command'))
+                .some(node => node.textContent === arguments[0]);
+    """, [command + suffix]), "the recalled command did not complete and return to an editable prompt")
 
     # The actual live PTY receives hidden input while a command is running.
     # The input is never included in that command's OSC metadata or output.
