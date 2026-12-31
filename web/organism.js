@@ -33,7 +33,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const media = win.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => media?.media === 'not all' ? null : media?.matches ?? null;
   const now = () => performance.now();
-  const quietMs = 700;
+  const quietMs = 700, burstMs = 1800;
+  let commandPromptAt = -Infinity;
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
   let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = null;
@@ -175,6 +176,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const next = active();
     if (next === target) return false;
     version++;
+    commandPromptAt = -Infinity;
     target = next;last = intent = null;stamp = notice = '';
     inputPending = false;pointer = null;lastInput = -Infinity;retreatUntil = 0;expandAt = null;settleMs = 0;
     stopTimer();hide();
@@ -209,11 +211,22 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (next !== stamp) {
       // A short command can leave only a passthrough frame between
       // OSC 133 markers. Preserve the faster first appearance on startup.
-      const leftPrompt = stamp.startsWith('prompt/') && info.chat?.surface === 'passthrough' && !info.exited;
+      const wasPrompt = stamp.startsWith('prompt/'), surface = info.chat?.surface;
       stamp = next;
-      if (settings.expanded && (info.chat?.surface === 'running' || leftPrompt)) {
-        settleMs = quietMs;
+      if (settings.expanded && (surface === 'running' || wasPrompt && surface === 'passthrough' && !info.exited)) {
+        // A slower series of commands can repeatedly bring the body back
+        // for just a few frames. Extend only those short-lived returns.
+        if (wasPrompt) {
+          // Under load the shell status can trail the user's Enter.
+          const at = now();
+          const recentInput = lastInput > commandPromptAt && at - lastInput < burstMs;
+          const gap = (recentInput ? lastInput : at) - commandPromptAt;
+          const repeating = gap < burstMs && (gap >= quietMs || settleMs === burstMs);
+          settleMs = repeating ? burstMs : quietMs;
+        } else settleMs = Math.max(settleMs, quietMs);
         expandAt = null;
+      } else if (!wasPrompt && surface === 'prompt' && settleMs >= quietMs) {
+        commandPromptAt = now();
       }
       layout();
     }

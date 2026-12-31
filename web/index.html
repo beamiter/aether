@@ -198,7 +198,8 @@
       <button id="command-history-close" type="button" aria-label="Close" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
     </header>
     <div class="history-search">
-      <label><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="command-history-query" type="search" aria-label="Find command or directory" maxlength="4096" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F" placeholder="Find command or directory…" title='Ctrl+F to edit · Try cmd:git dir:"Client A" -exit:0' autofocus></label>
+      <!-- Leave room for one extra Unicode code point so a long edit reaches the 4,096-unit check. -->
+      <label><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input id="command-history-query" type="search" aria-label="Find command or directory" maxlength="4098" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F" placeholder="Find command or directory…" title='Ctrl+F to edit · Try cmd:git dir:"Client A" -exit:0' autofocus></label>
       <details id="command-history-help">
         <summary aria-label="Filter tips"><span>Filter </span>tips</summary>
         <div tabindex="0" role="region" aria-label="Search filters">

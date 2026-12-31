@@ -2216,14 +2216,20 @@ select:not([multiple]) {
 #command-palette-results button span {min-width: 0; overflow-wrap: anywhere; unicode-bidi: plaintext;}
 #command-palette-results button > .ui-icon {color: var(--accent); width: 1.4rem; height: 1.4rem;}
 #command-palette-results button > .ui-icon + span {flex: 1;}
-#command-palette-results button kbd {white-space: normal; text-align: end; overflow-wrap: anywhere;}
+#command-palette-results button kbd {max-width: 44%; white-space: normal; text-align: end; overflow-wrap: anywhere;}
 @media (max-height: 560px), (max-width: 540px) {
   #command-palette {top: 5vh; max-height: 90vh; padding: 10px 12px;}
   #palette-heading {margin-bottom: 6px; gap: 6px;}
   #palette-scopes {gap: 2px; padding-block: 6px; overflow: auto; max-height: 27vh; flex: none;}
   #palette-scopes button {padding: 3px 5px;}
   #command-palette-results button {padding: 6px 8px; gap: 6px;}
-  #command-palette-results button kbd {max-width: 44%;}
+}
+@media (max-height: 360px) {
+  #palette-scopes {display: flex; padding-block: 4px; white-space: nowrap;}
+}
+@media (max-width: 340px) {
+  #command-palette #command-palette-title {font-size: min(1rem, 5vw);}
+  #command-palette-count {font-size: min(.93rem, 4.6vw);}
 }
 #block-clear-review {max-width: min(32rem,calc(100vw - 32px));}
 #workspace-tab-title-menu {

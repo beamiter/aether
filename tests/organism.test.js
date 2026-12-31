@@ -495,3 +495,74 @@ test('an initial passthrough keeps the shorter layout delay',async t=>{
   await view.tick(260);
   assert(!view.full.hidden && view.compact.hidden);
 });
+
+test('a slower burst extends the pause only after a short-lived return',async t=>{
+  const view = await companion(t);
+  const {full,compact,fire,tick,flush,requests} = view;
+  const command = async () => {
+    fire('keydown',{key:'Enter'});
+    showSurface(view,'passthrough');
+    showSurface(view,'running');
+    await tick(150);
+    showSurface(view,'prompt');
+    await flush();
+  };
+  showSurface(view,'prompt');
+  await tick(1100);
+  await command();
+  await tick(800);
+  assert(!full.hidden && compact.hidden,'first command uses the regular delay');
+  for(const pause of [940,420,1500]){
+    await command();
+    await tick(pause);
+    assert(full.hidden && compact.hidden,'no return before the next command');
+  }
+  await tick(360);
+  assert(!full.hidden && compact.hidden);
+  const count = requests.length;
+  await tick(5000);
+  assert.equal(requests.length,count,'static motion has no idle timer');
+  await command();
+  await tick(780);
+  assert(!full.hidden && compact.hidden,'a later isolated command resumes quickly');
+});
+
+test('a recent command in one tab does not postpone a different tab’s pose',async t=>{
+  const view = await companion(t);
+  const {state,organism,full,compact,tick,flush} = view;
+  showSurface(view,'prompt');
+  showSurface(view,'running');
+  await tick(120);
+  showSurface(view,'prompt');
+  await tick(800);
+  state.owner = {epoch:2};
+  organism.updateOwner();
+  await flush();
+  showSurface(view,'prompt');
+  showSurface(view,'passthrough');
+  await tick(120);
+  showSurface(view,'prompt');
+  await tick(780);
+  assert(!full.hidden && compact.hidden);
+});
+
+test('a delayed shell status cannot split a burst after Enter',async t=>{
+  const view = await companion(t);
+  const {full,fire,tick,flush} = view;
+  showSurface(view,'prompt');
+  showSurface(view,'running');
+  await tick(150);
+  showSurface(view,'prompt');
+  await tick(1150);
+  assert(!full.hidden);
+  fire('keydown',{key:'Enter'});
+  await tick(950);
+  showSurface(view,'running');
+  await tick(160);
+  showSurface(view,'prompt');
+  await flush();
+  await tick(1100);
+  assert(full.hidden,'the shell reported the command later than the user submitted it');
+  await tick(800);
+  assert(!full.hidden);
+});

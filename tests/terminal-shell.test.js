@@ -201,6 +201,129 @@ test('palette rejects mismatched field text and respects a fresh edit before act
   assert.deepEqual(calls, ['Split pane']);
 });
 
+test('Ctrl+Space cannot click a palette button or repeat into the query after Control comes up', () => {
+  const ui = palette([{label:'New tab'}]);
+  for (const target of [ui.buttons[0], ui.selectors[0], ui.close, ui.query]) {
+    target.focus();
+    const press = flags => ui.dialog.send('keydown', {key:' ', code:'Space', target, ...flags});
+    assert.equal(!!press({ctrlKey:true}).defaultPrevented, target !== ui.query);
+    ui.release('Control', {code:'ControlLeft'});
+    assert.ok(ui.press(' ', {target, code:'Space', repeat:false}).defaultPrevented);
+    ui.release(' ', {code:'Space'});
+    assert.equal(press({}).defaultPrevented, undefined);
+  }
+  assert.ok(ui.dialog.open);
+});
+
+test('palette navigation can repeat across rows, but releasing Control never edits the query', () => {
+  const ui = palette([{label:'Tab A'}, {label:'Tab B'}]);
+  const press = (key, flags) => {
+    const event = ui.press(key, {target:ui.focused, ...flags});
+    if (!event.defaultPrevented) ui.dialog.send('keydown', event);
+    return event;
+  };
+  for (const key of ['n','p','f']) {
+    const code = 'Key' + key.toUpperCase();
+    ui.search(key === 'n' ? 'Tab' : 'No results');
+    ui.query.focus();
+    press(key, {code, ctrlKey:true});
+    press(key, {code, ctrlKey:true, repeat:true});
+    if (key === 'n') assert.equal(ui.focused, ui.buttons[1]);
+    ui.release('Control', {code:'ControlLeft'});
+    assert.ok(press(key, {code, repeat:false}).defaultPrevented);
+    assert.ok(press(key, {code, repeat:true}).defaultPrevented);
+    ui.release(key, {code});
+    assert.equal(press(key, {code}).defaultPrevented, undefined);
+  }
+});
+
+test('refreshing tab results keeps the exact focused owner through reordering and privacy updates', () => {
+  const tabs = [{id:'a',target:{}}, {id:'b',target:{}}], calls = [];
+  const ui = palette([], {sources:{'#':() => tabs.map(tab => ({
+    paletteTab:{...tab}, label:'部署', run:() => calls.push(tab.id),
+  }))}});
+  ui.search('＃ 部署');
+  const old = ui.buttons[1];
+  old.focus();
+  tabs.reverse();
+  ui.dialog.send('keydown', {key:'F5', target:old});
+  assert.equal(ui.focused, ui.buttons[0]);
+  ui.privacyChanged();
+  ui.shell.setShortcuts([]);
+  assert.equal(ui.focused, ui.buttons[0]);
+  old.click();
+  assert.deepEqual(calls, []);
+  ui.enter(ui.focused);
+  assert.deepEqual(calls, ['b']);
+});
+
+test('a lost tab cannot redirect Enter to a same-title replacement before an explicit new choice', () => {
+  for (const changed of [{id:'c'}, {target:{}}]) {
+    const tabs = [{id:'a',target:{}}, {id:'b',target:{}}], calls = [];
+    const ui = palette([], {sources:{'#':() => tabs.map(tab => ({
+      paletteTab:{...tab}, label:'Build', run:() => calls.push(tab.id),
+    }))}});
+    ui.search('# Build');
+    ui.buttons[1].focus();
+    Object.assign(tabs[1], changed);
+    ui.privacyChanged();
+    assert.equal(ui.focused, ui.query);
+    ui.shell.refreshAvailability();
+    ui.shell.setShortcuts([]);
+    ui.enter();
+    assert.deepEqual(calls, []);
+    ui.query.send('compositionstart');
+    ui.query.value = '# Buildzhong';
+    ui.query.send('input', {isComposing:true});
+    ui.privacyChanged();
+    ui.query.value = '# Build';
+    ui.query.send('compositionend', {data:''});
+    ui.query.send('keyup', {key:'Escape'});
+    ui.enter();
+    assert.deepEqual(calls, []);
+    assert.ok(ui.buttons.every(button => button.getAttribute('data-default-action') === null));
+    assert.match(ui.doc.querySelector('#command-palette-count').textContent, /choose again/i);
+    ui.dialog.send('keydown', {key:'ArrowDown', target:ui.query});
+    ui.enter(ui.focused);
+    assert.deepEqual(calls, ['a']);
+  }
+});
+
+test('resizing follows the query’s default until the reader manually scrolls away', () => {
+  const ui = palette([{label:'First',enabled:()=>false}, {label:'Last'}]);
+  const list = ui.doc.querySelector('#command-palette-results');
+  const last = ui.buttons[1], seen = [];
+  list.clientWidth = 480;
+  list.getBoundingClientRect = () => ({top:0,bottom:240});
+  last.getBoundingClientRect = () => ({top:300,bottom:350});
+  last.scrollIntoView = ({block}) => seen.push(block);
+  list.resize();
+  assert.deepEqual(seen,['nearest']);
+  list.send('scroll');
+  list.clientWidth = 310;
+  list.resize();
+  assert.deepEqual(seen,['nearest']);
+  assert.equal(ui.focused, ui.query);
+});
+
+test('a short palette reveals the active scope on input, resize and reopen', () => {
+  const ui = palette([], {sources:{'/':() => []}});
+  const seen = [];
+  for (const selector of ui.selectors) {
+    selector.parentElement = {scrollWidth:600, clientWidth:240};
+    selector.scrollIntoView = ({block,inline}) => seen.push([selector.dataset.scope,block,inline]);
+  }
+  ui.search('／ 文件');
+  ui.search('／ 文件名');
+  ui.doc.querySelector('#command-palette-results').resize();
+  ui.close.click();
+  ui.doc.activeElement = null;
+  ui.doc.querySelector('#command-palette-open').click();
+  assert.deepEqual(seen, [
+    ['/','nearest','nearest'], ['/','nearest','nearest'], ['>','nearest','nearest'],
+  ]);
+});
+
 test('palette keeps navigation shortcuts local even when the search is empty', () => {
   const ui = palette([{label:'Command',run:() => assert.fail('empty')}]);
   ui.search('no results');

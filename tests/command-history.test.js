@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {fuzzyHistoryMatch, installCommandHistory} from '../web/command-history.js';
 
 test('history fuzzy matching scans the full command and handles Unicode case folding', () => {
@@ -8,7 +9,7 @@ test('history fuzzy matching scans the full command and handles Unicode case fol
   assert.equal(fuzzyHistoryMatch('x'.repeat(2000) + 'needle', 'needle'), true);
 });
 function element() {
-  return {handlers: {}, attributes: {}, children: [], value: '', options: [], textContent: '',
+  return {handlers: {}, attributes: {}, style: {}, offsetHeight: 0, children: [], value: '', options: [], textContent: '',
     addEventListener(name, fn) {
       const prior = this.handlers[name];
       this.handlers[name] = prior ? event => { prior(event); return fn(event); } : fn;
@@ -1073,7 +1074,7 @@ test('preview shows the native command and directory intact and copy never inser
   assert.equal(h.insertions.length, 0);
   assert.match(h.control('status').textContent, /copied/);
   assert(h.key('Escape'));
-  assert.equal(h.focused(), button);
+  assert.equal(h.focused(), inspect, 'a pointer click can activate Preview without focusing it');
   assert.equal(h.control('preview').hidden, true);
   assert.equal(h.control('text').textContent, '');
   assert.equal(h.control('location').textContent, '');
@@ -1340,4 +1341,180 @@ test('returning to a history page reuses immutable time summaries while retiring
   h.key('PageUp',{altKey:true});assert.equal(formatted,101);
   assert.notEqual(h.control('results').children[0].children[0],first);
   await first.handlers.click();assert.equal(h.insertions.length,0);
+});
+
+test('an oversized history edit cannot silently match its first 4,096 units, including IME commits', async () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const limit = Number(html.match(/id="command-history-query"[^>]*maxlength="(\d+)"/)[1]);
+  const prefix = 'cmd:printf'.padEnd(4096);
+  const h = setup(async () => history([row]));
+  h.picker.open(prefix); await tick();
+  const field = h.control('query'), submit = h.control('form button[type="submit"]');
+  assert(!submit.disabled);
+  const stale = h.control('results').children[0].children[0];
+  for (const suffix of ['-exit:0', '🧪', '中文']) {
+    field.handlers.compositionstart();
+    const edit = (prefix + suffix).slice(0, limit);
+    // Native fields can omit a partial surrogate pair at maxlength.
+    field.value = edit.replace(/[\uD800-\uDBFF]$/, '');
+    field.handlers.input({isComposing:true});
+    assert(submit.disabled);
+    field.handlers.compositionend({data:suffix});
+    assert.equal(field.attributes['aria-invalid'], 'true');
+    assert.match(h.control('status').textContent, /4,096/);
+    assert(submit.disabled);
+    await stale.handlers.click();
+    h.control('form').handlers.submit({preventDefault() {}});
+    assert.deepEqual(search(h, prefix), [7]);
+  }
+  assert.deepEqual(h.insertions, []);
+});
+
+test('returning from Preview keeps the action as well as the row, even after browsing', async () => {
+  const h = setup(async () => history(pageRows(3)));
+  h.picker.open(); await tick();
+  const inspect = index => h.control('results').children[index].children[2];
+  inspect(0).focus();
+  assert(h.key('F4'));
+  assert(h.key('Escape'));
+  assert.equal(h.focused(), inspect(0));
+  for (const [key, index] of [['Escape', 1], ['F4', 2], ['Back', 2]]) {
+    h.focused().handlers.click();
+    assert.equal(h.focused(), h.control('detail'));
+    h.key('n', ctrl);
+    if (key === 'Back') h.control('back').handlers.click();
+    else assert(h.key(key));
+    assert.equal(h.focused(), inspect(index));
+  }
+  const command = h.control('results').children[2].children[0];
+  command.focus();
+  assert(h.key('F4'));
+  assert(h.key('Escape'));
+  assert.equal(h.focused(), command);
+  assert.deepEqual(h.insertions, []);
+});
+
+test('Preview reserves the wrapped history status so a second click cannot land on Insert', async () => {
+  const win = element();
+  const h = setup(async () => ({...history(), diagnostics:['Older records were skipped.']}), {defaultView:win});
+  h.picker.open(); await tick();
+  const status = h.control('status');
+  status.offsetHeight = 84;
+  h.control('results').children[0].children[2].handlers.click();
+  assert.equal(status.style.minHeight, '84px');
+  status.offsetHeight = 40;
+  h.key('n', ctrl);
+  assert.equal(status.style.minHeight, '84px');
+  h.control('back').handlers.click();
+  assert.equal(status.style.minHeight, '');
+  h.focused().handlers.click();
+  assert.equal(status.style.minHeight, '40px');
+  win.handlers.resize();
+  assert.equal(status.style.minHeight, '');
+  h.key('Escape');
+  h.control('query').focus();
+  h.key('F4');
+  assert.equal(status.style.minHeight, '');
+  assert.deepEqual(h.insertions, []);
+});
+
+test('history filtering restores focus when the focused footer action disappears or disables', async () => {
+  const h = setup(async () => history(pageRows(101)));
+  for (const name of ['next', 'prev', 'copy-directory', 'form button[type="submit"]']) {
+    h.picker.open(); await tick();
+    if (name === 'prev') h.key('PageDown', {altKey:true});
+    const action = h.control(name);
+    assert(!action.disabled && !action.hidden);
+    action.focus();
+    h.key('o', ctrl);
+    assert.equal(h.focused(), name === 'prev' ? h.control('query') : action);
+    h.key('o', ctrl);
+    assert.equal(h.focused(), h.control('query'));
+  }
+});
+
+test('history shortcuts keep held keys out of the query and the terminal after modifier release', async () => {
+  const h = setup(async () => history(pageRows(101)), {copy: async () => {}});
+  const captured = (key, code, extra = {}) => {
+    const event = {key, code, repeat:false, target:h.focused(), ...extra,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }};
+    h.handlers.keydown(event);
+    return Boolean(event.prevented && event.stopped);
+  };
+  const release = key => h.handlers.keyup({key, code:key + 'Left'});
+  h.picker.open('echo');
+  for (const key of ['n', 'p', 'f', 'd', 'u', 'o', 'PageDown']) {
+    const paging = key === 'PageDown';
+    const code = paging ? key : key === 'f' ? 'Unidentified' : 'Key' + key.toUpperCase();
+    const flags = paging ? {altKey:true} : ctrl;
+    assert(h.key(key, {...flags, code}));
+    if (key === 'n') {
+      assert(!captured(key, code, {...flags, repeat:true}));
+      assert(h.key(key, {...flags, code, repeat:true}));
+      await tick();
+      assert.equal(h.focused().textContent, 'echo 2');
+      h.key('Home', ctrl);
+    }
+    release(paging ? 'Alt' : 'Control');
+    assert(captured(key, code), key + ' with repeat reset by GTK');
+    assert(captured(key, code, {repeat:true}));
+    h.handlers.keyup({key, code});
+    assert(!captured(key, code));
+  }
+  assert(h.key('F4'));
+  assert(h.key('C', {ctrlKey:true, shiftKey:true, code:'KeyC'}));
+  h.control('close').handlers.click();
+  release('Shift');
+  assert(captured('c', 'KeyC', ctrl));
+  h.handlers.keyup({key:'c', code:'KeyC'});
+  assert(!captured('c', 'KeyC', ctrl));
+  assert.deepEqual(h.insertions, []);
+});
+
+test('switching input sources with Ctrl+Space cannot activate history or leave a stray space', async () => {
+  const h = setup(async () => history());
+  h.picker.open(); await tick();
+  for (const target of [h.control('query'), {tagName:'BUTTON'}, {tagName:'SELECT'}, {tagName:'SUMMARY'}]) {
+    for (const shiftKey of [false, true]) {
+      const event = {target, shiftKey, code:'Space'};
+      assert(!h.key(' ', event));
+      assert(h.key(' ', {...event, ctrlKey:true}));
+      h.handlers.keyup({key:'Control', code:'ControlLeft'});
+      let blocked = false;
+      h.handlers.keydown({key:' ', code:'Space', repeat:false,
+        preventDefault() { blocked = true; }, stopImmediatePropagation() {}});
+      assert(blocked);
+      h.handlers.keyup({key:' ', code:'Space'});
+    }
+  }
+  for (const flags of [{isComposing:true}, {keyCode:229}, {getModifierState:() => true},
+      {altKey:true}, {metaKey:true}, {target:h.control('detail')}])
+    assert(!h.key(' ', {ctrlKey:true, code:'Space', ...flags}));
+  assert.deepEqual(h.insertions, []);
+});
+
+test('history distinguishes collapsed directory labels without changing filters, preview or copy', async () => {
+  const paths = ['/work/A  B', '/work/A B', '/work/中文', '/work/中文 ', '/work/中文\\u0020'];
+  const copied = [];
+  const h = setup(async () => history(paths.map((cwd, id) => ({...row, id:id+1, cwd}))),
+    {cwd:paths[0], copy:async value => copied.push(value)});
+  h.picker.open(); await tick();
+  const cwd = h.control('cwd'), [, here, group] = cwd.children;
+  const options = [here, ...group.children];
+  assert.deepEqual(options.map(option => option.value), paths);
+  const labels = options.map(option => option.textContent.trim().replace(/ +/g, ' '));
+  assert.deepEqual(labels, ['/work/A\\u0020\\u0020B', '/work/A B', '/work/中文',
+    '/work/中文\\u0020', '/work/中文\\\\u0020']);
+  for (const [index, path] of paths.entries()) {
+    cwd.value = path;
+    cwd.handlers.change();
+    assert.deepEqual(visible(h), ['command-history-meta-' + (index+1)]);
+    assert(h.control('results').children[0].children[1].textContent.endsWith(labels[index]));
+    h.key('F4');
+    assert.equal(h.control('location').textContent, path);
+    await h.control('copy-directory').handlers.click();
+    h.key('Escape');
+  }
+  assert.deepEqual(copied, paths);
+  assert.deepEqual(h.insertions, []);
 });

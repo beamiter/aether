@@ -1722,3 +1722,134 @@ test('path properties use the original projection without expanding tildes or co
   h.filter('has:space has:absolute');h.key('a',{altKey:true});await tick();
   assert.deepEqual(h.writes,["'/work/Project A/İ.rs' 'C:\\My Project\\b.rs'"]);
 });
+
+test('IME switches and replayed preedit keys cannot copy, refresh or close Quick Select',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  for(const id of ['-all','-refresh','-close']){
+    const target=h.get(id);
+    target.focus();
+    assert(h.key(' ',{target,code:'Space',ctrlKey:true}).defaultPrevented);
+    h.release('Control','ControlLeft');
+    assert(h.key(' ',{target,code:'Space'}).defaultPrevented);
+    h.release(' ','Space');
+    assert(!h.key(' ',{target,code:'Space'}).defaultPrevented);
+  }
+  for(const [key,code,extra] of [['Enter','Enter',{}],['1','Digit1',{altKey:true}],['n','KeyN',{altKey:true}]]){
+    assert(!h.key('Process',{code,...extra}).defaultPrevented);
+    assert(h.key(key,{code,...extra}).defaultPrevented);
+    h.release(key,code);
+  }
+  h.key('Dead',{code:'Digit1',altKey:true,getModifierState:()=>true});
+  assert(!h.key('1',{code:'Digit1'}).defaultPrevented);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.reads.length,1);
+  assert(h.get().open);
+  h.key('Enter',{code:'Enter'});await tick();
+  assert.deepEqual(h.writes,[results.items[0].value]);
+});
+
+test('button focus respects the declared batch shortcut and retries that exact format',async()=>{
+  const values=results.items.map(item=>item.value);
+  for(const [id,mod,retry,text] of [
+    ['-refresh',{ctrlKey:true},'-all',values.join('\n')],
+    ['-all',{shiftKey:true},'-json',JSON.stringify(values)],
+    ['-close',{shiftKey:true},'-json',JSON.stringify(values)],
+  ]){
+    let fail=true;
+    const h=harness(()=>{if(fail)throw Error('busy');}),target=h.get(id);
+    h.picker.open();h.reads[0](results);await tick();
+    target.focus();
+    assert(h.key('Enter',{target,code:'Enter',...mod}).defaultPrevented);
+    h.release('Enter','Enter');await tick();
+    assert.equal(h.focus(),h.get(retry));
+    fail=false;h.focus().click();await tick();
+    assert.deepEqual(h.writes,[text,text]);
+    assert.equal(h.reads.length,1);
+  }
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Insert');h.filter('type:url');
+  assert(h.key('Enter',{target:h.get('-refresh'),shiftKey:true}).defaultPrevented);
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.reads.length,1);
+});
+
+test('clicking a result keeps its highlighted value available for Enter after a failed copy',async()=>{
+  const h=harness(()=>{throw Error('busy');});
+  h.picker.open();h.reads[0](results);await tick();
+  h.get().focus();
+  h.get('-items').children[1].click();await tick();
+  assert.equal(h.focus(),h.get('-query'));
+  h.key('Enter',{target:h.focus()});await tick();
+  assert.deepEqual(h.writes,[results.items[1].value,results.items[1].value]);
+});
+
+test('Tab reaches the detail only when it scrolls and skips the combobox-owned list',async()=>{
+  const h=harness(),detail=h.get('-detail'),refresh=h.get('-refresh'),mark=h.get('-mark');
+  detail.clientHeight=detail.scrollHeight=60;
+  h.picker.open();h.reads[0](results);await tick();
+  h.key('Tab',{target:refresh});assert.equal(h.focus(),mark);
+  detail.scrollHeight=220;h.resize();
+  h.key('ISO_Left_Tab',{target:mark});assert.equal(h.focus(),detail);
+  h.key('Tab',{target:detail,shiftKey:true});assert.equal(h.focus(),refresh);
+  h.key('Tab',{target:refresh});assert.equal(h.focus(),detail);
+  assert(!h.key('Home',{target:detail}).defaultPrevented);
+  h.key('Tab',{target:detail});assert.equal(h.focus(),mark);
+  detail.clientHeight=220;h.resize();
+  h.key('Tab',{target:mark,shiftKey:true});assert.equal(h.focus(),refresh);
+  assert.deepEqual(h.writes,[]);
+});
+
+test('escaped Unix spaces stay in the native filename without merging distinct parents',async()=>{
+  const h=harness();
+  const path=(dir,name,suffix='')=>({kind:'Path',value:dir+name+suffix,sequence:null,
+    path:{end:dir.length+name.length,name:[dir.length,dir.length+name.length]}});
+  const items=[
+    path('./my\\ folder/','report\\ final.rs',':14:4'),path('./my/ folder/','report final.rs'),
+    path('./my folder/','report final.rs'),path('./my\\  folder/','report\\  final.rs'),
+    path('./my\\ folder/İ/','🧪\\ 例子.ts','#L4'),path('C:/src\\ lib/',' report.rs'),
+    path('\\\\host\\share\\ lib\\','report.rs'),path('./my\\ folder/','report\\ bad.rs:0'),
+  ];
+  h.picker.open();h.reads[0]({...results,items});await tick();
+  for(const [text,ids] of [
+    ['name:report* line:14 col:4',[0]],['name:"report\\ final.rs"',[0]],
+    ['name:"report final.rs"',[1,2]],['name:"report\\  final.rs"',[3]],
+    ['parent:"./my\\ folder"',[0,7]],['parent:"./my/ folder"',[1]],['parent:"./my folder"',[2]],
+    ['tree:"./my\\ folder" -name:report*',[4]],['parent:"./my\\  folder"',[3]],
+    ['name:🧪* line:4',[4]],['parent:"c:/src/ lib" name:" report.rs"',[5]],
+    ['parent:"//host/share/ lib"',[6]],['parent:"//host/share\\ lib"',[6]],
+    ['parent:"\\\\host\\share\\ lib"',[6]],['name:report* ext:rs -has:line',[1,2,3,6,7]],
+  ]){
+    h.filter(text);
+    const matches=h.get('-items').children.map(row=>row.children[1].textContent);
+    assert.deepEqual(matches,ids.map(i=>items[i].value),text);
+  }
+  h.filter('-name:"C:\\ folder"');
+  assert.equal(h.get('-all').disabled,true);
+  h.filter('tree:"./my\\ folder"');
+  h.get('-names').click();await tick();
+  assert.deepEqual(h.writes,['report\\ final.rs\n🧪\\ 例子.ts\nreport\\ bad.rs:0']);
+});
+
+test('releasing Ctrl first cannot replace a filter or change its caret through a held shortcut',async()=>{
+  for(const [key,code] of [['f','KeyF'],['m','KeyM'],['a','KeyA'],[' ','Space'],['n','KeyN'],
+    ['p','KeyP'],['Home','Home'],['End','End']]){
+    const h=harness(),query=h.get('-query');
+    h.picker.open();h.reads[0](results);await tick();
+    if(key==='m')h.key('Insert');
+    if(key==='p'){h.key('End',{ctrlKey:true,code:'End'});h.release('End','End');}
+    const chord={code,ctrlKey:true,shiftKey:key==='a'};
+    assert.equal(!!h.key(key,chord).defaultPrevented,key!==' ',code);
+    const first=query.attributes['aria-activedescendant'];
+    h.key(key,{...chord,repeat:true});
+    if(key==='n'||key==='p')assert.notEqual(query.attributes['aria-activedescendant'],first);
+    if(key==='a')h.release('Shift','ShiftLeft');
+    h.release('Control','ControlLeft');
+    assert.equal(h.key(key,{code,repeat:true}).defaultPrevented,true,code);
+    assert.equal(h.key(key,{code,repeat:false}).defaultPrevented,true,code);
+    h.release(key,code);
+    assert.equal(h.key(key,{code}).defaultPrevented,undefined,code);
+    assert.deepEqual(h.writes,[]);
+  }
+});

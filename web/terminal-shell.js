@@ -177,6 +177,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
   let rows = [], defaultButton = null, resultStop = null, search = null;
+  let lostTabQuery = null;
   let bindings;
   const shortcutLabels = new Map();
   const heldKeys = createHeldKeys();
@@ -302,6 +303,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         nextDefault ??= row.button;
       }
     }
+    if (lostTabQuery !== null) nextDefault = null;
     if (defaultButton === nextDefault && resultStop) return;
     defaultButton?.removeAttribute('data-default-action');
     nextDefault?.setAttribute('data-default-action', '');
@@ -348,11 +350,15 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     });
   }
 
+  function revealResult(button) {
+    button?.scrollIntoView?.({block:button.offsetHeight > list.clientHeight ? 'start' : 'nearest'});
+  }
+
   // Enter from the query can skip several unavailable results. Keep that
   // destination visible without stealing focus from a browsed result.
   function revealDefault() {
     if (dialog.open && document.activeElement === query && defaultButton) {
-      defaultButton.scrollIntoView?.({block: 'nearest'});
+      revealResult(defaultButton);
     }
   }
 
@@ -361,24 +367,30 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const Observe = document.defaultView?.ResizeObserver;
   if (Observe) {
     let width, height;
+    const trackedResult = () => document.activeElement === query ? defaultButton :
+      document.activeElement === resultStop ? resultStop : null;
     list.addEventListener('scroll', () => {
-      if (!resultStop || resultStop !== document.activeElement ||
-          list.clientWidth !== width || list.clientHeight !== height) return;
-      const row = resultStop.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+      const button = trackedResult();
+      if (!button || list.clientWidth !== width || list.clientHeight !== height) return;
+      const row = button.getBoundingClientRect(), bounds = list.getBoundingClientRect();
       followResult = row.bottom > bounds.top && row.top < bounds.bottom;
     });
     new Observe(() => {
       width = list.clientWidth;
       height = list.clientHeight;
-      if (dialog.open && currentQuery() && followResult && resultStop && resultStop === document.activeElement) {
-        resultStop.scrollIntoView({block:'nearest'});
-      }
+      if (!dialog.open || !currentQuery()) return;
+      revealScope();
+      if (followResult) revealResult(trackedResult());
     }).observe(list);
   }
 
   function render({next = paletteQuery(query.value, sources),
       matches = matchQuery(next, actions, keysFor, sources), fromInput = false} = {}) {
+    const scopeChanged = search?.prefix !== next.prefix;
     if (search?.value !== next.value) list.scrollTop = 0;
+    // Keep Enter blocked if cancelling preedit restores the same query
+    // after a privacy update cleared the previous results.
+    if (lostTabQuery !== next.value) lostTabQuery = null;
     search = next;
     if (list.inert) {
       list.inert = false;
@@ -389,6 +401,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (selector.getAttribute('aria-pressed') !== pressed) selector.setAttribute('aria-pressed', pressed);
     }
     if (!scopeButtons.includes(document.activeElement)) setScopeStop();
+    if (dialog.open && scopeChanged) revealScope();
     // Only reuse the current list while typing. Privacy changes and opening
     // the dialog must discard old buttons even when labels happen to match.
     empty.hidden = matches.length > 0;
@@ -401,10 +414,17 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (query.getAttribute('aria-invalid') !== invalid) query.setAttribute('aria-invalid', invalid);
     if (fromInput && dialog.open && sameRows(matches)) {
       updateResults();
+      showCount();
       revealDefault();
       return;
     }
     const focusedAction = rows.find(({button}) => button === document.activeElement)?.action;
+    // Tabs are fresh actions on every refresh. Keep the exact group and
+    // pane owner, never a matching title or a different tab at that index.
+    const tab = focusedAction?.paletteTab;
+    const restore = tab ? matches.find(({paletteTab}) =>
+      paletteTab && paletteTab.id === tab.id && paletteTab.target === tab.target) : focusedAction;
+    if (tab && !restore) lostTabQuery = next.value;
     resultStop = null;
     rows = matches.map(action => {
       const item = document.createElement('li');
@@ -414,7 +434,14 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       label.textContent = title;
       button.type = 'button';
       button.tabIndex = -1;
-      button.addEventListener('focus', () => setResultStop(button));
+      button.addEventListener('focus', () => {
+        setResultStop(button);
+        if (lostTabQuery !== null) {
+          lostTabQuery = null;
+          updateResults();
+          showCount();
+        }
+      });
       if (icon?.localName === 'svg') button.append(icon.cloneNode(true));
       button.append(label);
       const reason = document.createElement('small');
@@ -432,11 +459,17 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     });
     updateResults();
     list.replaceChildren(...rows.map(row => row.item));
-    count.textContent = rows.length ? rows.length + (rows.length === 1 ? ' result' : ' results') : '';
-    if (focusedAction) (rows.find(({action}) => action === focusedAction)?.button ?? query).focus();
+    showCount();
+    if (focusedAction) (rows.find(({action}) => action === restore)?.button ?? query).focus();
     if (document.activeElement === query) list.setAttribute('data-query-focus', '');
     else list.removeAttribute('data-query-focus');
     revealDefault();
+  }
+
+  function showCount() {
+    const text = !rows.length ? '' : lostTabQuery !== null ? 'Tab changed. Choose again.' :
+      rows.length + (rows.length === 1 ? ' result' : ' results');
+    if (count.textContent !== text) count.textContent = text;
   }
 
   function closePalette() {
@@ -452,6 +485,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       return;
     }
     input.reset();
+    lostTabQuery = null;
     query.value = '';
     onOpen();
     render();
@@ -465,6 +499,12 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       const index = selector === button ? 0 : -1;
       if (selector.tabIndex !== index) selector.tabIndex = index;
     }
+  }
+  function revealScope() {
+    const button = scopeButtons.find(button => button.tabIndex === 0);
+    const group = button?.parentElement;
+    if (group && (group.scrollHeight > group.clientHeight || group.scrollWidth > group.clientWidth))
+      button.scrollIntoView({block:'nearest', inline:'nearest'});
   }
   function changeScope(key) {
     if (!dialog.open || !currentQuery()) return;
@@ -484,6 +524,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     input.reset();
+    lostTabQuery = null;
     query.value = '';
     clearResults();
   });
@@ -502,6 +543,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     list.setAttribute('data-query-focus', '');
     setResultStop();
     setScopeStop();
+    revealScope();
     revealDefault();
   });
   query.addEventListener('focusout', () => list.removeAttribute('data-query-focus'));
@@ -511,6 +553,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       return;
     }
     if (event.defaultPrevented || event.getModifierState?.('AltGraph')) return;
+    // Ctrl+Space can switch input methods and still click a focused
+    // button on release. Leave the first key in the field to the IME.
+    if (event.key === ' ' && event.ctrlKey) {
+      if (event.target !== query) event.preventDefault();
+      if (!event.repeat) holdKey(event);
+      return;
+    }
     // WebKit's search field can consume Escape even with an empty query.
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -524,7 +573,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         currentQuery() && search.prefix === '#') {
       event.preventDefault();
       if (!event.repeat) {
-        query.focus();
+        holdKey(event);
+        if (event.target !== resultStop) query.focus();
         render();
       }
       return;
@@ -545,6 +595,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (event.ctrlKey && !event.altKey && !event.metaKey && currentQuery()) {
       if (!event.shiftKey && event.key.toLowerCase() === 'f') {
         event.preventDefault();
+        holdKey(event);
         query.focus();
         // Leave an explicit scope in place when replacing the search text.
         const start = search.prefix ? query.value.length - search.body.length : 0;
@@ -554,6 +605,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       if (scopeButtons.length && tab) {
         event.preventDefault();
         if (event.repeat) return;
+        holdKey(event);
         const index = scopeButtons.findIndex(button => button.dataset.scope === search.prefix);
         const length = scopeButtons.length;
         const next = event.shiftKey || backTab ? (index <= 0 ? length - 1 : index - 1) : (index + 1) % length;
@@ -605,6 +657,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (edge && fromQuery && !event.ctrlKey) return;
     if (!edge && !page && key !== 'ArrowDown' && key !== 'ArrowUp') return;
     event.preventDefault();
+    if (event.ctrlKey) holdKey(event, {allowRepeat:true});
     if (!rows.length) return;
     if (key === 'ArrowUp' && index <= 0) return query.focus();
     const step = key === 'ArrowDown' || key === 'PageDown' ? 1 : -1;
@@ -613,7 +666,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         Math.min(index + step, rows.length - 1);
     const button = rows[next].button;
     button.focus({preventScroll:true});
-    button.scrollIntoView?.({block:button.offsetHeight > list.clientHeight ? 'start' : 'nearest'});
+    revealResult(button);
   });
 
   document.addEventListener('keydown', event => {

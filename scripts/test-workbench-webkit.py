@@ -159,10 +159,19 @@ def exercise_commands(driver):
     """, "history preview did not show the original command and directory")
     driver.type("#command-history-detail", "\ue00c")
     check(driver, """
-        document.activeElement === document.querySelector('#command-history-results button:first-child') &&
+        document.activeElement === document.querySelector('#command-history-results .history-preview') &&
         !document.querySelector('#command-history-text').textContent &&
         !document.querySelector('#command-history-location').textContent
-    """, "Escape did not restore the selected command and clear its preview")
+    """, "Escape did not restore Preview on the selected command and clear its detail")
+    # Returning to an inspection button must never arm Insert on Enter.
+    driver.keys(ENTER)
+    check(driver, """
+        document.activeElement.id === 'command-history-detail' &&
+        document.querySelector('#command-history-text').textContent.includes('result-3')
+    """, "Enter after leaving Preview did not inspect the same command")
+    driver.click("#command-history-back")
+    check(driver, "document.activeElement === document.querySelector('#command-history-results .history-preview')",
+          "Back changed the history action")
     driver.type("#command-history-query", " exit:bad")
     check(driver, """
         document.querySelector('#command-history-query').getAttribute('aria-invalid') === 'true' &&

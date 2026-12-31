@@ -272,7 +272,9 @@ In **# Tabs**, try `# is:split -is:current`, `# panes:2+` or
 `# dir:"/work/Client A"`. The tab picker’s filters work here too. Plain text
 also matches visible tab details and title abbreviations. Use `title:` to
 search a literal title that contains a filter name. Press `F5` to refresh
-the list without losing the query. Hidden titles, directories, shell numbers
+the list without losing the query. A focused result stays on the same tab
+and pane when possible. If it disappears or reconnects, choose a result
+again before pressing Enter. Hidden titles, directories, shell numbers
 and presentation modes stay private.
 
 ### Shortcut overrides
@@ -925,7 +927,9 @@ The search field keeps focus after a refresh. Use ↑ / ↓ or `Ctrl+P` /
 `Ctrl+N` to move one item at a time. `Page Up` and `Page Down` move by
 the visible list height, including wrapped rows. `Ctrl+Home` and `Ctrl+End`
 select the first and last result. Plain `Home` and `End` move the cursor.
-If the pane is temporarily unavailable, press `F5` to retry.
+If a value overflows the details area, press Tab to reach it and use
+Home or End to read the beginning or end. If the pane is temporarily
+unavailable, press `F5` to retry.
 
 To collect several values, click their checkboxes, Shift+click a row or
 press `Insert` on the highlighted result. **Mark shown** (`Ctrl+Shift+A`)
@@ -1072,7 +1076,10 @@ Use `name:main.rs` or `文件名：main.rs` to match the complete filename,
 ignoring case. For example, this finds `src/Main.RS:7:2` and keeps the
 line and column when you copy it. An asterisk matches zero or more
 characters. Try `ext:rs -name:*.test.*` to exclude test files, or
-`name:"annual report*.pdf"` for names with spaces. An empty pattern,
+`name:"annual report*.pdf"` for names with spaces. Match the displayed
+spelling of escaped spaces. For example, `name:"report\ final.rs"` matches
+`./dir/report\ final.rs:14:4` and `name:"report final.rs"` matches the
+unescaped spelling. An empty pattern,
 unpaired quotes, directory separators or `?` disable copying. To search
 for the literal text `name:main.rs`, type `"name:main.rs"`.
 
@@ -1253,8 +1260,9 @@ then below the transcript. When space is tight or in Shell view, it appears
 as a compact glyph in the status bar. Ordinary typing and short clicks on
 terminal output hold the current pose still. Dragging or holding the mouse
 button down moves the companion out of the way. It normally waits 250 ms
-for space to settle before expanding. Between commands it waits 700 ms
-to avoid flashing during short command bursts. It steps aside for text
+for space to settle before expanding. After a command it waits 700 ms.
+If another command starts just as the companion returns, it waits up to
+1.8 seconds between commands to avoid flickering. It steps aside for text
 selection, input method composition, full-screen applications, private
 tabs and remote sessions.
 
@@ -2841,7 +2849,10 @@ Command output stays in the separate opt-in output checkpoints.
 Restored command cards never enter the metadata index again.
 
 The picker reads up to 2,000 records from the last 4 MiB in the background.
-Search commands or directories. Choose an exact path from **Directory**.
+Search commands or directories. The search field rejects queries longer
+than 4,096 UTF-16 units. Choose an exact path from **Directory**.
+The list shows repeated or trailing spaces as `\u0020` so you can tell
+similar directories apart. Copying keeps the original path.
 The current directory and your existing selection stay at the top after a
 reload. Other paths appear under **Recorded directories** with the most recent first.
 Press `Ctrl+D` to toggle the current directory,
@@ -2891,7 +2902,8 @@ Choose **Preview** or press `F4` to read the complete recorded command and
 directory. Use `Ctrl+P` and `Ctrl+N` to preview other results on this page.
 **Copy command** (`Ctrl+Shift+C`) copies only the command, preserving
 spaces and leaving the prompt untouched. Press `Esc` or `F4` to return to
-the selected row, or `Ctrl+F` to edit the search.
+the selected row, or `Ctrl+F` to edit the search. If you opened the record
+with **Preview**, you return to that button and Enter previews it again.
 
 Activate a command or choose **Insert selected**.
 The exact native record is inserted into the original live shell prompt for

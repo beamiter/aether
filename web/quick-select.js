@@ -118,7 +118,11 @@ function localRange(value,leaf){
   return lines?{name,lines}:null;
 }
 
-// Parse only the folded search key. Keep the original clipboard text intact.
+// Native offsets distinguish escaped Unix spaces from Windows separators.
+// Slice before case folding: a dotted capital I can change UTF-16 length.
+function leafStart({value,path}){
+  return path?.name?.[0]??Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1;
+}
 function fileParts(item){
   if(item.kind!=='Path'&&item.kind!=='URL')return {name:''};
   const value=item.search.slice(item.kind.length+1);
@@ -133,7 +137,7 @@ function fileParts(item){
     const name=path.slice(path.lastIndexOf('/')+1);
     return {name,lines:name&&hash>=0?anchor(value.slice(hash+1)):null};
   }
-  const leaf=value.slice(Math.max(value.lastIndexOf('/'),value.lastIndexOf('\\'))+1);
+  const leaf=item.value.slice(leafStart(item)).toLowerCase();
   const range=localRange(value,leaf);
   if(range)return range;
   const hash=leaf.lastIndexOf('#');
@@ -182,8 +186,14 @@ function originalParent({kind,path,value}) {
   return /[\\/]$/.test(prefix)?prefix.slice(0,-1):'';
 }
 
+function normalizeDirectory(text) {
+  // A Unix escape in "my\ folder" is distinct from a child named " folder".
+  const windows=/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(text);
+  return text.replace(windows?/\\/g:/\\(?! )/g,'/').toLowerCase();
+}
+
 function explicitParent(item) {
-  return originalParent(item).replaceAll('\\','/').toLowerCase();
+  return normalizeDirectory(originalParent(item));
 }
 
 // Use the same original UTF-16 slice as Paths and Args. Never resolve a
@@ -200,7 +210,7 @@ function pathFlags({path,value}) {
 
 function directoryFilter(raw,tree,exclude) {
   if(!raw||/[*?"“”「」『』\p{Cc}\p{Cf}\ufffd]/u.test(raw))return null;
-  let key=raw.replaceAll('\\','/');
+  let key=normalizeDirectory(raw);
   const root=key==='/'||/^[a-z]:\/$/.test(key);
   if(!root) {
     if(key.endsWith('/'))key=key.slice(0,-1);
@@ -256,7 +266,7 @@ function matchingItems(items,query,selectedType,marked){
       continue;
     }
     if(name){
-      if(!value||/[\/\\?"“”「」『』]/u.test(value)){
+      if(!value||/[\/?"“”「」『』]|\\(?! )|^[a-z]:\\/u.test(value)){
         return {matches:[],error:'Invalid filename · Try name:main.rs or -文件名：*.test.* · Only * is a wildcard'};
       }
       names.push({parts:value.split(wildcard),exclude:Boolean(term[1])});
@@ -460,7 +470,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     copying=loading=composing=implicit=false;snapshot=null;
     items=[];rows=[];bulk=[];index=-1;
     marked.clear();markFilter=beforeReview=null;summary='';
-    list.replaceChildren();detail.textContent='';
+    list.replaceChildren();detail.textContent='';detail.tabIndex=-1;
     query.removeAttribute('aria-activedescendant');
     query.removeAttribute('aria-invalid');
     updateBulk();
@@ -474,7 +484,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     // Let the directory shrink first. Keep punctuation and RTL text in
     // the original order even when the filename itself needs clipping.
     const code=element('code',''),leaf=element('bdi','');
-    const cut=Math.max(0,item.value.lastIndexOf('/'),item.value.lastIndexOf('\\'));
+    const cut=Math.max(0,leafStart(item)-1);
     code.className='quick-select-path';
     // Flex items otherwise introduce a spoken space inside the path.
     code.setAttribute('aria-label',item.value);
@@ -487,13 +497,18 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   function revealChoice(){
     if(!dialog.open||index<0)return;
     list.children[index].scrollIntoView({block:'nearest'});
+    detail.tabIndex=detail.scrollHeight>detail.clientHeight?0:-1;
     if(followEnd){
       followedHeight=detail.scrollHeight;
       detail.scrollTop=followedHeight;
     }
   }
   const Observe=document.defaultView?.ResizeObserver;
-  if(Observe)new Observe(revealChoice).observe(list);
+  if(Observe){
+    const observer=new Observe(revealChoice);
+    observer.observe(list);
+    observer.observe(detail);
+  }
   detail.addEventListener('scroll',()=>{
     // A scroll queued before a reflow is not a request to leave the file
     // name. Only stop following if the preview still has the same height.
@@ -504,7 +519,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     if(index>=0)list.children[index].removeAttribute('data-active');
     index=rows.length?Math.max(0,Math.min(rows.length-1,next)):-1;
     if(index<0){
-      detail.textContent='';query.removeAttribute('aria-activedescendant');return;
+      detail.textContent='';detail.tabIndex=-1;query.removeAttribute('aria-activedescendant');return;
     }
     const node=list.children[index];
     node.setAttribute('data-active','true');
@@ -607,7 +622,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
         if(id!==generation||!canSelect()||item!==rows[i]||row!==list.children[i])return;
         choose(i);
         if(event?.target===box||event?.shiftKey)toggleMark();
-        else void copyMatches();
+        else {query.focus();void copyMatches();}
       });
       return row;
     }));
@@ -644,8 +659,8 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     // even one undone before the reply, owns the focus and the results.
     const revision=filterRevision;
     const sameFilter=()=>revision===filterRevision&&committed();
-    const action=document.activeElement;
-    const restoreAction=[paths,args,names,directories,json,all].includes(action);
+    const restoreAction=buttons.includes(document.activeElement);
+    const action={paths,args,names,directories,json,lines:all,selected:query}[format];
     // Keep host shortcuts out of an in-flight copy and make Enter retry
     // the same action on failure unless focus has moved elsewhere.
     if(restoreAction)dialog.focus();
@@ -763,7 +778,8 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   names.addEventListener('click',()=>void copyMatches('names'));
   directories.addEventListener('click',()=>void copyMatches('directories'));
   const close=get('-close');
-  const buttons=[close,back,review,clear,refresh,mark,paths,args,names,directories,json,all];
+  const order=[back,review,clear,close,query,type,refresh,detail,mark,paths,args,names,directories,json,all];
+  const buttons=order.filter(node=>node!==query&&node!==type&&node!==detail);
   close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('cancel',event=>{if(composing)event.preventDefault();});
   dialog.addEventListener('close',()=>{
@@ -780,23 +796,36 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   },true);
   document.defaultView?.addEventListener?.('blur',held.clear);
   dialog.addEventListener('keydown',event=>{
-    if(composing||event.isComposing||event.keyCode===229){
+    if(composing||event.isComposing||event.keyCode===229||event.key==='Process'||event.key==='Dead'){
       held.holdComposition(event);
+      if(!event.repeat&&event.altKey&&!event.ctrlKey&&!event.shiftKey&&!event.metaKey&&
+          !event.getModifierState?.('AltGraph')&&/^(Digit[1-9]|Numpad[1-9]|Key[AND])$/.test(event.code))holdShortcut(event);
       // The search field can clear the committed filter before the dialog
       // receives a native cancel, including just after an empty GTK end.
       if(event.key==='Escape')event.preventDefault();
       return;
     }
-    if(event.defaultPrevented||event.metaKey||event.getModifierState?.('AltGraph'))return;
-    if(event.key===' '&&event.ctrlKey&&event.shiftKey&&!event.altKey&&buttons.includes(event.target)){
-      // Repeating the picker shortcut must not activate a focused button.
-      event.preventDefault();return;
+    if(event.defaultPrevented)return;
+    const button=buttons.includes(event.target);
+    if(event.key===' '&&button&&(event.ctrlKey||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))){
+      // The picker shortcut or an IME switch can click a native button on release.
+      event.preventDefault();
+      if(!event.repeat)holdShortcut(event);
+      return;
     }
+    if(event.metaKey||event.getModifierState?.('AltGraph'))return;
     if(event.ctrlKey&&!event.altKey){
+      // Let the input method handle the first Ctrl+Space in the field.
+      if(event.key===' '&&event.target===query){
+        if(!event.repeat)holdShortcut(event);
+        return;
+      }
       const key=event.key.toLowerCase();
       if(event.shiftKey?key==='a':key==='m'||key==='f'){
         event.preventDefault();
-        if(event.repeat||copying||!current(generation))return;
+        if(event.repeat)return;
+        holdShortcut(event);
+        if(copying||!current(generation))return;
         if(key==='a')markShown();
         else if(key==='f'){query.focus();query.select();}
         else if(beforeReview)restoreFilters();
@@ -804,15 +833,14 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
         return;
       }
     }
-    if((event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
-      // WebKit can tab out to the document body while the modal stays open.
-      const last=[all,json,directories,names,args,paths,mark,refresh,type].find(control=>!control.disabled);
-      const first=[back,review,clear,close].find(control=>!control.disabled);
-      if(event.shiftKey&&(event.target===first||event.target===dialog)){
-        event.preventDefault();last.focus();
-      }else if(!event.shiftKey&&event.target===last){
-        event.preventDefault();first.focus();
-      }
+    const backTab=event.key==='ISOLeftTab'||event.key==='ISO_Left_Tab';
+    if((backTab||event.key==='Tab'||event.code==='Tab')&&!event.ctrlKey&&!event.altKey){
+      // The combobox owns list navigation. Only overflowing details need a scroll stop.
+      event.preventDefault();
+      const stops=order.filter(node=>!node.disabled&&!node.hidden&&(node!==detail||node.tabIndex===0));
+      const i=stops.indexOf(event.target);
+      const next=backTab||event.shiftKey?(i<=0?stops.length-1:i-1):(i+1)%stops.length;
+      stops[next].focus();
       return;
     }
     if(event.key==='Escape'){
@@ -845,23 +873,24 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       }
       return;
     }
-    if(event.key==='Enter'&&buttons.includes(event.target)){
-      if(event.repeat)event.preventDefault();
-      else holdShortcut(event); // Leave the initial activation to the native button.
-      return;
-    }
-    if(event.target!==query||event.altKey||(event.ctrlKey&&event.shiftKey))return;
-    if(event.key==='Enter'){
+    if(event.key==='Enter'&&!event.altKey&&(event.target===query||event.target===detail||
+        button&&(event.ctrlKey||event.shiftKey))){
       event.preventDefault();
       if(!event.repeat){holdShortcut(event);void copyMatches(event.shiftKey?'json':event.ctrlKey?'lines':'selected');}
       return;
     }
-    if(event.shiftKey)return;
+    if(event.key==='Enter'&&button){
+      if(event.repeat)event.preventDefault();
+      else holdShortcut(event); // Leave the initial activation to the native button.
+      return;
+    }
+    if(event.target!==query||event.altKey||event.shiftKey)return;
     let key=event.key;
     if(event.ctrlKey){
       if(key.toLowerCase()==='n')key='ArrowDown';
       else if(key.toLowerCase()==='p')key='ArrowUp';
       else if(key!=='Home'&&key!=='End')return;
+      if(!event.repeat)holdShortcut(event,{allowRepeat:true});
     }else if(key==='Home'||key==='End')return;
     if(key==='Insert'){
       event.preventDefault();

@@ -6115,6 +6115,7 @@ function paletteTabs(filter){
     const matches=tab=>tab?.id===id&&tab.target===target&&tab.title===title&&tab.available&&
       (!filter||paletteTabDetail(tab)===detail&&(!filter.structured||filter.matches(tab)));
     return {
+      paletteTab:{id,target},
       label:'Switch to tab · '+title,
       paletteDetail:detail,
       enabled:(pass={})=>{
