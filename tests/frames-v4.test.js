@@ -1807,3 +1807,36 @@ test('opaque animation replaces retained pixels and transparent frames repaint t
   assert.equal(clears.length,1);
   clearPaint(canvas);
 });
+
+test('dense mixed rows share only checked continuations and identical path characters within a row',()=>{
+  const cols=120, text='界 /src/1️⃣ /'.repeat(12);
+  // The literal spaces immediately after wide heads own their continuation cells.
+  const bytes=Buffer.concat(Array.from({length:12},()=>Buffer.from([
+    ...[2,0,1,1,1,1,1,2,0,1].flatMap((width,i)=>[1,2,3,4,5,6,0,width,i===7?3:1])
+  ])));
+  const row={wrapped:false,columns:cols,cell_bytes:bytes.toString('base64'),text};
+  const parse=patch=>accept(null,{kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_row:0},
+    cols,rows:[{...row,...patch},row],hyperlinks:[]}).rows;
+  const [a,b]=parse({});
+  assert.equal(a[1],a[8]);
+  assert.equal(a[2],a[6]);
+  assert.equal(a[2],a[9]);
+  assert.notEqual(a[1],b[1]);
+  assert.equal(a[7].text,'1️⃣');
+  assert.equal(a[7].width,2);
+  assert.equal(a[8].width,0);
+  assert.equal(a.textBytes,Buffer.byteLength(text));
+  assert.ok(a.every(Object.isFrozen));
+  for(const [offset,column] of [[0,6],[4,8],[6,9]]){
+    const changed=Buffer.from(bytes);changed[column*9+offset]++;
+    const [edited]=parse({cell_bytes:changed.toString('base64')});
+    assert.notEqual(edited[column],edited[column===8?1:2]);
+    assert.deepEqual(edited[column+10],a[column]);
+  }
+  const [marked]=parse({attributes:[{column:6,underline:'curly'}]});
+  assert.equal(marked[6].underline,'curly');
+  assert.notEqual(marked[6],marked[2]);
+  assert.throws(()=>parse({text:text.replace('1️⃣ ','1️⃣x')}),/wide span/);
+  const broken=Buffer.from(bytes);broken[8*9+7]=1;
+  assert.throws(()=>parse({cell_bytes:broken.toString('base64')}),/wide span/);
+});

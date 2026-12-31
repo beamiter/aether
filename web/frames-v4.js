@@ -460,6 +460,10 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
     }
     offset = textBytes = count;
   } else {
+    // Wide text in build logs interleaves paths, counters and continuation
+    // cells. Start a row-local cache only after a validated wide pair.
+    // Slot zero is the continuation, slots 1..94 are printable ASCII ink.
+    let mixed;
     for (let column = first, start = 0; column < last; column++, start += denseCellStride) {
       // Dense colors are already RGB bytes. Keep them as integers until a
       // consumer needs CSS, and pass them directly to the raster painter.
@@ -484,6 +488,18 @@ function validateDenseRow(row, cols, links, referenced, supportsImages, binary, 
       if (hyperlink_id !== undefined) {
         rowLinks.add(hyperlink_id);
         referenced.add(hyperlink_id);
+      }
+      if (!mixed && width === 0 && count >= 64 && !styles) mixed = [];
+      if (mixed && (width === 0 || (width === 1 && code > 32 && code <= 126))) {
+        const slot = width === 0 ? 0 : code-32;
+        let cell = mixed[slot];
+        if (!cell || cell.foreground !== foreground || cell.background !== background || cell.style !== style) {
+          cell = mixed[slot] = Object.freeze({text:glyph,width,style,foreground,background,
+            underline:undefined,underline_color:undefined,hyperlink_id:undefined});
+        }
+        decoded.push(cell);
+        blank = undefined;
+        continue;
       }
       const plainBlank = glyph === ' ' && width === 1 && style === 0 &&
         underline === undefined && underline_color === undefined && hyperlink_id === undefined;
