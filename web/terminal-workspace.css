@@ -38,6 +38,13 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+/* Keep the filter and the highlighted result together on short screens. */
+@media (max-height: 480px) {
+  #terminal-sidebar:has(#terminal-filter:focus) .sidebar-head {position: relative;}
+  #sidebar-terminals:has(#terminal-filter:focus) #workspace-group-tabs {
+    max-height: min(46vh, max(3rem, 100vh - 100px - 6rem));
+  }
+}
 #terminal-sidebar #workspace-group-tab-list button {
   box-sizing: border-box;
   min-height: max(31px, 2.3rem);
@@ -590,7 +597,17 @@
 }
 #pane-map[data-compact=false] button[data-small=true] span {display: none;}
 #pane-map-grid button[data-small=true] kbd {font-size: 18px;}
+#pane-map[open][data-compact=true] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#pane-map[data-compact=true] #pane-map-bar {flex: none; margin-bottom: 0;}
 #pane-map[data-compact=true] #pane-map-grid {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
   margin: 8px auto;
   padding: 6px;
   width: min(32rem, calc(100% - 28px));

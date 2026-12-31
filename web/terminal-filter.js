@@ -1,5 +1,6 @@
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {captureHeldKeys, createHeldKeys} from './shortcut-settings.js';
 import {tabQuery} from './terminal-tab-picker.js';
 
 // Only the fields exposed by setTabLabel participate in search. In
@@ -119,31 +120,23 @@ export function installTerminalFilter(document, {findPanes, leave}) {
     if (clearNotice) refresh();
   });
 
-  // A PTY or the pane picker can gain focus while Enter or Escape is
-  // still down. WebKitGTK can restart repeats after Ctrl is released.
-  let held = null;
-  document.addEventListener('keydown', event => {
-    if (!held || (event.code || event.key) !== held.key) return;
-    if (event.repeat || held.ctrl && !event.ctrlKey) event.preventDefault();
-    else held = null;
-  }, true);
-  document.addEventListener('keyup', event => {
-    if ((event.code || event.key) === held?.key) held = null;
-  }, true);
-  document.defaultView.addEventListener('blur', () => { held = null; });
+  const held = captureHeldKeys(document, createHeldKeys({trackSoftKeys:true}));
   field.addEventListener('keydown', event => {
-    if (input.composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
-        event.altKey || event.metaKey || event.shiftKey || field.value !== text) return;
+    if (input.composing || event.isComposing || event.keyCode === 229 || event.key === 'Process') {
+      held.holdComposition(event);
+      return;
+    }
+    if (event.defaultPrevented || event.altKey || event.metaKey || event.shiftKey || field.value !== text) return;
     const key = event.key;
     if (key === 'Escape' && !event.ctrlKey) {
       event.preventDefault();
       if (event.repeat) return;
       if (text) { field.value = ''; applyInput(); }
-      else { held = {key:event.code || key}; leave(); }
+      else { held.hold(event); leave(); }
     } else if (key === 'Enter') {
       event.preventDefault();
       if (event.repeat || filter?.error) return;
-      held = {key:event.code || key,ctrl:event.ctrlKey};
+      held.hold(event);
       if (event.ctrlKey) { findPanes(text); return; }
       const available = refresh();
       if (!lost) (selected ?? available[0])?.click();
@@ -153,6 +146,7 @@ export function installTerminalFilter(document, {findPanes, leave}) {
       const paging = move === 'PageDown' || move === 'PageUp';
       if (!edge && !paging && move !== 'ArrowDown' && move !== 'ArrowUp') return;
       event.preventDefault();
+      if (event.ctrlKey) held.hold(event, {allowRepeat:true});
       const available = refresh(true);
       if (!available.length) return;
       const step = move === 'ArrowUp' || move === 'PageUp' ? -1 : 1;

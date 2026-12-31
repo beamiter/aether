@@ -121,6 +121,8 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   const inspecting = () => inspector.open && inspector.hasAttribute('data-docked');
   const chatting = () => dock.hasAttribute('data-docked') && !inspecting();
   let alternate = false;
+  const sidebarInUse = () => !sidebar.hidden && (sidebar.contains(document.activeElement) ||
+    document.activeElement === grips.sidebar || !!grips.sidebar.dataset.dragging);
   function setAlternateScreen(active) {
     if (active === alternate) return;
     const width = root.clientWidth, shown = inspecting(), chatOpen = chatting();
@@ -128,14 +130,16 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
     alternate = active;
     if (previous === useDrawer(width,shown,chatOpen,alternate)) return;
     // Do not hide the sidebar under an active search or resize operation.
-    transient = !sidebar.hidden && (sidebar.contains(document.activeElement) ||
-      document.activeElement === grips.sidebar || !!grips.sidebar.dataset.dragging);
+    transient = sidebarInUse();
     applyLayout(width);
     requestFit();
   }
 
   function layout() {
-    applyLayout(root.clientWidth);
+    const width = root.clientWidth;
+    if (width && dimensions && !dimensions.drawer && useDrawer(width,inspecting(),chatting(),alternate))
+      transient = sidebarInUse();
+    applyLayout(width);
   }
 
   function applyLayout(width) {

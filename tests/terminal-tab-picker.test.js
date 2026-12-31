@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const descriptor=(id,title,kind='local',extra={})=>({id,title,kind,current:false,available:true,...extra});
 function setup(initial,selectTab,onSelected,listPanes){
- let rows=initial,windowFocused=true;const nodes=new Map(),selected=[];
+ let rows=initial,windowFocused=true,geometry;const nodes=new Map(),selected=[];
  const element=()=>({value:'',open:false,disabled:false,dataset:{},children:[],handlers:{},attributes:{},
   addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(name,value){this.attributes[name]=value;},
-  append(child){this.children.push(child);},replaceChildren(){
+  getBoundingClientRect(){return geometry?.(this);},
+  append(...children){this.children.push(...children);},replaceChildren(){
     if(this.children.some(item=>item.children.includes(document.activeElement)))document.activeElement=null;
     this.children=[];
   },showModal(){this.open=true;},
@@ -22,14 +24,14 @@ function setup(initial,selectTab,onSelected,listPanes){
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
  const picker=installTerminalTabPicker(document,{listTabs:()=>rows,listPanes,onSelected,selectTab:async (row,panes)=>{selected.push(row);return selectTab?.(row,panes);}});
  const buttons=()=>control('results').children.map(item=>item.children[0]);
- return {picker,selected,control,buttons,focused:()=>document.activeElement,rows(next){rows=next;},query(value){control('query').value=value;control('query').handlers.input();},
+ return {picker,selected,control,buttons,measure(fn){geometry=fn;},focused:()=>document.activeElement,rows(next){rows=next;},query(value){control('query').value=value;control('query').handlers.input();},
   key(key,extra={},inPicker=true){
-    const event={key,target:control('query'),preventDefault(){this.prevented=this.defaultPrevented=true;},...extra};
-    document.handlers.keydown(event);
+    const event={key,currentTarget:control(''),stopPropagation(){},target:control('query'),preventDefault(){this.prevented=this.defaultPrevented=true;},...extra};
+    document.defaultView.handlers.keydown(event);
     if(inPicker)control('').handlers.keydown(event);
     return event;
   },
-  release(key,code){document.handlers.keyup({key,code});},blur(){windowFocused=false;document.defaultView.handlers.blur();},
+  release(key,code){document.defaultView.handlers.keyup({key,code});},blur(){windowFocused=false;document.defaultView.handlers.blur();},
   focusWindow(){windowFocused=true;document.defaultView.handlers.focus();}};
 }
 
@@ -806,4 +808,86 @@ test('blur blocks old pointer and keyboard activation, and late switches cannot 
  pending.picker.open();pending.key('Enter');pending.blur();resolve(true);await tick();
  assert.equal(returned,false,'a completed asynchronous switch does not restore focus to a blurred terminal');
  assert.equal(pending.control('').open,false);
+});
+
+test('Ctrl+N/P repeat inside the picker without typing when Ctrl comes up first',()=>{
+ const rows=Array.from({length:7},(_,i)=>descriptor(i,'Tab '+i,'local',{current:i===3}));
+ for(const [key,step] of [['n',1],['p',-1]]){
+  const h=setup(rows);h.picker.open();h.query('Tab');
+  const query=h.control('query'),dialog=h.control(''),code='Key'+key.toUpperCase();
+  dialog.contains=target=>target===query||h.buttons().includes(target);
+  const repeat={ctrlKey:true,code,repeat:true};
+  h.key(key,{ctrlKey:true,code});h.key(key,repeat);
+  const choice=h.buttons()[3+2*step];
+  assert.equal(choice.dataset.selected,'true');
+  assert(h.key(key,{...repeat,target:{}},false).defaultPrevented,'repeats cannot follow focus to another tool');
+  h.release('Control','ControlLeft');
+  assert(h.key(key,{code,repeat:false}).defaultPrevented);
+  h.key(key,{ctrlKey:true,code,repeat:false});
+  assert.equal(choice.dataset.selected,'true');
+  h.release(key,code);
+  assert(!h.key(key,{code}).defaultPrevented);
+ }
+});
+
+test('Ctrl+F, scope and result edges keep held keys away from native query editing',()=>{
+ const rows=[descriptor(1,'Tab'),descriptor(2,'Tab 2')];
+ for(const [key,code] of [['f','KeyF'],['Tab','Tab'],['Home','Home'],['End','End']]){
+  const h=setup(rows,undefined,undefined,()=>rows);
+  h.picker.open();h.query('Tab');
+  assert(h.key(key,{code,ctrlKey:true}).defaultPrevented);
+  h.release('Control','ControlLeft');
+  assert(h.key(key,{code,repeat:false}).defaultPrevented);
+  assert(h.key(key,{code,repeat:true}).defaultPrevented);
+  h.release(key,code);
+  assert(!h.key(key,{code}).defaultPrevented);
+  assert.equal(h.focused(),h.control('query'));
+  if(key==='f')assert.deepEqual(h.focused().selection,[0,3]);
+  if(key==='Tab')assert.equal(h.control('panes').attributes['aria-pressed'],'true');
+ }
+});
+
+test('live title changes preserve a manually scrolled row until keyboard navigation resumes',()=>{
+ const rows=Array.from({length:12},(_,i)=>descriptor(i,'Host '+i,'ssh',{current:i===11}));
+ const h=setup(rows);h.picker.open();
+ const list=h.control('results');
+ list.scrollTop=65;
+ h.measure(node=>{
+   if(node===list)return {top:100,bottom:160,height:60};
+   const top=100+h.buttons().indexOf(node)*20-list.scrollTop;
+   return {top,bottom:top+20,height:20};
+ });
+ rows[1].title='Host renamed';h.picker.refresh();
+ assert.equal(list.scrollTop,65);
+ assert.equal(h.buttons().at(-1).scrolled,undefined);
+ h.rows([descriptor(99,'Added'),...rows]);h.picker.refresh();
+ assert.equal(list.scrollTop,85,'the partly visible first row retains its offset');
+ assert.equal(h.buttons().at(-1).dataset.selected,'true');
+ h.key('ArrowUp');
+ assert.equal(h.buttons().at(-2).scrolled.block,'nearest');
+ assert.equal(h.focused(),h.control('query'));
+});
+
+test('label ellipsis keeps duplicate numbering visible and retires public tooltips with private titles',()=>{
+ const name='部署'.repeat(90),title=name+' · 2',directory='/project';
+ const row=descriptor(2,title,'local',{directory,target:{}});
+ const h=setup([row]);h.picker.open();
+ const result=h.buttons()[0],label=result.children[0];
+ assert.equal(result.title,directory);
+ assert.equal(label.title,title+'\n'+directory);
+ assert.equal(label.children[0].children[0].textContent,name);
+ assert.equal(label.children[0].children[1],' · 2');
+ assert(result.attributes['aria-label'].includes(title));
+ h.query('title: · 2');
+ h.rows([{...row,title:'Private tab 2',directory:'',private:true}]);h.picker.refresh();
+ assert.equal(h.buttons().length,0);
+ h.query('');
+ assert(!h.buttons()[0].children[0].title);
+ assert(!h.buttons()[0].title);
+});
+
+test('live picker updates do not require a full-window backdrop blur',()=>{
+ const css=readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+ const rule=css.match(/#terminal-tab-picker::backdrop\b[^{]*\{([^}]+)\}/)?.[1]??'';
+ assert.match(rule,/\bbackdrop-filter:\s*none\b/);
 });

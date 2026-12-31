@@ -169,6 +169,29 @@ fn projected_history_reuses_viewport_rows_until_the_archive_changes() {
 }
 
 #[test]
+fn desktop_link_requires_a_visible_lead_cell_at_the_acknowledged_revision() {
+    let mut terminal = Terminal::new(2, 16).unwrap();
+    terminal.enable_hyperlinks(|_, _| true);
+    terminal
+        .feed("\x1b]8;;https://aether.test/\x07\x1b[8m界X\x1b[28m界\x1b]8;;\x07".as_bytes())
+        .unwrap();
+    let frame = terminal.frame().unwrap();
+    let revision = frame.stamp().revision;
+    let mut bridge = LiveBridge::local_desktop();
+    bridge.accepted = bridge.reserve_publication(frame);
+    for col in [0, 1, 2, 5] {
+        assert!(bridge.acknowledged_hyperlink(revision, 0, col).is_err());
+    }
+    for col in [3, 4] {
+        assert_eq!(
+            bridge.acknowledged_hyperlink(revision, 0, col).unwrap(),
+            "https://aether.test/"
+        );
+    }
+    assert!(bridge.acknowledged_hyperlink(revision + 1, 0, 4).is_err());
+}
+
+#[test]
 fn desktop_image_requires_a_visible_slice_at_the_acknowledged_revision() {
     let mut terminal = Terminal::new(4, 10).unwrap();
     terminal.enable_inline_graphics((12, 24), |_, _, _| None);

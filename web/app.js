@@ -3387,6 +3387,7 @@ async function closeWorkspaceGroups(mode){
   if(!selection)return;
   const active=selection.bindings.find(binding=>binding.owner===owner);
   const fromCloseButton=closeButtonFocused();
+  const priorTab=workspaceGroupButtons.includes(document.activeElement)?document.activeElement:null;
   const here={owner,epoch,viewId:activeSshView,workspace:selection,review:{
     title:selection.groups.length===1?'Close this workspace tab?':'Close these workspace tabs?',
     confirm:selection.groups.length===1?'Close tab':'Close tabs',
@@ -3419,7 +3420,12 @@ async function closeWorkspaceGroups(mode){
     const closed=active&&result?.closed.some(target=>sameWorkspaceCloseTarget(target,workspaceCloseTarget(active)));
     if(paused&&!closed&&owner===here.owner&&!keyQueue.locked)[input.disabled,send.disabled,resize.disabled]=paused;
     pendingTerminalClose=null;renderLocalTabs();
-    if(!closed)restoreCloseButtonFocus(fromCloseButton,here.owner);
+    if(!closed){
+      restoreCloseButtonFocus(fromCloseButton,here.owner);
+      // Disabling all tabs for a close review can drop sidebar focus.
+      if(priorTab&&owner===here.owner&&canNavigateTabs()&&document.activeElement===document.body&&
+          workspaceGroupButtons.includes(priorTab))priorTab.focus({preventScroll:true});
+    }
   }
   if(result){
     const report=closeReporter(result,item=>{
@@ -3886,8 +3892,10 @@ function hyperlinkAt(event,frame=visibleLiveFrame()){
   const cells=admittedRows(frame.rows)[point.row];
   const hit=rowCell(cells,point.col);
   const cell=hit.width===0?rowCell(cells,point.col-1):hit;
+  if(cell.style&CELL_CONCEALED)return null;
   const target=frame.hyperlinks[cell.hyperlink_id];
-  return target?{...point,target,revision:frame.revision,cells,lead:point.col-Number(hit.width===0)}:null;
+  return target?{...point,target,revision:frame.revision,layout:frame.layout,screen:frame.screen,
+    cells,lead:point.col-Number(hit.width===0)}:null;
 }
 // Only decorate the contiguous OSC 8 span under the pointer. This overlay
 // never mutates cached canvas tiles or replaces program-supplied SGR ink.
@@ -3943,7 +3951,30 @@ function refreshHyperlinkHint(frame=visibleLiveFrame()){
   if(canvas.style.cursor!==nextCursor)canvas.style.cursor=nextCursor;
   showHyperlinkUnderline(visible&&pointer.ctrlOnly?link:null);
 }
+// A live redraw can replace a link between pointerdown, pointerup and click.
+// Keep the destination and cell, without retaining old rows or frame data.
+let linkPress=null;
+function clickedLink(event){
+  if(!event.isTrusted||event.defaultPrevented||event.button!==0||!event.ctrlKey||
+      event.altKey||event.shiftKey||event.metaKey||event.getModifierState?.('AltGraph'))return null;
+  return hyperlinkAt(event);
+}
+function sameLink(press,link){
+  return link&&press?.owner===owner&&link.layout===press.layout&&link.screen===press.screen&&
+    link.row===press.row&&link.lead===press.lead&&link.target===press.target;
+}
+canvas.addEventListener('pointerdown',event=>{
+  const link=event.isPrimary&&clickedLink(event);
+  linkPress=link?{owner,id:event.pointerId,layout:link.layout,screen:link.screen,
+    row:link.row,lead:link.lead,target:link.target}:null;
+},true);
+canvas.addEventListener('pointerup',event=>{
+  if(linkPress&&event.pointerId===linkPress.id&&sameLink(linkPress,clickedLink(event)))linkPress.released=true;
+  else linkPress=null;
+},true);
+for(const type of ['pointercancel','wheel'])canvas.addEventListener(type,()=>{linkPress=null;},true);
 function clearHyperlinkHint(){
+  linkPress=null;
   hoveredLinkPoint=null;
   refreshHyperlinkHint(null);
 }
@@ -3972,6 +4003,8 @@ canvas.addEventListener('pointermove',event=>{
 });
 canvas.addEventListener('pointerleave',clearHyperlinkHint);
 canvas.addEventListener('click',event=>{
+  const press=linkPress;
+  linkPress=null;
   // A new frame may have arrived after the pointerup. Never let the same
   // image gesture also activate a newly painted file or OSC 8 link.
   if(imageOwnsClick&&event.isTrusted&&event.button===0&&event.ctrlKey){
@@ -3979,9 +4012,9 @@ canvas.addEventListener('click',event=>{
     event.preventDefault();
     return;
   }
-  if(!event.isTrusted||event.defaultPrevented||event.button!==0||!event.ctrlKey||event.altKey||event.shiftKey||event.metaKey)return;
-  const link=hyperlinkAt(event);
-  if(!link)return;
+  if(!press?.released)return;
+  const link=clickedLink(event);
+  if(!sameLink(press,link))return;
   event.preventDefault();
   const attachment=owner;
   void invoke('open_terminal_hyperlink',{owner:attachment,revision:link.revision,row:link.row,col:link.col}).catch(error=>{
@@ -4922,7 +4955,9 @@ function renderWorkspaceGroupTabs(entries=terminalTabs()){
     if(keys.some(key=>paneGroups.groupOf(key)!==id))previousLayouts.delete(id);
   }
   groupTabs.hidden=!entries.length;
+  let priorTab;
   if(workspaceGroupButtons.length!==entries.length||entries.some((entry,index)=>workspaceGroupButtons[index].dataset.groupId!==entry.id)){
+    if(workspaceGroupButtons.includes(document.activeElement))priorTab=document.activeElement;
     workspaceGroupButtons=entries.map(entry=>{
       const button=document.createElement('button');button.type='button';button.dataset.groupId=entry.id;
       button.setAttribute('aria-haspopup','menu');
@@ -4959,7 +4994,7 @@ function renderWorkspaceGroupTabs(entries=terminalTabs()){
     if(data.paneDragKind!=='tab')data.paneDragKind='tab';
     if(entry.current)currentButton=button;
   });
-  sidebarTabs?.update(currentButton,entries,canNavigateTabs());
+  sidebarTabs?.update(currentButton,entries,canNavigateTabs(),priorTab);
   if(titlePrivacyMenuTarget&&!workspaceGroupButtons.includes(titlePrivacyMenuTarget.button))closeTitlePrivacyMenu();
   renderWorkspaceGroupActions();
 }

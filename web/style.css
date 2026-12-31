@@ -2724,6 +2724,11 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   flex-direction: column;
   gap: 10px;
 }
+/* WebKit can recompute a full-window blur on each live title or selection change. */
+#terminal-tab-picker::backdrop {
+  background: rgba(4, 8, 14, .84);
+  backdrop-filter: none;
+}
 .terminal-picker-head, .terminal-picker-foot {
   display: flex;
   align-items: center;
@@ -2754,7 +2759,14 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 #terminal-tab-picker-results:not(:empty) {min-height: calc(5.25rem + 24px);}
 #terminal-tab-picker-results button {overflow-wrap: anywhere;}
 #terminal-tab-picker-results span {min-width: 0; unicode-bidi: isolate;}
-#terminal-tab-picker-results span:first-child {font-weight: 600;}
+#terminal-tab-picker-results span:first-child {
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#terminal-tab-picker-results bdi {display: flex; white-space: pre;}
+#terminal-tab-picker-results bdi bdi {display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
 #terminal-tab-picker-results span:last-child {
   flex: 0 0 auto;
   max-width: 44%;
@@ -2762,8 +2774,13 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   font-size: .92rem;
   text-align: end;
 }
-#terminal-tab-picker-results small {display: block; margin-top: 3px; font-size: .88rem; font-weight: 400; line-height: 1.35; color: var(--muted);}
-#terminal-tab-picker-results span:first-child small {
+#terminal-tab-picker-results small {
+  margin-top: 3px;
+  font-size: .88rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: normal;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -2774,9 +2791,27 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 .terminal-picker-foot span {color: var(--muted); font-size: .86rem;}
 @media (max-width: 560px), (max-height: 480px) {
   #terminal-tab-picker[open] {top: 3vh; max-height: 94vh; gap: 6px; padding: 10px;}
+  .terminal-picker-head {flex-wrap: nowrap;}
+  #terminal-tab-picker h2 {min-width: 0;}
+  #terminal-tab-picker-status {flex-basis: 0; line-height: 1.25;}
   .terminal-picker-foot span {display: none;}
   #terminal-tab-picker-scope button {padding-inline: 8px;}
   #terminal-tab-picker-results button {padding: 6px 8px; gap: 8px;}
+}
+
+@media (max-height: 312px) {
+  #terminal-tab-picker[open] {top: 2vh; max-height: 96vh; gap: 4px; padding: 6px;}
+  #terminal-tab-picker-scope button, #terminal-tab-picker-close {padding: 3px 6px;}
+  #terminal-tab-picker-query {padding: 4px 9px;}
+  #terminal-tab-picker-results:not(:empty) {min-height: calc(4.2rem + 12px);}
+  #terminal-tab-picker-results button {padding: 4px 6px; line-height: 1.2;}
+  #terminal-tab-picker-results small {line-height: 1.2;}
+}
+@media (max-width: 400px) {
+  #terminal-tab-picker[open] {width: calc(100vw - 16px); max-width: none;}
+  .terminal-picker-head {column-gap: 6px;}
+  #terminal-tab-picker h2 {font-size: min(1rem, 5.2vw); letter-spacing: normal; text-transform: none;}
+  #terminal-tab-picker-scope button {padding-inline: 5px;}
 }
 
 #command-block-batch-review {

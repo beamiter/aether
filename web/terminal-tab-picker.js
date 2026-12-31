@@ -1,6 +1,6 @@
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
-import {createHeldKeys} from './shortcut-settings.js';
+import {captureHeldKeys} from './shortcut-settings.js';
 
 // Match only the roster's visible fields. The opaque attachment, session ID
 // and any hidden pane metadata must never become searchable.
@@ -103,7 +103,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   let windowFocused=document.hasFocus?.()!==false;
   const isFocused=()=>windowFocused&&document.hasFocus?.()!==false;
   const input=bindFilterInput(query,applyInput,()=>{if(active)controls(active);});
-  const heldActions=createHeldKeys();
+  const heldActions=captureHeldKeys(document);
   const identity=row=>row.target===undefined||row.target===null?row:row.target;
   const validId=id=>typeof id==='string'&&id.length>0&&id.length<=256||Number.isSafeInteger(id)&&id>=0;
 
@@ -197,7 +197,14 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(path)button.title=path;
     for(const [line,detail] of [[entry.title,path],[type,flags]]){
       const span=document.createElement('span');
-      span.textContent=line;
+      if(!entry.private)span.title=detail?line+'\n'+detail:line;
+      // distinguishTabs appends a number to otherwise identical titles.
+      const number=/(?: · | #)[0-9]{1,4}$/u.exec(line);
+      if(number){
+        const title=document.createElement('bdi'),name=document.createElement('bdi');
+        name.textContent=line.slice(0,number.index);
+        title.append(name,number[0]);span.append(title);
+      }else span.textContent=line;
       if(detail){
         const small=document.createElement('small');
         small.textContent=detail;
@@ -206,6 +213,15 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       button.append(span);
     }
     return label;
+  }
+  // Title updates must not pull the list back to an offscreen choice while
+  // the user is reading other matches. Keep the first visible row in place.
+  function readingPosition(view){
+    const list=results.getBoundingClientRect?.();
+    const selected=view.selected?.button.getBoundingClientRect?.();
+    if(!list?.height||!selected||selected.bottom>list.top&&selected.top<list.bottom)return;
+    const entry=view.entries.find(entry=>entry.button.getBoundingClientRect().bottom>list.top);
+    if(entry)return {entry,top:entry.button.getBoundingClientRect().top-list.top,scroll:results.scrollTop};
   }
   function render(view,{refresh=false,scopeChanged=false}={}){
     if(active!==view)return;
@@ -233,6 +249,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     // Do not redirect an in-flight Enter to that row without a new choice.
     if(scopeChanged)view.lost=false;
     else if(!view.busy&&view.selected&&!retained)view.lost=true;
+    const reading=refresh&&!view.busy&&retained&&readingPosition(view);
+    const anchor=reading&&entries.find(entry=>sameTab(entry,reading.entry));
     const firstAvailable=view.available[0];
     view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
     const token={};view.render=token;view.entries=entries;
@@ -255,7 +273,10 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     // the document body. Keep Escape in the dialog while the switch awaits.
     if(view.busy&&isFocused()&&document.activeElement!==dismiss)dialog.focus({preventScroll:true});
     if(focused&&!view.busy&&isFocused())(retainedFocus?.button??query).focus({preventScroll:true});
-    revealChoice();
+    if(anchor){
+      results.scrollTop+=anchor.button.getBoundingClientRect().top-results.getBoundingClientRect().top-reading.top;
+    }else if(reading)results.scrollTop=reading.scroll;
+    else revealChoice();
   }
   async function choose(view,entry,token){
     if(!isFocused()||!dialog.open||active!==view||view.busy||input.composing||selecting||view.render!==token||!entry.available||query.value!==view.text)return false;
@@ -326,10 +347,6 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     active.selected=null;active.lost=false;active.error=null;
     render(active);
   }
-  document.addEventListener('keydown',event=>{
-    if(heldActions.blocks(event))event.preventDefault();
-  },true);
-  document.addEventListener('keyup',heldActions.release,true);
   document.defaultView?.addEventListener('blur',()=>{
     windowFocused=false;heldActions.clear();
     if(active&&dialog.open)controls(active);
@@ -369,13 +386,13 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(event.ctrlKey){
       if(tab&&listPanes){
         event.preventDefault();
-        if(!event.repeat)changeScope(!view.panes);
+        if(!event.repeat){heldActions.hold(event);changeScope(!view.panes);}
         return;
       }
       if(event.shiftKey)return;
       if(key.toLowerCase()==='f'){
         event.preventDefault();
-        query.focus();query.select();
+        heldActions.hold(event);query.focus();query.select();
         return;
       }
       if(key.toLowerCase()==='n')key='ArrowDown';
@@ -391,6 +408,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       const focused=!inQuery&&available.find(entry=>entry.button===event.target);
       if(!inQuery&&!focused||edge&&!focused&&!event.ctrlKey||!arrow&&event.shiftKey)return;
       event.preventDefault();
+      if(event.ctrlKey)heldActions.hold(event,{allowRepeat:arrow});
       if(!available.length)return;
       const index=available.indexOf(focused||view.selected);
       const step=key==='ArrowDown'||key==='PageDown'?1:-1;

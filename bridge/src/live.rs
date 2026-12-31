@@ -1072,6 +1072,9 @@ impl LiveBridge {
             .cells
             .get(col)
             .ok_or("terminal hyperlink outside view")?;
+        if cell.flags.concealed() {
+            return Err("no hyperlink at this cell".into());
+        }
         frame
             .hyperlink_target(cell.hyperlink_id)
             .ok_or_else(|| "no hyperlink at this cell".into())

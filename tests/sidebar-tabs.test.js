@@ -90,3 +90,95 @@ test('toolbar is the first workbench row and settings cannot bring back the old 
   assert.match(html,/class="terminal-workbench">\s*<div class="terminal-toolbar"/);
   assert.match(html,/<aside id="terminal-sidebar"[^]*?id="workspace-group-tab-list"[^]*?<\/aside>/);
 });
+
+function sidebarFixture() {
+  let resize,mutate;
+  const nodes={}, get=id=>nodes[id]??={listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},
+    querySelector(sel){return sel==='span'?this:null;},focus(){document.activeElement=this;}};
+  const win={listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},
+    ResizeObserver:class{constructor(fn){resize=fn;}observe(){}},
+    MutationObserver:class{constructor(fn){mutate=fn;}observe(){}}};
+  const document={getElementById:get,body:{},defaultView:win,hasFocus:()=>true};
+  const list=get('workspace-group-tab-list'), viewport=get('workspace-group-tabs');
+  Object.assign(viewport,{scrollTop:0,clientTop:0,scrollHeight:1200,clientHeight:120,
+    getBoundingClientRect(){return {top:10,bottom:10+this.clientHeight};}});
+  const activations=[];
+  function replace(){
+    list.children=Array.from({length:50},(_,i)=>({
+      parentElement:list,dataset:{groupId:'group'+i,paneKey:String(i)},offsetTop:i*24,tabIndex:0,
+      focus(){document.activeElement=this;list.listeners.focusin();},
+      click(){activations.push(i);document.activeElement=document.body;},
+      getBoundingClientRect(){const top=10+this.offsetTop-viewport.scrollTop;return {top,bottom:top+24};},
+    }));
+    list.firstElementChild=list.children[0];
+  }
+  replace();
+  const sidebar=installSidebarTabs(document,()=>{});
+  const update=previous=>sidebar.update(list.children[0],list.children,true,previous);
+  update();
+  const key=(key,extra={})=>{
+    const e={key,code:key,target:document.activeElement,preventDefault(){this.prevented=true;},
+      stopPropagation(){this.stopped=true;},...extra};
+    win.listeners.keydown(e);
+    if(!e.stopped&&e.target?.parentElement===list)list.listeners.keydown(e);
+    return e;
+  };
+  return {list,viewport,get,document,key,update,replace,activations,resize,mutate,
+    release:code=>win.listeners.keyup({key:code,code}),
+    stops:()=>list.children.filter(button=>button.tabIndex===0)};
+}
+
+test('sidebar keyboard paging has one Tab stop and keeps the focused row visible on resize',()=>{
+  const h=sidebarFixture(), tabs=h.list.children;
+  assert.deepEqual(h.stops(),[tabs[0]]);
+  tabs[0].focus();
+  h.key('PageDown');
+  assert.equal(h.document.activeElement,tabs[5]);
+  h.key('End');
+  h.viewport.clientHeight=72;
+  h.resize();
+  assert.equal(h.viewport.scrollTop,1200-72);
+  assert.deepEqual(h.stops(),[tabs[49]]);
+  h.viewport.scrollTop=0;
+  h.update();
+  assert.equal(h.viewport.scrollTop,0,'a background update respects manual scrolling');
+  tabs[48].disabled=true;tabs[47].hidden=true;
+  h.key('PageUp');
+  assert.equal(h.document.activeElement,tabs[46]);
+  h.document.activeElement=h.document.body;
+  tabs[0].hidden=true;h.mutate();
+  assert.deepEqual(h.stops(),[tabs[1]]);
+  assert.deepEqual(h.activations,[]);
+});
+
+test('sidebar activation and Escape do not send held keys to the terminal',()=>{
+  for(const key of ['Enter','Escape']){
+    const h=sidebarFixture(), button=h.list.children[1];
+    button.focus();
+    const e=h.key(key);
+    if(key==='Enter'){
+      assert.equal(e.prevented,undefined,'the native button owns its first Enter');
+      button.click();
+    }
+    assert.deepEqual(h.activations,[key==='Enter'?1:0]);
+    assert.ok(h.key(key,{repeat:true}).stopped);
+    h.release('Shift');
+    assert.ok(h.key(key,{repeat:false}).stopped);
+    h.release(key);
+    assert.equal(h.key(key).prevented,undefined);
+  }
+});
+
+test('a roster rebuild restores only the same group and pane without taking another control’s focus',()=>{
+  const h=sidebarFixture(), original=h.list.children[44];
+  h.document.activeElement=h.document.body;
+  h.replace();h.update(original);
+  assert.equal(h.document.activeElement,h.list.children[44]);
+  h.document.activeElement=h.document.body;
+  h.replace();h.list.children[44].dataset.paneKey='other';h.update(original);
+  assert.equal(h.document.activeElement,h.get('tab-list-open'));
+  const field=h.get('terminal-filter');
+  field.focus();h.replace();h.update(original);
+  assert.equal(h.document.activeElement,field);
+  assert.deepEqual(h.activations,[]);
+});

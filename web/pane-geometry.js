@@ -53,7 +53,7 @@ export function nestedPaneGeometry(tree, preview = null) {
   return rectangles ? {rectangles,dividers} : null;
 }
 
-export function directionalPaneNeighbor(tree, active, direction) {
+export function directionalPaneNeighbor(tree, active, direction, available) {
   const horizontal = direction === 'left' || direction === 'right';
   if (!horizontal && direction !== 'up' && direction !== 'down') return null;
   const positive = direction === 'right' || direction === 'down';
@@ -65,7 +65,7 @@ export function directionalPaneNeighbor(tree, active, direction) {
   const end = rect => rect[axis] + rect[extent];
   let selected = null;
   for (const [epoch,rect] of rectangles) {
-    if (epoch === active) continue;
+    if (epoch === active || (available && !available(epoch))) continue;
     const gap = positive ? rect[axis] - end(anchor) : anchor[axis] - end(rect);
     const overlap = Math.min(anchor[cross]+anchor[span],rect[cross]+rect[span]) -
       Math.max(anchor[cross],rect[cross]);

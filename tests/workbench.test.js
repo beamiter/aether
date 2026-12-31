@@ -984,3 +984,24 @@ test('startup discovery stays visible and a direct action or timeout sends one r
     assert.equal(h.calls.length,1,action);
   }
 });
+
+test('resizing into a drawer preserves active sidebar controls until explicit dismissal',()=>{
+  const {document,get}=fixture();
+  const root=get('terminal-content'),sidebar=get('terminal-sidebar'),field=get('terminal-filter');
+  sidebar.append(field);
+  root.clientWidth=1030;
+  const writes=[];
+  const layout=installWorkbenchLayout(document,{read:()=>'',write:(...args)=>writes.push(args),
+    requestFit(){},focusTerminal(){get('ime-input').focus();}});
+  field.focus();
+  root.clientWidth=520;layout.layout();
+  assert.equal(sidebar.hidden,false);
+  assert.equal(document.activeElement,field);
+  layout.dismissDrawer();
+  assert.equal(sidebar.hidden,true);
+  assert.equal(document.activeElement,get('ime-input'));
+  root.clientWidth=1030;layout.layout();
+  root.clientWidth=520;layout.layout();
+  assert.equal(sidebar.hidden,true);
+  assert.deepEqual(writes,[]);
+});

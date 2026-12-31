@@ -804,6 +804,28 @@ test('a failed tab close restores lost WebKit focus without stealing a new focus
  }
 });
 
+test('a rejected group close can return to its sidebar tab without overriding a new target',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const destination of ['body','#history-find-query']){
+  const h=harness(async name=>{
+   if(name==='open_shell')return raw.epoch;
+   if(name==='poll_shell')return raw;
+   if(name==='prepare_workspace_group_close'){
+    h.focus(destination);
+    throw Error('Close inspection changed.');
+   }
+   return null;
+  });
+  await h.click('#open');
+  const list=h.el('#workspace-group-tab-list'),tab=list.options[0],doc=list.ownerDocument;
+  tab.focus=()=>{doc.activeElement=tab;};
+  tab.focus();
+  await h.click('#workspace-group-close');
+  assert.match(h.el('#status').textContent,/Close inspection changed/);
+  assert.equal(doc.activeElement,destination==='body'?tab:h.el(destination));
+ }
+});
+
 test('terminal IME input and preedit follow enlarged cells without rewriting an unchanged position',async()=>{
  const snapshot=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  let frame={...snapshot,cursor_row:4,cursor_col:12};
@@ -1953,6 +1975,51 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
   assert.equal(slices,0,'binary full-row updates and hover need no dense row copy');
  }finally{DenseChannelRow.prototype.arrayView=arrayView;DenseChannelRow.prototype.slice=slice;}
  assert.equal(opened,0);
+});
+
+test('Ctrl-click follows only a visible OSC8 target that stayed under the pointer through release',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let outgoing,revision=0;
+ const opened=[];
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return owner;
+   case 'subscribe_local_shell':outgoing=args.stream.onmessage;return null;
+   case 'ack_local_stream':return null;
+   case 'open_terminal_hyperlink':opened.push(args);return null;
+   default:throw Error(name);
+  }
+ },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
+ const canvas=h.el('canvas');
+ canvas.getBoundingClientRect=()=>({left:0,top:0,width:raw.cols*12,height:raw.rows.length*24});
+ const show=(path,style=0)=>{
+  revision++;
+  const payload=JSON.parse(channelSnapshot({...raw,session:owner.session,epoch:1,revision}));
+  payload.rows[0]=denseChannelRow(raw.rows[0].map((cell,col)=>col===0
+   ?{...cell,text:'界',width:2,style,hyperlink_id:revision}
+   :col===1?{...cell,text:' ',width:0}:cell));
+  payload.hyperlinks=[{id:revision,target:'https://aether-hyperlink.test/'+path}];
+  return outgoing({owner,kind:'update',sequence:String(revision),frame:JSON.stringify(payload),status:channelHealth(1)});
+ };
+ const pointer=(type,extra={})=>h.pointer(type,{clientX:14,clientY:2,isTrusted:true,ctrlKey:true,...extra});
+ const release=()=>{pointer('pointerup');pointer('click');};
+ await h.click('#open');
+ await show('one',4); // The dense wire encodes conceal in bit 2.
+ pointer('pointermove');
+ assert.equal(canvas.title,'','concealed wide cells must not expose a destination');
+ assert.equal(canvas.style.cursor,'');
+ pointer('pointerdown');release();
+ await show('one');
+ assert.equal(canvas.title,'Ctrl-click to open https://aether-hyperlink.test/one');
+ pointer('pointerdown');await show('two');release();
+ pointer('pointerdown');pointer('pointerup');await show('three');pointer('click');
+ pointer('pointerdown',{ctrlKey:false});release();
+ pointer('pointerdown');pointer('pointercancel');release();
+ pointer('pointerdown');h.windowFocus(false);h.windowFocus(true);release();
+ assert.deepEqual(opened,[]);
+ pointer('pointerdown');await show('three');release();
+ assert.deepEqual(opened,[{epoch:1,revision:String(revision),row:0,col:1}]);
 });
 
 test('a block snapshot from an old attachment cannot populate the reconnected panel',async()=>{

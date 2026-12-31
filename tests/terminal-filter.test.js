@@ -35,8 +35,8 @@ function setup() {
     return button;
   }
   function key(key,props={}) {
-    const event={key,preventDefault(){this.defaultPrevented=true;},...props};
-    document.handlers.keydown(event);
+    const event={key,target:field,currentTarget:field,stopPropagation(){},preventDefault(){this.defaultPrevented=true;},...props};
+    document.defaultView.handlers.keydown(event);
     if (!event.defaultPrevented) field.handlers.keydown(event);
     return !!event.defaultPrevented;
   }
@@ -228,13 +228,14 @@ test('a committed query transfers to all panes, with no partial IME query, stale
   h.key('Enter');
   assert.deepEqual(h.clicks,[]);
   assert.deepEqual(h.transfers,[]);
+  h.document.defaultView.handlers.keyup({key:'Enter'});
   h.field.handlers.keyup({key:'Enter'});
   h.key('Enter',{ctrlKey:true});
   assert(h.key('Enter',{repeat:true}));
-  const releasedCtrl={key:'Enter',repeat:false,preventDefault(){this.captured=true;}};
-  h.document.handlers.keydown(releasedCtrl);
+  const releasedCtrl={key:'Enter',repeat:false,stopPropagation(){},preventDefault(){this.captured=true;}};
+  h.document.defaultView.handlers.keydown(releasedCtrl);
   assert(releasedCtrl.captured);
-  h.document.handlers.keyup({key:'Enter'});
+  h.document.defaultView.handlers.keyup({key:'Enter'});
   assert.deepEqual(h.transfers,['类型：本地']);
   h.query('local shell 7');
   more.handlers.click();
@@ -246,8 +247,8 @@ test('a committed query transfers to all panes, with no partial IME query, stale
   assert.deepEqual(h.clicks,[]);
   h.key('Escape');
   assert.deepEqual(h.clicks,['leave']);
-  const repeat={key:'Escape',repeat:true,preventDefault(){this.captured=true;}};
-  h.document.handlers.keydown(repeat);
+  const repeat={key:'Escape',repeat:true,stopPropagation(){},preventDefault(){this.captured=true;}};
+  h.document.defaultView.handlers.keydown(repeat);
   assert(repeat.captured);
 });
 
@@ -263,4 +264,22 @@ test('sidebar uses explicit title privacy and full tab counts and retires change
  h.query('is:private panes:2');assert(!secret.hidden);
  setTabLabel(secret,'Visible','',{kind:'local',private:false,paneCount:2,split:true});h.notify();assert(secret.hidden);
  h.query(' '.repeat(513));assert(secret.hidden&&publicTab.hidden);
+});
+
+test('held filter navigation repeats in the field without typing after Control is released',()=>{
+  for(const key of ['n','p']){
+    const h=setup(),code='Key'+key.toUpperCase();
+    for(const title of ['Build A','Build B','Build C'])h.add(0,title);
+    h.focus();h.query('Build');
+    assert.ok(h.key(key,{code,ctrlKey:true}));
+    assert.ok(h.key(key,{code,ctrlKey:true,repeat:true}));
+    assert.equal(h.get('terminal-filter-selection').textContent,'Build B');
+    const capture=h.document.defaultView.handlers;
+    capture.keyup({key:'Control',code:'ControlLeft'});
+    assert.ok(h.key(key,{code,repeat:false}));
+    assert.ok(h.key(key,{code,repeat:true}));
+    capture.keyup({key,code});
+    assert.equal(h.key(key,{code}),false);
+    assert.deepEqual(h.clicks,[]);
+  }
 });

@@ -18,12 +18,16 @@ export function keyboardChord(event) {
 // GTK may restart auto-repeat with repeat=false after a modifier changes.
 // Track the physical key across that change, including a modifier released
 // and pressed again between repeats. Each surface owns its own keys.
-export function createHeldKeys() {
+export function createHeldKeys({trackSoftKeys = false} = {}) {
   const held = new Map();
   const physical = event => event.code && event.code !== 'Unidentified';
   const keyOf = event => physical(event) ? event.code : 'soft:' + event.key.toLowerCase();
-  function hold(event) {
-    held.set(keyOf(event), {chord:keyboardChord(event), changed:false});
+  function hold(event, options) {
+    // Ctrl+N/P navigation may repeat while the original control owns it.
+    // A focus transfer or modifier release must still stop that press.
+    const allowRepeat = options?.allowRepeat === true;
+    held.set(keyOf(event), {chord:keyboardChord(event), changed:false, allowRepeat,
+      scope:allowRepeat && event.currentTarget});
   }
   function holdComposition(event) {
     // The IME owns the first key. Its release can arrive after preedit ends
@@ -42,7 +46,8 @@ export function createHeldKeys() {
     const key = keyOf(event), press = held.get(key);
     if (!press) return false;
     if (press.chord !== keyboardChord(event)) press.changed = true;
-    if (untilRelease || event.repeat || (physical(event) && press.changed)) return true;
+    if (untilRelease || ((physical(event) || trackSoftKeys) && press.changed)) return true;
+    if (event.repeat) return !press.allowRepeat || press.changed || press.scope?.contains?.(event.target) === false;
     // A fresh press of the same chord can recover a missed release.
     held.delete(key);
     return false;

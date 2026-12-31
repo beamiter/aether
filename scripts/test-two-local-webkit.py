@@ -1259,10 +1259,15 @@ def exercise_hyperlinks(driver, owned):
     """)
     assert 0 <= point["row"] < 24
 
-    def write_link(uri, marker):
+    def write_link(uri, marker, *, concealed=False):
         # The PTY can echo the command before stty takes effect. Only printf's
         # output should contain the marker that proves this frame arrived.
         encoded = "".join(f"\\{byte:03o}" for byte in marker.encode("ascii"))
+        if concealed:
+            # The same link spans a hidden first character and a visible
+            # suffix. Its identifier remains present in the displayed row.
+            encoded = r"\033[8mX\033[28m" + encoded
+            marker = " " + marker
         driver.type("#input", (f"stty -echo; printf '\\033[2J\\033[{point['row']+1};{point['col']+1}H"
                                f"\\033]8;;%s\\007{encoded}\\033]8;;\\007' {shlex.quote(uri)}"))
         driver.click("#send")
@@ -1345,9 +1350,12 @@ def exercise_hyperlinks(driver, owned):
         finally:
             driver.command("DELETE", "/actions")
 
+    write_link(target + "/hidden", "VISIBLE_SUFFIX", concealed=True)
+    verify_hint(None)
+    hover(pressed=True)
     write_link(target, "VALID_LINK")
     verify_hint(target)
-    assert not opened.exists(), "hover opened the URI without a click"
+    assert not opened.exists(), "a concealed cell or plain hover opened a URI"
     hover(pressed=True)
     wait_for(lambda: opened.is_file() and opened.read_text().splitlines() == [target],
              "explicit hyperlink did not reach the native default handler")
@@ -1358,6 +1366,7 @@ def exercise_hyperlinks(driver, owned):
     driver.close_terminal()
     wait_for(lambda: driver.execute(READ)["status"].startswith("Terminal closed"), "hyperlink shell did not close")
     print(json.dumps({"native_v4_osc8_visible_and_opens_once": True,
+                      "native_v4_osc8_concealed_inert": True,
                       "native_v4_osc8_credentials_fail_closed": True}), flush=True)
 
 
@@ -6056,6 +6065,24 @@ def exercise_pane_shortcuts(driver, owned, tabs, identities):
         return document.activeElement === document.querySelectorAll('#terminal-tab-picker-results button:enabled')[1] &&
             document.activeElement.dataset.selected === 'true';
     """), "Tab lost the second pane highlighted in the query")
+    # Follow the moving result focus, then return to the same draft query.
+    for letter, index in (("n", 2), ("p", 1)):
+        driver.keys(ctrl, letter)
+        wait_for(lambda: driver.execute("""
+            const rows = document.querySelectorAll('#terminal-tab-picker-results button:enabled');
+            return document.activeElement === rows[arguments[0]] &&
+                document.activeElement.dataset.selected === 'true';
+        """, [index]), f"Ctrl+{letter} lost the highlighted pane")
+    driver.keys(ctrl, "f")
+    wait_for(lambda: driver.execute("""
+        const field = document.querySelector('#terminal-tab-picker-query');
+        return document.activeElement === field && field.value === 'is:split' &&
+            field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    """), "Ctrl+F did not select the unchanged pane query")
+    driver.keys("\ue004")  # Tab
+    wait_for(lambda: driver.execute("""
+        return document.activeElement === document.querySelectorAll('#terminal-tab-picker-results button:enabled')[1];
+    """), "editing the filter lost the chosen pane")
     driver.keys("\ue007")  # Enter
     verify(1, "pane-picker")
     driver.keys(ctrl, shift, alt, "P")

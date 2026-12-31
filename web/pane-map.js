@@ -41,7 +41,12 @@ export function installPaneMap(document, {capture, activate, restore, holdKey}) 
     const compact = boxes.some(r => r.width < 52 || r.height < 50 || r.top < top ||
       r.left < 0 || r.right > win.innerWidth + 1 || r.bottom > win.innerHeight + 1);
     dialog.dataset.compact = String(compact);
-    if (compact) return;
+    if (compact) {
+      // A resize can leave an already focused row outside the new list.
+      const current = view.rows.find(row => row.button === document.activeElement);
+      current?.button.scrollIntoView?.({block:'nearest'});
+      return;
+    }
     boxes.forEach(({left,top,width,height}, i) => {
       const button = view.rows[i].button;
       Object.assign(button.style, {left:left+'px', top:top+'px', width:width+'px', height:height+'px'});
@@ -105,9 +110,25 @@ export function installPaneMap(document, {capture, activate, restore, holdKey}) 
   document.addEventListener('visibilitychange', () => { if (document.hidden) close(false); });
   win.addEventListener('resize', position);
   dialog.addEventListener('keydown', event => {
-    if (!view || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        event.ctrlKey || event.metaKey || event.altKey || event.getModifierState?.('AltGraph')) return;
+    if (!view || event.defaultPrevented) return;
     const key = event.key;
+    const composing = event.isComposing || event.keyCode === 229 || key === 'Process' || key === 'Dead';
+    if (composing || event.ctrlKey || event.metaKey || event.altKey || event.getModifierState?.('AltGraph')) {
+      // Ctrl+Space can switch input methods and still click a button on release.
+      if (!composing && (key === ' ' || key === 'Enter')) event.preventDefault();
+      if (!event.repeat && /^(Enter|NumpadEnter|Escape|Space|Digit[1-8]|Numpad[1-8])$/.test(event.code)) holdKey(event);
+      return;
+    }
+    const backTab = key === 'ISOLeftTab' || key === 'ISO_Left_Tab';
+    if (key === 'Tab' || event.code === 'Tab' || backTab) {
+      event.preventDefault();
+      if (event.repeat) return;
+      const stops = [focus, swap, dismiss, ...view.rows.filter(row => row.available).map(row => row.button)];
+      const i = stops.indexOf(event.target);
+      const next = backTab || event.shiftKey ? (i <= 0 ? stops.length - 1 : i - 1) : (i + 1) % stops.length;
+      stops[next].focus();
+      return;
+    }
     const digit = /^[1-8]$/.test(key) ? key :
       /^Digit[1-8]$/.test(event.code) ? event.code.slice(-1) : null;
     const current = view.rows.find(row => row.button === event.target);
@@ -121,13 +142,22 @@ export function installPaneMap(document, {capture, activate, restore, holdKey}) 
       if (cancel) return close();
       return choose(digit ? view.rows[Number(digit)-1] : current, event.shiftKey);
     }
-    if (!current || !/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(key)) return;
-    event.preventDefault();
+    if (!/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(key)) return;
     const rows = view.rows.filter(row => row.available);
-    const neighbor = directionalPaneNeighbor(view.tree, current.key, key.slice(5).toLowerCase());
-    const target = key === 'Home' ? rows[0] : key === 'End' ? rows.at(-1) :
-      view.rows.find(row => row.key === neighbor);
-    if (target?.available) target.button.focus();
+    const from = current ?? rows.find(row => row.current);
+    if (!from) return;
+    event.preventDefault();
+    let target;
+    if (key === 'Home') target = rows[0];
+    else if (key === 'End') target = rows.at(-1);
+    else if (dialog.dataset.compact === 'true' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      target = rows[rows.indexOf(from) + (key === 'ArrowUp' ? -1 : 1)];
+    } else {
+      const neighbor = directionalPaneNeighbor(view.tree, from.key, key.slice(5).toLowerCase(),
+        id => rows.some(row => row.key === id));
+      target = rows.find(row => row.key === neighbor);
+    }
+    target?.button.focus();
   });
   return {open, check};
 }

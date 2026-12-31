@@ -55,6 +55,20 @@ test('at equal forward gaps greater shared edge wins before closer centers',()=>
   assert.equal(neighbor(tree,2,'right'),4);
 });
 
+test('unavailable panes can be skipped without changing neighbor order or allowing diagonals',()=>{
+  const tree=retainedPaneTree([9,5,8],'vertical',true);
+  assert.equal(neighbor(tree,9,'right',id=>id!==5),8);
+  const next=splitPaneTree(tree,9,7,'columns');
+  next.second.share=250;
+  assert.equal(neighbor(next,9,'right'),7);
+  assert.equal(neighbor(next,9,'right',id=>id!==7),8);
+  assert.equal(neighbor(next,9,'right',id=>id===5),5);
+  assert.equal(neighbor(next,9,'right',()=>false),null);
+  const grid=arrangePaneTree(next,9,'grid');
+  assert.equal(neighbor(grid,9,'down'),5);
+  assert.equal(neighbor(grid,9,'down',id=>id!==5),null);
+});
+
 test('nested split and close preserve sibling topology up to eight physical leaves',async()=>{
  const {splitPaneTree,removePaneTree,mapPaneTree}=await import('../web/pane-geometry.js');
  let tree={epoch:1};

@@ -189,7 +189,9 @@ that result and `Enter` activates it. If the selected terminal closes or
 becomes unavailable, choose again with ↑, ↓ or Tab before pressing Enter.
 `Ctrl+Tab` switches between **Tabs** and **Panes** while keeping the query.
 The picker keeps the same terminal highlighted where possible, then looks
-for a match in the same tab.
+for a match in the same tab. Scroll to read other results without losing
+your place when a title changes. If a long title is cut off, hover over it
+to see the full public title. Duplicate numbers stay visible.
 `Ctrl+F` selects the query for editing. The command palette
 also offers **Find terminal pane** (`session:find_pane` in shortcut settings).
 
@@ -243,6 +245,11 @@ then press Enter to switch. `Page Up` and `Page Down` move one visible page.
 `Ctrl+Home` and `Ctrl+End` jump to the first and last available rows.
 Escape clears the filter. With the field empty, Escape returns focus to
 the workspace. Remap the shortcut with `ui:filter_tabs`.
+
+In the sidebar tab list, press ↑ or ↓ to move focus, Page Up or Page Down
+to move a page, or Home or End to jump to either end. Press Enter to
+switch, Esc to return to the active shell, or Tab to reach the next
+control after the list.
 
 A tab row represents its selected pane. To find a background pane without
 expanding **Local panes**, choose **Search all panes** or press `Ctrl+Enter`.
@@ -438,9 +445,11 @@ split and retains the remaining shells.
 Press `Ctrl+Alt+M` or open **Pane → Pane map** to number the visible panes.
 Press a number or click a pane to focus it. Hold Shift while choosing a
 number, or choose **Swap** and click a target, to exchange positions while
-keeping the active shell and draft. Arrow keys move the selection, Enter
-confirms it and Esc cancels. A narrow split uses a list. You can rebind
-`pane:map` in Keyboard shortcuts.
+keeping the active shell and draft. Arrow keys move between available
+panes. A narrow split uses a numbered list, where ↑ and ↓ follow list
+order. Home and End jump to the first and last available panes. Press
+Enter to confirm or Esc to cancel. You can rebind `pane:map` in
+Keyboard shortcuts.
 
 Choose **Pane → Move pane to new tab** to give the active local or SSH pane
 its own tab. The same shell keeps keyboard focus and its unsent draft. The
@@ -3295,7 +3304,9 @@ the click, click again on the new reference.
 Confirm **Preview selected local file** to read it. The confirmation lets you
 check which local snapshot the terminal reference points to. Hold Ctrl over an
 explicit terminal hyperlink (OSC 8) to underline it and inspect its destination.
-Ctrl-click opens it. Underlines printed by the terminal program remain visible.
+Ctrl-click opens the link if its destination stays the same through the
+click. Concealed cells have no link hint or click action. Underlines
+printed by the terminal program remain visible.
 Files may also be selected directly from the local dropdown. Positive decimal location suffixes such
 as `src/App.tsx:12` and `src/App.tsx:12:3` also select that same file; each
 number must fit a nonzero 32-bit unsigned integer without leading zeroes. Clicking the suffix works too.
