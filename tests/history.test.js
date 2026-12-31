@@ -1557,6 +1557,65 @@ test('history preserves the committed draft across IME candidate keys and pane c
  await pending;
 });
 
+test('an empty GTK composition end keeps candidate keys out of search, recall and options until release',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const h=searchSetup(),{form,query,regex}=h.controls;
+ const done=h.find('recent');
+ h.requests[0].resolve({kind:'end',id:1,epoch:1,found:0,complete:true});await done;
+ query.value='日志';query.handlers.input();
+ query.handlers.compositionstart();
+ query.value='日志 zhong';query.handlers.input({isComposing:true});
+ query.value='日志';query.handlers.compositionend({data:''});
+ for(const key of ['ArrowUp','Enter','F3','r']){
+  form.handlers.keydown({target:query,key,ctrlKey:key==='r',preventDefault(){assert.fail('candidate key stolen');}});
+ }
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(h.requests.length,1);
+ assert.equal(regex.checked,false);
+ assert.equal(query.value,'日志');
+ // GTK can still mark its final text as composing after the empty end.
+ query.value='日志中';query.handlers.input({isComposing:true});
+ query.handlers.keyup({key:'Enter'});
+ const pending=form.handlers.keydown({target:query,key:'Enter',preventDefault(){}});
+ assert.equal(h.requests[1].args.search.query,'日志中');
+ h.requests[1].resolve({kind:'end',id:2,epoch:1});await pending;
+ // The key-up can go to a different surface. Do not leave Find inert.
+ query.handlers.compositionstart();
+ query.handlers.compositionend({data:''});
+ t.mock.timers.tick(200);
+ const retry=form.handlers.keydown({target:query,key:'F3',preventDefault(){}});
+ assert.equal(h.requests[2].args.search.query,'日志中');
+ h.requests[2].resolve({kind:'end',id:3,epoch:1});await retry;
+});
+
+test('implicit IME preedit stays out of a parked query and cannot cancel the next pane search',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const h=searchSetup(),{form,query}=h.controls;
+ query.value='原文';query.handlers.input();
+ query.value='原文 ni';query.handlers.input({isComposing:true});
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(h.requests.length,0);
+ query.handlers.blur();
+ h.switchTo('other');
+ const pending=h.find('另一页');
+ t.mock.timers.tick(250);
+ h.requests[0].resolve({kind:'end',id:1,epoch:1});await pending;
+ assert.match(h.controls.status.textContent,/No matches/);
+ h.switchTo('owner');
+ assert.equal(query.value,'原文');
+ query.value='原文 ni';query.handlers.input({isComposing:true});
+ query.value='原文你';query.handlers.input({isComposing:false});
+ const committed=form.handlers.submit({preventDefault(){}});
+ assert.equal(h.requests[1].args.search.query,'原文你');
+ h.requests[1].resolve({kind:'end',id:2,epoch:1});await committed;
+ query.value='draft';query.handlers.input();
+ form.handlers.keydown({key:'ArrowUp',target:query,preventDefault(){}});
+ assert.equal(query.value,'原文你');
+ query.value+=' hao';query.handlers.input({isComposing:true});
+ h.switchTo('other');h.switchTo('owner');
+ assert.equal(query.value,'原文你','recalling a query also updates its committed draft');
+});
+
 test('history recall keeps distinct matching flags and restores the unsent draft without searching',async()=>{
  const h=searchSetup(),c=h.controls;
  const step=(key,extra={})=>{

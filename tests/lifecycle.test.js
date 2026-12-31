@@ -481,6 +481,107 @@ test('history Escape returns to the opening pane except during composition or af
  assert.equal(focused,newPaneFocus,'the old history surface must not redirect the new pane');
 });
 
+test('terminal Find keeps candidate Escape and Enter in the field, then suppresses held keys after focus returns',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const searches=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='search_local_history'){
+   searches.push(args.search.query);
+   return {kind:'end',epoch:1,id:args.search.id,found:0,complete:true};
+  }
+ });
+ await h.click('#open');await tick();
+ const panel=h.el('#terminal-history'),form=h.el('#history-find-form'),query=h.el('#history-find-query');
+ form.hidden=false;
+ const down=(key,extra={})=>{
+  const event={key,code:key,target:query,preventDefault(){this.defaultPrevented=true;},...extra};
+  h.keydown(event);
+  if(panel.open){
+   form.handlers.keydown(event);
+   panel.handlers.keydown(event);
+  }
+  return event.defaultPrevented;
+ };
+ const open=()=>h.keydown({key:'F',ctrlKey:true,shiftKey:true,target:{closest:()=>true},preventDefault(){}});
+ open();
+ query.value='日志';query.handlers.input();
+ query.handlers.compositionstart();
+ query.handlers.compositionend({data:''});
+ down('Escape');
+ assert.equal(panel.open,true);
+ query.handlers.keyup({key:'Escape'});h.keyup({key:'Escape',code:'Escape'});
+ query.handlers.compositionstart();
+ query.handlers.compositionend({data:''});
+ down('Enter',{shiftKey:true});
+ h.keyup({key:'Shift',code:'ShiftLeft'});
+ t.mock.timers.tick(200);
+ assert.equal(down('Enter',{repeat:false}),true);
+ assert.deepEqual(searches,[]);
+ h.keyup({key:'Enter',code:'Enter'});
+ down('Enter');h.keyup({key:'Enter',code:'Enter'});
+ await tick();
+ assert.deepEqual(searches,['日志']);
+ down('F3',{shiftKey:true});
+ await tick();
+ h.keyup({key:'Shift',code:'ShiftLeft'});
+ down('F3',{repeat:false});
+ h.keyup({key:'F3',code:'F3'});
+ assert.deepEqual(searches,['日志','日志'],'releasing Shift must not reverse the same F3 step');
+ down('Escape',{code:'Unidentified'});
+ assert.equal(panel.open,false);
+ const target=h.el('#ime-input');
+ assert.equal(down('Escape',{target,code:'Unidentified',repeat:true}),true);
+ h.keyup({key:'Escape',code:'Unidentified'});
+ assert.equal(down('Escape',{target,code:'Unidentified'}),undefined);
+});
+
+test('releasing Control first cannot type a held Find option or replace the selected query',async()=>{
+ const h=harness(async name=>name==='open_shell'?1:null);
+ await h.click('#open');await tick();
+ const panel=h.el('#terminal-history'),form=h.el('#history-find-form'),query=h.el('#history-find-query');
+ form.hidden=false;
+ h.keydown({key:'F',ctrlKey:true,shiftKey:true,target:{closest:()=>true},preventDefault(){}});
+ h.keyup({key:'F'});
+ query.value='日志';query.handlers.input();
+ query.select=()=>{};
+ for(const key of ['i','r','w','f']){
+  const code='Key'+key.toUpperCase();
+  const press=(ctrlKey,repeat=false)=>{
+   const event={key,code,target:query,ctrlKey,repeat,preventDefault(){this.defaultPrevented=true;}};
+   h.keydown(event);
+   form.handlers.keydown(event);
+   panel.handlers.keydown(event);
+   return event.defaultPrevented;
+  };
+  assert.equal(press(true),true,key);
+  h.keyup({key:'Control',code:'ControlLeft'});
+  assert.equal(press(false),true,key);
+  assert.equal(press(false,true),true,key);
+  h.keyup({key,code});
+  assert.equal(press(false),undefined,key);
+ }
+});
+
+test('reopening terminal Find selects the last query for replacement without disturbing an active edit',async()=>{
+ const h=harness(async name=>name==='open_shell'?1:null);
+ await h.click('#open');await tick();
+ const panel=h.el('#terminal-history'),query=h.el('#history-find-query');
+ h.el('#history-find-form').hidden=false;
+ const find=()=>h.keydown({key:'F',ctrlKey:true,shiftKey:true,target:{closest:()=>true},preventDefault(){}});
+ let selected=0;
+ query.select=()=>selected++;
+ find();
+ query.value='日志';query.handlers.input();
+ panel.handlers.keydown({key:'Escape',preventDefault(){}});
+ find();
+ assert.equal(selected,1);
+ assert.equal(query.value,'日志');
+ h.focus('#history-find-query');
+ find();
+ assert.equal(selected,1);
+});
+
 test('history keyboard search dismisses a covering inspector but preserves a docked or focused one',async()=>{
  const h=harness(async name=>name==='open_shell'?1:null);
  const panel=h.el('#terminal-history'),query=h.el('#history-find-query'),inspector=h.el('#session-tools');

@@ -48,5 +48,5 @@ export function bindFilterInput(field, onInput, onStart) {
   field.addEventListener('keyup', event => {
     if (timer !== null && !event.isComposing) return finish();
   });
-  return {reset, get composing() { return composing; }};
+  return {reset, get composing() { return composing; }, get implicit() { return implicit; }};
 }

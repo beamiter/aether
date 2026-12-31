@@ -742,6 +742,7 @@ If that source has left scrollback, use **Refresh** to read the retained
 rows.
 
 Press `Ctrl+Shift+F` in the terminal to search inside the active pane.
+Reopening Find selects the previous query so you can type a replacement.
 The query and results appear above the archive tools. If session controls
 would cover the query in a narrow pane, Aether dismisses the overlay.
 **Find in terminal history** searches the active shell and selects the match.

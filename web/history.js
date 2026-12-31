@@ -4,6 +4,7 @@ import {terminalCellAt} from './viewport.js';
 import {rectangleRange,rectangleRow,rectangleText} from './terminal-selection.js';
 import {MAX_LOCAL_SHELLS} from './local-layout.js';
 import {searchRecall} from './search-recall.js';
+import {bindFilterInput} from './filter-input.js';
 import {terminalWordSpan,wordClickTracker} from './terminal-word.js';
 
 // Bounded immutable text snapshots. No ANSI parsing or clipboard privilege.
@@ -480,11 +481,13 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
   const shellKey=owner=>JSON.stringify([owner.session,owner.epoch]);
   const queries=new Map();
   let queryOwner=null,queryState=null,beforeComposition=null,selectionIntent=null;
+  let queryInput,committedQuery='';
   const flags=()=>({match_case:searchControls.matchCase?.checked??true,regex:searchControls.regex?.checked??false,
     whole_word:searchControls.wholeWord?.checked??false});
   const supportsWords=owner=>searchControls.wholeWordEnabled?.(owner)??true;
   const wordUnavailable='Update the SSH helper and owner or turn off Whole word.';
   function showQuery({query,options}){
+    committedQuery=query;
     searchControls.query.value=query;
     if(searchControls.matchCase)searchControls.matchCase.checked=options.match_case;
     if(searchControls.regex)searchControls.regex.checked=options.regex;
@@ -497,6 +500,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
     queryOwner=owner;
     if(before===key)return;
     if(queryState)queryState.shown={query:beforeComposition??searchControls.query.value,options:flags()};
+    queryInput?.reset();
     beforeComposition=null;
     queryState=null;
     if(key){
@@ -1095,19 +1099,18 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
       }
     }
     searchControls.useSelection?.addEventListener('click',useSelection);
-    // A composition may span multiple key events, including a pane switch.
-    // Keep the committed draft for recall and leave candidate keys to the IME.
-    searchControls.query.addEventListener('compositionstart',()=>{
-      beforeComposition??=searchControls.query.value;
-      stopSearch();
-    });
-    searchControls.query.addEventListener('compositionend',()=>{
-      if(beforeComposition===null)return;
+    // GTK can send an empty compositionend before the candidate key. Keep
+    // the committed draft while that key or a pane switch is pending.
+    queryInput=bindFilterInput(searchControls.query,()=>{
       const previous=beforeComposition;
       beforeComposition=null;
-      if(previous!==searchControls.query.value)edited();
+      committedQuery=searchControls.query.value;
+      if(previous!==committedQuery)edited();
+    },()=>{
+      // With only an input event, the field already contains preedit.
+      beforeComposition=queryInput.implicit?committedQuery:searchControls.query.value;
+      stopSearch();
     });
-    searchControls.query.addEventListener('input',()=>{if(beforeComposition===null)edited();});
     searchControls.matchCase?.addEventListener('change',edited);
     searchControls.regex?.addEventListener('change',edited);
     searchControls.wholeWord?.addEventListener('change',edited);
@@ -1199,6 +1202,7 @@ export function installHistory({older,newer,first,latest,refresh,output,label,in
   }
   return {
     hasSelection,
+    get composing(){return beforeComposition!==null;},
     async focusGrid(){
       const current=group,document=output.ownerDocument;
       if(!current||!document||!visual||current.owner!==getOwner())return;

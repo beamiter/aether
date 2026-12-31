@@ -4776,10 +4776,16 @@ function closeHistory(restoreFocus=true) {
   }
 }
 historyPanel.addEventListener('keydown',event=>{
-  if(!historyPanel.open||event.key!=='Escape'||event.defaultPrevented||
+  // A modifier release can restart a held key without repeat=true on GTK.
+  // Keep shortcuts out of the query and Escape out of the returning terminal.
+  if(!historyPanel.open)return;
+  const key=event.code&&event.code!=='Unidentified'?event.code:event.key;
+  const shortcut=event.defaultPrevented&&(event.ctrlKey||key==='F3');
+  if(!event.repeat&&(shortcut||['Enter','NumpadEnter','Escape'].includes(key)))holdKey(event);
+  if(event.key!=='Escape'||event.defaultPrevented||history.composing||
       event.isComposing||event.keyCode===229||ime.isComposing())return;
   event.preventDefault();
-  closeHistory();
+  if(!event.repeat)closeHistory();
 });
 function revealPanel(panel,focus=panel.querySelector('summary')){
   if(panel===workspaceTools)return workbench.showTool('all');
@@ -4804,7 +4810,9 @@ function showHistory(search=false){
   if(inPlaceHistory){
     historyPanel.open=true;
     historyPanel.scrollTop=0;
+    const replace=historyQuery.value&&document.activeElement!==historyQuery&&!history.composing;
     historyQuery.focus({preventScroll:true});
+    if(replace)historyQuery.select();
   }else revealPanel(historyPanel);
   if((!search||!canFind)&&owner){
     if(!document.querySelector('#history-output').value)document.querySelector('#history-refresh').click();

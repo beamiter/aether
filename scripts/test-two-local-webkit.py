@@ -2388,6 +2388,14 @@ def exercise_terminal_shell(driver, owned, family_probe=None):
     assert driver.execute("""
         return document.querySelector('#terminal-history-dock > #terminal-history')?.open === false;
     """), "Escape did not dismiss the in-place Find surface"
+    keys(ctrl, shift, "F")
+    wait_for(lambda: driver.execute("""
+        const q = document.querySelector('#history-find-query');
+        return document.activeElement === q && q.value === arguments[0] &&
+            q.selectionStart === 0 && q.selectionEnd === q.value.length;
+    """, [archive_query]), "reopening Find did not select the previous query for replacement")
+    keys("\ue00c")
+    wait_for(lambda: session() == second, "Escape did not restore input after reopening Find")
     assert report_size("after-find-size"), "the original PTY did not accept input after Escape"
     keys(ctrl, shift, "P")
     wait_for(lambda: state()["focused"] == "command-palette-query", "command palette did not focus its search")

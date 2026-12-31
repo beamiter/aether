@@ -169,7 +169,7 @@ Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚�
 | `Ctrl+Alt` 加方向键或 H/J/K/L | 移动分屏焦点，加 Shift 调整分隔位置 |
 | `Ctrl+Shift+Z`、`Ctrl+Shift+Enter` | 最大化当前分屏或还原 |
 | `Ctrl+Shift+H`、`Ctrl+Shift+M` | 命令历史、工作流 |
-| `Ctrl+Shift+F`、`Ctrl+Shift+G` | 查找终端回滚、查找命令块 |
+| `Ctrl+Shift+F`、`Ctrl+Shift+G` | 查找终端回滚、查找命令块。重新打开终端查找时会选中上次的搜索词，直接输入即可替换。 |
 | 回滚视图中的 `Ctrl+F` | 将手动选中的单行文本填入搜索框，保留大小写选项，按 Enter 开始查找。限 128 个 UTF-8 字节。当前匹配仍被选中时会返回原查询并保留正则选项和位置。用 **Use selection** 可把该匹配改作普通文本查找。 |
 | 回滚查询框中的 ↑、↓ | 召回查询和大小写、正则选项，按 Enter 查找 |
 | 命令块查询框中的 `Alt+↑`、`Alt+↓` | 连同作用范围、书签、失败等筛选条件召回，↑、↓ 仍定位匹配结果 |
