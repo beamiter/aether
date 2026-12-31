@@ -135,6 +135,25 @@ for (const expanded of [true,false]) test('typing freezes the visible '+(expande
   assert.equal(find('#organism-description').textContent,'Idle');
 });
 
+for (const expanded of [true,false]) test('long IME phrases keep the '+(expanded?'body':'glyph')+' hidden between commits',async t=>{
+  const {full,compact,fire,tick,state} = await companion(t,expanded);
+  for (let i=0; i<3; i++) {
+    state.busy = true;
+    fire('compositionstart');
+    assert(full.hidden && compact.hidden);
+    await tick(900);
+    assert(full.hidden && compact.hidden);
+    // Document capture fires before the terminal clears its preedit state.
+    fire('compositionend');
+    state.busy = false;
+    await tick(120);
+    assert(full.hidden && compact.hidden);
+  }
+  await tick(630);
+  assert.equal(full.hidden,!expanded);
+  assert.equal(compact.hidden,expanded);
+});
+
 test('a static companion retreats for IME and selection and cannot return to a private owner',async t=>{
   const {full,compact,fire,flush,tick,state} = await companion(t);
   state.busy = true;
@@ -159,6 +178,29 @@ test('a static companion retreats for IME and selection and cannot return to a p
   pending.resolve();
   await tick(1000);
   assert(full.hidden && compact.hidden);
+});
+
+test('scrolling a long transcript leaves the compact pose idle and cancels an expansion',async t=>{
+  const {list,full,compact,flush,tick,requests} = await companion(t);
+  const scroll = async top => {
+    list.scrollTop = top;
+    list.scroll({type:'scroll'});
+    await flush();
+  };
+  await scroll(20);
+  assert(full.hidden && !compact.hidden);
+  const count = requests.length;
+  for (let i=2; i<=36; i++) await scroll(i*20);
+  assert.equal(requests.length,count);
+  await scroll(0);
+  await tick(180);
+  await scroll(10);
+  await tick(100);
+  await scroll(0);
+  await tick(100);
+  assert(full.hidden && !compact.hidden);
+  await tick(160);
+  assert(!full.hidden && compact.hidden);
 });
 
 test('occupied space is vacated immediately but brief gaps do not make a static companion jump back',async t=>{

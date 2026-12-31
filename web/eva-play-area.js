@@ -190,9 +190,11 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame,
     pane.addEventListener(name, retreat, {capture:true, passive:true});
   }
   pane.addEventListener('pointerdown', () => { selecting = true; schedule(); }, true);
-  for (const name of ['pointerup','pointercancel','blur']) {
-    win.addEventListener(name, () => { selecting = false; schedule(); }, true);
-  }
+  const release = () => { selecting = false; schedule(); };
+  for (const name of ['pointerup','pointercancel']) win.addEventListener(name, release, true);
+  // Alt-drag moves focus from the IME field to the canvas. Only a window
+  // blur ends a drag, never a descendant's blur during that focus change.
+  win.addEventListener('blur', release);
   win.addEventListener('focus', schedule);
   win.addEventListener('scroll', schedule, {capture:true, passive:true});
   win.addEventListener('resize', schedule);

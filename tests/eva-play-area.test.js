@@ -122,6 +122,7 @@ test('only plain trailing blanks on the terminal paper are free, including dense
 function observeGrid() {
   const events = new Map(), timers = new Map(), layouts = [];
   const on = (name, cb) => events.set(name, cb);
+  const capture = new Map();
   let pending, paper = 0x111820;
   class Observer {observe() {}}
   const win = {
@@ -129,7 +130,10 @@ function observeGrid() {
     requestAnimationFrame(cb) {pending = cb; return 1;},
     setTimeout(cb, ms) {timers.set(cb, ms); return cb;},
     clearTimeout(cb) {timers.delete(cb);},
-    addEventListener:on,
+    addEventListener(name, cb, options) {
+      on(name, cb);
+      if (options === true || options?.capture) capture.set(name, cb);
+    },
   };
   const node = {checked:false, getBoundingClientRect:()=>bounds, getClientRects:()=>[], addEventListener:on};
   const pane = {...node, dataset:{}, closest:()=>null, querySelector:()=>node};
@@ -155,8 +159,30 @@ function observeGrid() {
     timers.delete(timer);
     timer(); paint();
   }
-  return {frame, document, events, timers, layouts, render, settle, paint, setPaper(value) { paper = value; }};
+  return {frame, document, events, capture, timers, layouts, render, settle, paint, setPaper(value) { paper = value; }};
 }
+
+test('the focus change on Alt-drag cannot release Eva over a rectangular selection', () => {
+  const {events, capture, document, paint, layouts} = observeGrid();
+  paint();
+  events.get('pointerdown')();
+  // Focusing the canvas blurs the IME field before the first animation frame.
+  capture.get('blur')?.({target:{id:'ime-input'}});
+  paint();
+  assert.equal(layouts.at(-1), null);
+  events.get('pointercancel')();
+  paint();
+  assert.ok(layouts.at(-1));
+  events.get('pointerdown')();
+  document.hasFocus = () => false;
+  events.get('blur')();
+  paint();
+  assert.equal(layouts.at(-1), null);
+  document.hasFocus = () => true;
+  events.get('focus')();
+  paint();
+  assert.ok(layouts.at(-1), 'losing window focus still cancels the drag');
+});
 
 test('oscillating live output withdraws from occupied pixels and only reclaims settled space', () => {
   const {frame, events, timers, layouts, render, settle, paint, setPaper} = observeGrid();

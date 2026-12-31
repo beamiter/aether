@@ -31,6 +31,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const media = win.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => media?.media === 'not all' ? null : media?.matches ?? null;
   const now = () => performance.now();
+  const quietMs = 700;
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
   let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = false;
@@ -217,11 +218,11 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       if (full.contains(event.target) || compact.contains(event.target)) return;
       pointer = true;
     }
-    retreatUntil = now() + 700;
+    retreatUntil = now() + quietMs;
     // A key press only freezes the current pose. Toggling hidden on every
     // pause between keystrokes made both the character and status bar jump.
     if (event.type !== 'keydown' || obscured()) hide();
-    schedule(730);
+    schedule(quietMs + 30);
   }
   function release() {
     if (!pointer) return;
@@ -237,13 +238,24 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const controller = new AbortController();
     const options = {signal:controller.signal, capture:true};
     for (const name of ['keydown','pointerdown','compositionstart','paste']) document.addEventListener(name, input, options);
+    document.addEventListener('compositionend', () => {
+      // Capture still sees the outgoing preedit. Choosing a candidate can
+      // outlast the initial retreat, so wait between adjacent phrases too.
+      if (target && protectedInput()) retreatUntil = now() + quietMs;
+      refresh();
+    }, options);
     for (const name of ['pointerup','pointercancel']) document.addEventListener(name, release, options);
-    for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','compositionend','close'])
+    for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','close'])
       document.addEventListener(name, refresh, options);
     win.addEventListener('focus', refresh, {signal:controller.signal});
     win.addEventListener('blur', updateOwner, {signal:controller.signal});
     media?.addEventListener('change', refresh, {signal:controller.signal});
-    list.addEventListener('scroll', layout, {signal:controller.signal, passive:true});
+    list.addEventListener('scroll', () => {
+      // A scrolled transcript can only use the status glyph. Avoid a host
+      // request on every pixel once any pending expansion has been cancelled.
+      if (!compact.hidden && expandAt === null && list.scrollTop) return;
+      layout();
+    }, {signal:controller.signal, passive:true});
     const resize = new win.ResizeObserver(layout);
     resize.observe(list);resize.observe(panel);
     resize.observe(welcome.querySelector('.welcome-card'));
