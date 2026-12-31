@@ -38,7 +38,7 @@ test('filtering and inverting every combination of nearby ranges preserves exact
   }
 });
 
-function fixture(text='one\ntwo\nthree',onCopy){
+function fixture(text='one\ntwo\nthree',onCopy,win){
   const nodes=new Map();
   const make=()=>({
     events:{},hidden:false,value:'',dataset:{},open:false,isConnected:true,
@@ -52,7 +52,7 @@ function fixture(text='one\ntwo\nthree',onCopy){
   });
   const node=key=>{if(!nodes.has(key))nodes.set(key,make());return nodes.get(key);};
   const capture={};
-  const document={querySelector:id=>node(id.slice('#block-lines-'.length)),createElement:make,
+  const document={defaultView:win,querySelector:id=>node(id.slice('#block-lines-'.length)),createElement:make,
     addEventListener(name,fn){capture[name]=fn;},hasFocus:()=>!document.blurred};
   const identity={sequence:'41',revision:'a'.repeat(64)},record={...identity,output:{text}};
   let owner={},retained=true;
@@ -371,6 +371,116 @@ test('F3 browses only kept lines and preserves the source line across numbering 
   assert.deepEqual(h.copies,[]);
 });
 
+test('F3 and first/last navigation accumulate through debounce and a pending native scan',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture(),query=h.node('query'),position=h.node('position');
+  h.open();t.mock.timers.tick(0);
+  query.value='e';query.events.input();
+  assert(h.key('F3',{shiftKey:true}));
+  t.mock.timers.tick(85);
+  h.reply([[0,3]]);await flush();
+  assert.equal(h.pending.length,1);
+  assert.equal(h.pending[0].query,'e');
+  h.reply([[0,1],[2,3]]);await flush();
+  assert.equal(position.textContent,'Line 3 · 2 / 2');
+  assert(h.key('Home',{ctrlKey:true}));
+  assert.equal(position.textContent,'Line 1 · 1 / 2');
+  assert(h.key('End',{ctrlKey:true}));
+  assert.equal(position.textContent,'Line 3 · 2 / 2');
+  assert(!h.key('Home',{ctrlKey:true,shiftKey:true}));
+  assert(!h.key('End',{altKey:true}));
+  assert.equal(h.pending.length,0);
+  query.value='.';query.events.input();
+  h.key('F3');
+  assert.equal(h.pending.length,1,'explicit navigation should start the debounced scan now');
+  h.key('End',{ctrlKey:true});h.key('F3');h.key('F3');
+  t.mock.timers.tick(100);
+  assert.equal(h.pending.length,1);
+  h.reply([[0,3]]);await flush();
+  assert.equal(position.textContent,'Line 2 · 2 / 3');
+  assert.equal(h.focused(),query);
+  assert.deepEqual(h.copies,[]);
+});
+
+test('queued navigation cannot move a new query, another filter mode or a background card',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const action of ['edit','invert','focus','blur','return','preedit']){
+    const h=fixture(),query=h.node('query');
+    h.open();h.submit('two');t.mock.timers.tick(0);
+    h.key('F3');
+    if(action==='edit'){h.submit('one');t.mock.timers.tick(0);}
+    if(action==='invert')h.change('drop',true);
+    if(action==='focus')h.output.focus();
+    if(action==='blur')h.document.blurred=true;
+    if(action==='return')h.key('f',{ctrlKey:true});
+    if(action==='preedit')query.events.compositionstart();
+    h.reply();await flush();
+    if(action==='edit'){h.reply([[0,1]]);await flush();}
+    assert.equal(h.node('go').disabled,true,action);
+    assert.doesNotMatch(h.node('position').textContent,/Line /,action);
+    assert.equal(h.focused(),action==='focus'?h.output:query,action);
+  }
+});
+
+test('Ctrl+F reveals and selects only the active filter without touching its results',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=fixture(),query=h.node('query'),result=h.node('result');
+  h.open();h.submit('two');t.mock.timers.tick(0);h.reply();await flush();
+  let selected=0,revealed=0;
+  query.select=()=>selected++;
+  query.scrollIntoView=()=>revealed++;
+  h.key('F3');
+  result.focus();
+  for(const modifiers of [{ctrlKey:true,shiftKey:true},{ctrlKey:true,altKey:true},{ctrlKey:true,isComposing:true}]){
+    assert(!h.key('f',modifiers));
+  }
+  assert.equal(h.focused(),result);
+  assert(h.key('f',{ctrlKey:true}));
+  assert.equal(h.focused(),query);
+  assert.equal(selected,1);
+  assert.equal(revealed,1);
+  assert.equal(h.node('position').textContent,'Line 2 · 1 / 1');
+  h.output.focus();
+  assert(!h.key('f',{ctrlKey:true}));
+  assert.equal(h.focused(),h.output);
+  assert.equal(h.pending.length,0);
+});
+
+test('a new filter starts at the top and resizing respects manual scrolling after F3',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let resize;
+  const h=fixture(undefined,undefined,{ResizeObserver:class{
+    constructor(fn){resize=fn;}
+    observe(){}disconnect(){}
+  }});
+  const result=h.node('result'),list=h.node('list');
+  const rect=(top,height)=>({top,bottom:top+height,left:0,width:20,height});
+  h.node('form').closest=()=>list;
+  h.node('form').getBoundingClientRect=()=>rect(10,250);
+  list.getBoundingClientRect=()=>rect(0,300);
+  list.scrollTop=64;list.clientHeight=300;list.scrollHeight=390;
+  h.node('actions').getBoundingClientRect=()=>rect(40,40);
+  result.getBoundingClientRect=()=>rect(80,150);
+  result.clientHeight=150;result.clientWidth=200;result.scrollHeight=3000;
+  h.open();h.submit('one');t.mock.timers.tick(0);h.reply([[0,1]]);await flush();
+  result.scrollTop=500;result.scrollLeft=10;
+  h.submit('two');t.mock.timers.tick(0);h.reply();await flush();
+  assert.equal(result.scrollTop,0);assert.equal(result.scrollLeft,0);
+  h.key('F3');
+  result.mark.getBoundingClientRect=()=>rect(1000-result.scrollTop,18);
+  resize();
+  assert(result.scrollTop>0);
+  const previous=result.scrollTop;
+  // The outer list no longer overflows, so the browser clamps its offset.
+  list.scrollHeight=300;list.scrollTop=0;
+  result.mark.getBoundingClientRect=()=>rect(1500-result.scrollTop,18);
+  resize();
+  assert(result.scrollTop>previous);
+  result.scrollTop=0;
+  resize();
+  assert.equal(result.scrollTop,0);
+});
+
 test('inverted navigation skips matching context, keeps blank lines and handles the last unterminated line',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const h=fixture('甲\nx\n\nx\nx\nx\n乙\n末');
@@ -441,7 +551,7 @@ test('navigation remains local for a dense 256 KiB log and accepts a line at the
 
 test('navigation ignores modified or composing keys and never jumps to stale or changed rows',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
-  for(const action of ['edit','cursor','return','blur','window','context','preedit','switch','expire','changed','output','revision']){
+  for(const action of ['edit','cursor','return','find','refocus','blur','window','context','preedit','switch','expire','changed','output','revision']){
     const h=fixture('two\ntwo\ntwo'),ranges=[[0,2]];
     h.open();h.submit('two');t.mock.timers.tick(0);h.reply(ranges);await flush();
     for(const extra of [{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},
@@ -457,6 +567,8 @@ test('navigation ignores modified or composing keys and never jumps to stale or 
     if(action==='edit')h.node('query').value='three';
     if(action==='cursor')h.key('F3');
     if(action==='return'){h.key('F3');h.key('F3');}
+    if(action==='find')h.key('f',{ctrlKey:true});
+    if(action==='refocus')h.node('form').events.focusout();
     if(action==='blur')h.output.focus();
     if(action==='window')h.document.blurred=true;
     if(action==='context')h.change('context',1);
@@ -492,5 +604,33 @@ test('a dismissal key cannot repeat into the live terminal before the physical k
     h.capture.keyup({code});
     h.capture.keydown(event);
     assert.equal(stopped,2);
+  }
+});
+
+test('GTK modifier release cannot turn a held dismissal, IME key or output jump into terminal input',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const action of ['close','jump','preedit']){
+    const h=fixture(),query=h.node('query'),key=action==='jump'?'Enter':'Escape';
+    h.open();h.submit('two');t.mock.timers.tick(0);h.reply();await flush();
+    if(action==='close')h.key(key,{code:key,shiftKey:true});
+    if(action==='jump'){
+      h.key('F3');h.key(key,{code:key,altKey:true});h.reply();await flush();
+      assert.equal(h.focused(),h.output);
+    }
+    if(action==='preedit'){
+      query.events.compositionstart();
+      h.key('Process',{code:key,isComposing:true,shiftKey:true,defaultPrevented:true});
+      query.events.compositionend({data:''});
+      t.mock.timers.tick(300);
+    }
+    const modifier=action==='jump'?'Alt':'Shift';
+    h.capture.keyup({key:modifier,code:modifier+'Left'});
+    let prevented=0;
+    const event={key,code:key,repeat:false,preventDefault(){prevented++;}};
+    h.capture.keydown(event);
+    assert.equal(prevented,1,action);
+    h.capture.keyup({key,code:key});
+    h.capture.keydown(event);
+    assert.equal(prevented,1,action);
   }
 });

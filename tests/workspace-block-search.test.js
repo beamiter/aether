@@ -51,6 +51,7 @@ function harness({ResizeObserver}={}){
     activate:(pane,hit,current)=>jumps.push({pane,hit,current}),report:message=>reports.push(message)});
   function key(key,extra={}){
     const event={key,target:control('query'),preventDefault(){this.defaultPrevented=true;},...extra};
+    document.events.keydown(event);
     control('search').events.keydown(event);
     return event;
   }
@@ -797,5 +798,240 @@ test('refresh keeps the exact command across new arrivals, but never follows a r
     assert.equal(selected(h),change==='unchanged'?3:0);
     assert.equal(h.control('pane-position').textContent,change==='unchanged'?'2 / 2':'1 / 2');
     assert.equal(h.jumps.length,0);
+  }
+});
+
+test('a refresh cannot redirect Enter to a replacement command until the user chooses again',async()=>{
+  for(const lost of ['revision','epoch','private']){
+    const h=harness();
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    h.key('ArrowDown');
+    const changed=hit(1);
+    if(lost==='revision')changed.record.revision='f'.repeat(64);
+    if(lost==='epoch'){
+      changed.target.epoch++;
+      h.change([panes[0],{...panes[1],epoch:changed.target.epoch}]);
+    }
+    if(lost==='private'){
+      h.change([panes[0]]);
+      h.document.events['aether-tab-privacy-changed']();
+    }else h.key('F5');
+    const current=lost==='private'?onePane(0):reply([hit(),changed]);
+    for(const i of [1,2]){
+      if(i===2)h.key('F5');
+      h.scans[i].resolve(current);await tick();
+      assert.equal(selected(h),0);
+      h.key('Enter');await tick();
+      assert.equal(h.jumps.length,0);
+      assert.match(h.control('status').textContent,/choose/i);
+      assert.doesNotMatch(h.control('status').textContent,/Second/);
+    }
+    h.key('Home',{ctrlKey:true});
+    assert.doesNotMatch(h.control('status').textContent,/choose/i);
+    h.key('Enter');await tick();
+    assert.equal(h.jumps.length,1);
+    assert.equal(h.jumps[0].pane,panes[0]);
+  }
+});
+
+test('hiding a different pane keeps the exact selected revision and a click chooses a new result',async()=>{
+  const h=harness();
+  const chosen=numbered(panes[1],3);
+  h.search.open('ok');
+  h.scans[0].resolve(reply([hit(),chosen]));await tick();
+  h.key('ArrowDown');
+  h.change([panes[1]]);
+  h.document.events['aether-tab-privacy-changed']();
+  h.scans[1].resolve({...reply([hit(1),chosen]),scannedPanes:1});await tick();
+  assert.equal(selected(h),1);
+  assert.equal(h.control('pane').children.some(row=>row.textContent.includes('First')),false);
+  h.key('F5');
+  h.scans[2].resolve(onePane(1));await tick();
+  h.control('results').children[0].click();await tick();
+  assert.equal(h.jumps.length,1);
+  assert.equal(h.jumps[0].hit.record.sequence,'1');
+});
+
+test('refresh rechecks the active label filter when the retained pane was renamed',async()=>{
+  const h=harness(),field=h.control('filter');
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  refine(h,'pane:s');
+  field.focus();
+  h.key('ArrowDown',{target:field});
+  assert.equal(selected(h),1);
+  h.change([panes[0],{...panes[1],label:'Build'}]);
+  h.key('F5',{target:field});
+  h.scans[1].resolve(reply());await tick();
+  assert.equal(h.control('results').children.length,1);
+  h.key('Enter',{target:field});await tick();
+  assert.equal(h.jumps.length,0);
+  assert.match(h.control('status').textContent,/choose/i);
+  refine(h,'pane:Build');
+  h.key('Enter',{target:field});await tick();
+  assert.equal(h.jumps[0].pane.session,panes[1].session);
+});
+
+test('workspace Tab and reverse Tab wrap over the live controls during scans and pane changes',async()=>{
+  const h=harness(),filter=h.control('filter'),close=h.control('close'),previous=h.control('pane-previous');
+  h.search.open('ok');
+  for(const first of [close,previous,close]){
+    filter.focus();
+    assert.ok(!h.key('Tab',{target:filter,ctrlKey:true}).defaultPrevented);
+    assert.ok(h.key('Tab',{target:filter}).defaultPrevented);
+    assert.equal(h.document.activeElement,first);
+    assert.ok(h.key('ISO_Left_Tab',{target:first}).defaultPrevented);
+    assert.equal(h.document.activeElement,filter);
+    assert.ok(!h.key('Tab',{target:h.control('scope')}).defaultPrevented);
+    if(!h.control('results').children.length){
+      h.scans[0].resolve(reply());await tick();
+    }else if(first===previous){
+      previous.focus();
+      h.key('F5',{target:previous});
+      assert.equal(h.document.activeElement,h.control('query'));
+      h.scans[1].resolve(reply([hit()]));await tick();
+    }
+  }
+});
+
+test('Tab in either direction includes a scrollable status only while it overflows',async()=>{
+  const h=harness(),field=h.control('filter'),status=h.control('status'),first=h.control('pane-previous');
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  status.clientHeight=32;
+  status.scrollHeight=48;
+  field.focus();
+  for(const [shiftKey,destination] of [[false,status],[false,first],[true,status],[true,field]]){
+    assert.ok(h.key('Tab',{target:h.document.activeElement,shiftKey}).defaultPrevented);
+    assert.equal(h.document.activeElement,destination);
+    if(destination===status)assert.ok(!h.key('ArrowDown',{target:status}).defaultPrevented);
+  }
+  assert.equal(status.tabIndex,-1);
+  status.scrollTop=16;
+  refine(h,'cmd:printf');
+  assert.equal(status.scrollTop,0);
+  status.scrollHeight=32;
+  h.key('Tab',{target:field});
+  assert.equal(h.document.activeElement,first);
+  assert.equal(selected(h),0);
+});
+
+test('Escape in a nonempty local filter restores the full list without scanning or losing selection',async()=>{
+  const h=harness(),field=h.control('filter');
+  h.search.open('ok');
+  h.scans[0].resolve(reply());await tick();
+  field.focus();
+  refine(h,'pane:Second');
+  const esc={key:'Escape',code:'Escape',target:field};
+  h.key('Escape',esc);
+  assert.equal(field.value,'');
+  assert.equal(h.control('query').value,'ok');
+  assert.equal(selected(h),1);
+  assert.equal(h.scans.length,1);
+  assert.equal(h.document.activeElement,field);
+  h.key('Escape',{...esc,repeat:true});
+  assert.ok(h.control('search').open);
+  h.document.events.keyup(esc);
+  h.key('Escape',esc);
+  assert.ok(!h.control('search').open);
+  const repeat={...esc,repeat:true,preventDefault(){this.blocked=true;}};
+  h.document.events.keydown(repeat);
+  assert.ok(repeat.blocked);
+  h.document.events.keyup(esc);
+  repeat.blocked=false;
+  h.document.events.keydown(repeat);
+  assert.equal(repeat.blocked,false);
+});
+
+test('workspace activation holds the same physical Enter across GTK modifier changes',async()=>{
+  for(const code of ['Enter','NumpadEnter']){
+    const h=harness();
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    h.key('Enter',{code,shiftKey:true});
+    await tick();
+    assert.equal(h.jumps.length,1);
+    h.document.events.keyup({key:'Shift',code:'ShiftLeft'});
+    const press={key:'Enter',code,repeat:false,preventDefault(){this.blocked=true;}};
+    h.document.events.keydown(press);
+    assert.ok(press.blocked);
+    h.document.events.keyup(press);
+    press.blocked=false;
+    h.document.events.keydown(press);
+    assert.equal(press.blocked,false);
+  }
+});
+
+test('GTK candidate keys cannot activate workspace results after the empty composition end',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const key of ['Enter','Escape']){
+    const h=harness(),field=h.control('filter');
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    field.focus();
+    refine(h,'pane:Second');
+    field.events.compositionstart();
+    h.key('Process',{target:field,code:key,keyCode:229,isComposing:true,shiftKey:true});
+    field.events.compositionend({data:''});
+    h.document.events.keyup({key:'Shift',code:'ShiftLeft'});
+    t.mock.timers.tick(190);
+    h.key(key,{target:field,code:key,repeat:false});
+    await tick();
+    assert.ok(h.control('search').open);
+    assert.equal(h.jumps.length,0);
+    assert.equal(field.value,'pane:Second');
+    h.document.events.keyup({key:'Process',code:key});
+    h.key(key,{target:field,code:key});
+    await tick();
+    if(key==='Enter')assert.equal(h.jumps[0].pane,panes[1]);
+    else assert.equal(field.value,'');
+  }
+});
+
+test('a blurred workspace or a privacy change cannot complete a stale jump after focus returns',async()=>{
+  for(const change of ['blur','privacy']){
+    const h=harness(),win=h.document.defaultView;
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    if(change==='blur'){
+      win.events.blur();
+      h.control('results').children[1].click();
+      h.key('Enter');await tick();
+      assert.equal(h.jumps.length,0);
+      assert.ok(h.control('search').open);
+      win.events.focus();
+    }
+    h.key('Enter');await tick();
+    assert.equal(h.jumps.length,1);
+    const {current}=h.jumps[0];
+    assert.ok(current());
+    if(change==='privacy'){
+      h.change([panes[1]]);
+      h.document.events['aether-tab-privacy-changed']();
+      h.change(panes);
+    }else{
+      win.events.blur();
+      win.events.focus();
+    }
+    assert.equal(current(),false);
+  }
+});
+
+test('a pending move can confirm a replacement after refresh, but a pending Enter cannot',async()=>{
+  for(const confirm of [true,false]){
+    const h=harness();
+    h.search.open('ok');
+    h.scans[0].resolve(reply());await tick();
+    h.key('End',{ctrlKey:true});
+    h.key('F5');
+    h.key('ArrowDown');
+    if(!confirm)h.key('Enter');
+    h.scans[1].resolve(reply([hit(),numbered(panes[1],4)]));await tick();
+    assert.equal(selected(h),confirm?1:0);
+    assert.equal(h.jumps.length,0);
+    h.key('Enter');await tick();
+    assert.equal(h.jumps.length,confirm?1:0);
+    if(confirm)assert.equal(h.jumps[0].hit.record.sequence,'4');
   }
 });

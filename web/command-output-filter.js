@@ -3,6 +3,7 @@ import {openBlockHit} from './command-block-search.js';
 import {outputLineOffsets} from './command-output-lines.js';
 import {bindFilterInput} from './filter-input.js';
 import {plainTextRange,revealTextRange,setPreText} from './preformatted-text.js';
+import {createHeldKeys} from './shortcut-settings.js';
 
 function indexOutput(text){
   if(typeof text!=='string'||text.length>MAX_OUTPUT_BYTES)throw Error('Invalid output filter.');
@@ -103,8 +104,18 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   const win=document.defaultView,highlight='aether-filter-line';
   const drafts=new WeakMap();
   let active=null,criteria=null,applying=null,pending=false,timer=null,projection=null;
-  let target=null,resize=null;
+  let target=null,resize=null,scroll=null,queuedLine=null;
   const composition=bindFilterInput(query,()=>schedule(85),invalidate);
+
+  const focused=()=>!document.hidden&&document.hasFocus?.()!==false&&form.contains(document.activeElement);
+  const scanning=()=>criteria?.query&&!projection&&(timer!==null||pending||applying===criteria);
+  const lineIndex=(offset,count)=>((offset%count)+count)%count;
+
+  // Returning to the same control does not revive an abandoned jump.
+  function cancelNavigation(){
+    queuedLine=null;
+    if(projection)projection.jumping=false;
+  }
 
   function current(view=active){
     return !!view&&active===view&&getOwner()===view.owner&&cardFor(view.record)===view.card&&
@@ -125,13 +136,14 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   function unmark(){
     resize?.disconnect();
     if(target)win?.CSS?.highlights?.delete(highlight);
-    target=null;
+    target=scroll=null;
     position.textContent='';
     navigation.hidden=go.disabled=true;
   }
   function invalidate(){
     criteria=null;
     clearTimeout(timer);
+    timer=queuedLine=null;
     pending=false;
     projection=null;
     unmark();
@@ -176,7 +188,10 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   function render(view,scanOptions,reply){
     const opts={...scanOptions,drop:drop.checked&&!!scanOptions.query,context:Number(context.value),numbers:numbers.checked};
     const value=project(view,opts,reply,true);
-    const index=projection?.reply===reply&&projection.opts.drop===opts.drop?projection.index:-1;
+    const retained=projection?.reply===reply&&projection.opts.drop===opts.drop;
+    let index=retained?projection.index:-1;
+    if(queuedLine!==null&&value.navigation&&focused())index=lineIndex(queuedLine,value.navigation.count);
+    queuedLine=null;
     unmark();
     projection={view,opts,reply,text:value.text,display:value.numbered??value.text,nav:value.navigation,index};
     setPreText(result,projection.display);
@@ -187,11 +202,14 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
     status.textContent=value.shown+' of '+value.total+' lines'+(opts.query?' · '+value.matched+' matched':'');
     copyButton.disabled=!copy||!value.text;
+    // A hidden pre retains its old scroll offset in Chromium. Start a
+    // different result set at its first line.
+    if(!retained)result.scrollTop=result.scrollLeft=0;
     // Replacing a long output near the bottom can leave all matching
     // lines below the prompt. Scroll this list only, and keep the query
     // controls visible even when the remaining text is taller than it.
     const list=form.closest?.('#command-block-list');
-    if(list&&form.contains(document.activeElement)){
+    if(list&&focused()){
       const bounds=list.getBoundingClientRect(),box=form.getBoundingClientRect();
       const maxTop=box.top-bounds.top-6;
       if(maxTop<0)list.scrollTop+=maxTop;
@@ -199,22 +217,33 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
     if(index>=0&&value.navigation)selectLine(projection,index);
   }
-  function reveal(){
+  function scrolled(element,top){
+    if(!element||element.scrollTop===top)return false;
+    // A wider pane may shorten the log and clamp its old offset to the end.
+    return !(element.scrollTop<top&&element.scrollTop+element.clientHeight>=element.scrollHeight-1);
+  }
+  function reveal(resizing=false){
     if(!target?.getBoundingClientRect||!current())return;
+    const list=form.closest('#command-block-list');
+    // Reflow should follow an explicit line selection, but never undo the
+    // reader's manual scroll, including Unified's outer transcript scroll.
+    if(resizing&&(!focused()||scroll&&(scrolled(result,scroll.inner)||scrolled(list,scroll.outer))))return;
     revealTextRange(result,target);
     // Unified uses the outer transcript scroll. Keep its sticky actions
     // clear of the first visual row, including for a long wrapped line.
-    const list=form.closest('#command-block-list');
-    if(!list)return;
-    const bounds=list.getBoundingClientRect(),rect=target.getBoundingClientRect();
-    const top=Math.max(bounds.top,bar.getBoundingClientRect().bottom);
-    if(rect.top<top||rect.bottom>bounds.bottom){
-      const space=Math.max(0,bounds.bottom-top);
-      list.scrollTop+=rect.top-top-Math.max(0,(space-rect.height)/3);
+    if(list){
+      const bounds=list.getBoundingClientRect(),rect=target.getBoundingClientRect();
+      const top=Math.max(bounds.top,bar.getBoundingClientRect().bottom);
+      if(rect.top<top||rect.bottom>bounds.bottom){
+        const space=Math.max(0,bounds.bottom-top);
+        list.scrollTop+=rect.top-top-Math.max(0,(space-rect.height)/3);
+      }
     }
+    scroll={inner:result.scrollTop,outer:list?.scrollTop};
   }
   function selectLine(source,index){
     const {line,left,right}=source.nav.at(index);
+    const startObserving=!target;
     source.index=index;
     position.textContent='Line '+line+' · '+(index+1)+' / '+source.nav.count;
     go.disabled=!!source.busy;
@@ -227,9 +256,11 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
       result.replaceChildren(source.display.slice(0,left),target,source.display.slice(right));
     }
     reveal();
-    if(win?.ResizeObserver){
-      resize??=new win.ResizeObserver(reveal);
+    if(startObserving&&win?.ResizeObserver){
+      resize??=new win.ResizeObserver(()=>reveal(true));
       resize.observe(result);
+      const list=form.closest('#command-block-list');
+      if(list)resize.observe(list);
     }
   }
   function validProjection(source){
@@ -239,13 +270,20 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     redisplay();
     return false;
   }
-  function step(direction){
+  function step(direction,fromEdge=false){
+    // F3 can arrive during debounce or while the native scan is in flight.
+    // Keep just one offset relative to the first line (-1 is the last).
+    const start=direction<0?-1:0;
+    if(scanning()&&matches(criteria)&&focused()){
+      queuedLine=fromEdge||queuedLine===null?start:queuedLine+direction;
+      if(timer!==null){clearTimeout(timer);timer=null;void apply();}
+      return;
+    }
     const source=projection;
     if(!source?.nav||!validProjection(source))return;
     if(source.stale)return schedule();
     const total=source.nav.count;
-    const index=source.index<0?(direction<0?total-1:0):(source.index+direction+total)%total;
-    selectLine(source,index);
+    selectLine(source,lineIndex(fromEdge||source.index<0?start:source.index+direction,total));
   }
   function redisplay(){
     if(!projection||!current(projection.view))return;
@@ -283,7 +321,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     invalidate();
     criteria={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked}};
     status.textContent='Filtering…';
-    timer=setTimeout(()=>void apply(),delay);
+    timer=setTimeout(()=>{timer=null;void apply();},delay);
   }
   async function useLines(jump=false){
     const source=projection;
@@ -293,10 +331,11 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     if(document.activeElement===go||document.activeElement===copyButton||jump&&!form.contains(document.activeElement))
       result.focus({preventScroll:true});
     const focus=document.activeElement;
+    source.jumping=jump;
     source.busy=copyButton.disabled=go.disabled=true;
     try{
       const reply=await request(view,source.opts);
-      if(!validProjection(source))return;
+      if(!validProjection(source)||(jump&&!source.jumping))return;
       const verified=project(view,source.opts,reply);
       // Repeated lines or overlapping context can produce identical text
       // for different matches. Verify the source positions as well.
@@ -329,7 +368,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
       }
     }finally{
       if(validProjection(source)){
-        source.busy=false;
+        source.busy=source.jumping=false;
         copyButton.disabled=!copy||!source.text;
         go.disabled=source.stale||source.index<0;
       }
@@ -358,24 +397,37 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     form.querySelector('label').scrollIntoView({block:'nearest'});
     schedule();
   }
-  // Dismissing the filter hands focus straight back to the live PTY.
-  // Consume repeats until the same physical key comes up.
-  let held=null;
+  // The focused surface can change before the action or IME key comes up.
+  // A modifier release can also reset WebKitGTK's repeat flag.
+  const held=createHeldKeys();
   document.addEventListener?.('keydown',event=>{
-    if(!held||(event.code||event.key)!==held)return;
-    if(event.repeat)event.preventDefault();
-    else held=null;
+    if(held.blocks(event))event.preventDefault();
   },true);
-  document.addEventListener?.('keyup',event=>{
-    if((event.code||event.key)===held)held=null;
-  },true);
-  win?.addEventListener?.('blur',()=>{held=null;});
+  document.addEventListener?.('keyup',held.release,true);
+  win?.addEventListener?.('blur',()=>{held.clear();cancelNavigation();});
+  form.addEventListener('focusout',cancelNavigation);
   form.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||composition.composing||event.isComposing||event.keyCode===229)return;
-    if(event.metaKey||event.getModifierState?.('AltGraph'))return;
+    if(!current())return;
+    if(composition.composing||event.isComposing||event.keyCode===229||event.key==='Process'){
+      held.holdComposition(event);
+      return;
+    }
+    if(event.defaultPrevented||event.metaKey||event.getModifierState?.('AltGraph'))return;
+    if(!event.repeat&&(event.key==='Escape'||event.key==='Enter'))held.hold(event);
     if(event.key==='Escape'||event.key==='Enter'&&event.target===dismiss&&!event.altKey&&!event.ctrlKey){
       event.preventDefault();event.stopPropagation();
-      if(!event.repeat){held=event.code||event.key;close(true);}
+      if(!event.repeat)close(true);
+    }else if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='f'&&focused()){
+      event.preventDefault();event.stopPropagation();
+      if(!event.repeat)held.hold(event);
+      cancelNavigation();
+      query.focus({preventScroll:true});
+      query.select();
+      query.scrollIntoView({block:'nearest',inline:'nearest'});
+    }else if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&['Home','End'].includes(event.key)&&
+        (projection?.nav||scanning())&&focused()){
+      event.preventDefault();event.stopPropagation();
+      step(event.key==='Home'?1:-1,true);
     }else if(event.key==='F3'&&!event.altKey&&!event.ctrlKey){
       event.preventDefault();event.stopPropagation();
       step(event.shiftKey?-1:1);
@@ -389,7 +441,8 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   });
   form.addEventListener('submit',event=>{event.preventDefault();schedule();});
   for(const field of [matchCase,regex,word])field.addEventListener('change',()=>schedule());
-  for(const field of [drop,context,numbers])field.addEventListener('change',redisplay);
+  drop.addEventListener('change',()=>{queuedLine=null;redisplay();});
+  for(const field of [context,numbers])field.addEventListener('change',redisplay);
   previous.addEventListener('click',()=>step(-1));
   next.addEventListener('click',()=>step(1));
   go.addEventListener('click',()=>void useLines(true));

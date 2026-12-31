@@ -30,6 +30,9 @@
   <symbol id="icon-tools" viewBox="0 0 24 24"><path d="m4 4 4 1 2 3 6 6 2 1 3 3-3 3-3-3-1-2-6-6-3-2-1-4Zm10 5 5-5m-8 10-7 7-2-2 7-7"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="icon-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+  <symbol id="icon-erase" viewBox="0 0 24 24"><path d="m4 13 10-10 7 7-10 10H8l-5-5zm4-4 7 7m-4 4h10"/></symbol>
+  <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 2 8"/></symbol>
+  <symbol id="icon-failed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
   <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
@@ -1154,25 +1157,27 @@
          aria-description="Oldest on the left. Click to jump or drag to select commands. Use arrows to step, Page Up or Page Down for ten older or newer commands, Shift to extend, Enter to review and Escape to go live."></div>
     <div id="block-timeline-tip" hidden dir="auto"></div>
     <form id="block-lines-form" hidden aria-label="Filter this command’s output">
-      <div class="block-lines-controls">
-        <label class="block-lines-input">Filter <input id="block-lines-query" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="Keep matching lines" aria-controls="block-lines-result"></label>
-        <label title="Match case"><input id="block-lines-case" type="checkbox" aria-label="Match case">Aa</label>
-        <label title="Use a regular expression"><input id="block-lines-regex" type="checkbox" aria-label="Regular expression">.*</label>
-        <label><input id="block-lines-word" type="checkbox">Word</label>
-        <label title="Keep lines that do not match"><input id="block-lines-drop" type="checkbox">Invert</label>
-        <label title="Show line numbers within the retained output. A colon marks kept lines and a dash marks context. Copy lines omits the prefixes."><input id="block-lines-numbers" type="checkbox">Line numbers</label>
-        <label>Context <select id="block-lines-context"><option value="0">0</option><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option><option value="5">±5</option><option value="10">±10</option></select></label>
-        <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)" aria-keyshortcuts="Escape">×</button>
-      </div>
-      <div class="block-lines-controls" id="block-lines-actions">
-        <span id="block-lines-status" role="status"></span>
-        <div id="block-lines-navigation" role="group" aria-label="Browse kept lines" hidden>
-          <button id="block-lines-prev" type="button" aria-label="Previous kept line" title="Previous kept line (Shift+F3)" aria-keyshortcuts="Shift+F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
-          <button id="block-lines-next" type="button" aria-label="Next kept line" title="Next kept line (F3)" aria-keyshortcuts="F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
-          <span id="block-lines-position" role="status"></span>
-          <button id="block-lines-go" type="button" title="Select this line in the original output (Alt+Enter)" aria-keyshortcuts="Alt+Enter" disabled>Go to line</button>
+      <div class="block-lines-toolbar">
+        <div class="block-lines-controls">
+          <label class="block-lines-input"><span>Filter</span> <input id="block-lines-query" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="Keep matching lines" aria-label="Filter output lines" aria-keyshortcuts="Control+F F3 Shift+F3 Control+Home Control+End" title="Focus filter (Ctrl+F) · Next or previous (F3 or Shift+F3) · First or last (Ctrl+Home or Ctrl+End)" aria-controls="block-lines-result"></label>
+          <label title="Match case"><input id="block-lines-case" type="checkbox" aria-label="Match case">Aa</label>
+          <label title="Use a regular expression"><input id="block-lines-regex" type="checkbox" aria-label="Regular expression">.*</label>
+          <label title="Match whole words"><input id="block-lines-word" type="checkbox" aria-label="Whole word"><span>Word</span><b aria-hidden="true" class="word-short">W</b></label>
+          <label title="Keep lines that do not match"><input id="block-lines-drop" type="checkbox" aria-label="Invert"><span>Invert</span><b aria-hidden="true">!</b></label>
+          <label title="Show line numbers within the retained output. A colon marks kept lines and a dash marks context. Copy lines omits the prefixes."><input id="block-lines-numbers" type="checkbox" aria-label="Line numbers"><span>Line numbers</span><b aria-hidden="true">#</b></label>
+          <label title="Include lines before and after each kept line"><span>Context</span> <select id="block-lines-context" aria-label="Context lines"><option value="0">0</option><option value="1">±1</option><option value="2">±2</option><option value="3">±3</option><option value="5">±5</option><option value="10">±10</option></select></label>
+          <button id="block-lines-close" type="button" aria-label="Close output filter" title="Close output filter (Esc)" aria-keyshortcuts="Escape">×</button>
         </div>
-        <button id="block-lines-copy" type="button" title="Copy visible lines (Ctrl+Enter)" aria-keyshortcuts="Control+Enter" disabled>Copy lines</button>
+        <div class="block-lines-controls" id="block-lines-actions">
+          <span id="block-lines-status" role="status"></span>
+          <div id="block-lines-navigation" role="group" aria-label="Browse kept lines" hidden>
+            <button id="block-lines-prev" type="button" aria-label="Previous kept line" title="Previous kept line (Shift+F3)" aria-keyshortcuts="Shift+F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+            <button id="block-lines-next" type="button" aria-label="Next kept line" title="Next kept line (F3)" aria-keyshortcuts="F3" aria-controls="block-lines-result"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+            <span id="block-lines-position" role="status"></span>
+            <button id="block-lines-go" aria-label="Go to line" type="button" title="Select this line in the original output (Alt+Enter)" aria-keyshortcuts="Alt+Enter" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-right"></use></svg><span>Go to line</span></button>
+          </div>
+          <button id="block-lines-copy" aria-label="Copy lines" type="button" title="Copy visible lines (Ctrl+Enter)" aria-keyshortcuts="Control+Enter" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"></use></svg><span>Copy lines</span></button>
+        </div>
       </div>
       <pre id="block-lines-result" tabindex="0" aria-label="Filtered output" hidden></pre>
     </form>
@@ -1196,32 +1201,34 @@
         <button id="command-block-bottom" type="button" title="Go to the bottom of the current command block" disabled>Block bottom</button>
         <button id="command-block-select-all" type="button" title="Select all available completed command records" disabled>Select all</button>
       </div>
-      <form id="command-block-search" hidden>
-        <label><span>Find in completed commands</span><input id="command-block-query" type="search" placeholder="Find command or output" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Recall a search and its options with Alt+↑ or Alt+↓"></label>
-        <button type="submit">Find</button>
-        <button id="command-block-match-previous" type="button" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)">Previous result</button>
-        <button id="command-block-match-next" type="button" aria-keyshortcuts="F3" disabled title="Next result (F3)">Next result</button>
-        <button id="command-block-preview" type="button" aria-haspopup="dialog" aria-controls="block-preview" aria-keyshortcuts="Control+P" disabled title="Preview matches without changing the selection (Ctrl+P)">Preview</button>
-        <button id="command-block-query-clear" type="button">Clear search</button>
-        <button id="command-block-search-reset" type="button" aria-keyshortcuts="Control+Shift+U">Reset search</button>
-        <button id="block-search-close" type="button" aria-label="Close command search" title="Close command search (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
-        <div class="command-block-search-options" role="group" aria-label="Match options">
-          <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-keyshortcuts="Control+I"> Match case</label>
-          <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-keyshortcuts="Control+R"> Regex</label>
-          <label title="Unicode whole word (Ctrl+W)"><input id="command-block-whole-word" type="checkbox" aria-keyshortcuts="Control+W"> Whole word</label>
-          <label>Search in <select id="command-block-scope" aria-keyshortcuts="Control+O">
-            <option value="all">All</option>
-            <option value="command">Commands</option>
-            <option value="output">Output</option>
-          </select></label>
-        </div>
-        <div class="command-block-search-options" role="group" aria-label="Filter completed commands">
-          <label><input id="command-block-search-failed" type="checkbox"> Failed</label>
-          <label><input id="command-block-search-bookmarked" type="checkbox"> Bookmarked</label>
-        </div>
-      </form>
-      <p id="command-block-search-status" role="status"></p>
-      <ul id="command-block-matches" aria-label="Completed command matches"></ul>
+      <div class="block-search-panel">
+        <form id="command-block-search" aria-label="Find in completed commands" hidden>
+          <div class="block-search-controls">
+            <input id="command-block-query" type="search" aria-label="Find in completed commands" placeholder="Find command or output" maxlength="8192" autocomplete="off" spellcheck="false" aria-describedby="command-block-search-status" aria-keyshortcuts="Control+F Alt+ArrowUp Alt+ArrowDown" title="Focus search (Ctrl+F) · Recall a search and its options (Alt+↑ or Alt+↓)">
+            <button type="submit" aria-label="Find" title="Find (Enter)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><span>Find</span></button>
+            <button id="command-block-match-previous" type="button" aria-label="Previous result" aria-keyshortcuts="Shift+F3" disabled title="Previous result (Shift+F3)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+            <button id="command-block-match-next" type="button" aria-label="Next result" aria-keyshortcuts="F3" disabled title="Next result (F3)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+            <button id="command-block-preview" type="button" aria-label="Preview" aria-haspopup="dialog" aria-controls="block-preview" aria-keyshortcuts="Control+P" disabled title="Preview matches without changing the selection (Ctrl+P)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-eye"></use></svg><span>Preview</span></button>
+            <button id="command-block-query-clear" type="button" aria-label="Clear search" aria-keyshortcuts="Control+U" title="Clear search and keep filters (Ctrl+U)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-erase"></use></svg><span>Clear search</span></button>
+            <button id="block-search-close" type="button" aria-label="Close command search" aria-keyshortcuts="Escape" title="Close command search (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+          </div>
+          <div class="command-block-search-options" role="group" aria-label="Match options and filters">
+            <select id="command-block-scope" aria-label="Search in" title="Search in (Ctrl+O)" aria-keyshortcuts="Control+O">
+              <option value="all">All</option>
+              <option value="command">Commands</option>
+              <option value="output">Output</option>
+            </select>
+            <label title="Match case (Ctrl+I)"><input id="command-block-match-case" type="checkbox" aria-label="Match case" aria-keyshortcuts="Control+I"><span>Match case</span><b aria-hidden="true">Aa</b></label>
+            <label title="Regular expression (Ctrl+R)"><input id="command-block-regex" type="checkbox" aria-label="Regex" aria-keyshortcuts="Control+R"><span>Regex</span><b aria-hidden="true">.*</b></label>
+            <label title="Unicode whole word (Ctrl+W)"><input id="command-block-whole-word" type="checkbox" aria-label="Whole word" aria-keyshortcuts="Control+W"><span>Whole word</span><b aria-hidden="true" class="word-short">W</b></label>
+            <label title="Failed commands"><input id="command-block-search-failed" type="checkbox" aria-label="Failed"><span>Failed</span><b aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-failed"></use></svg></b></label>
+            <label title="Bookmarked commands"><input id="command-block-search-bookmarked" type="checkbox" aria-label="Bookmarked"><span>Bookmarked</span><b aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#icon-star"></use></svg></b></label>
+            <button id="command-block-search-reset" type="button" aria-label="Reset search" title="Reset search and filters (Ctrl+Shift+U)" aria-keyshortcuts="Control+Shift+U"><svg class="ui-icon" aria-hidden="true"><use href="#icon-reset"></use></svg><span>Reset search</span></button>
+          </div>
+        </form>
+        <p id="command-block-search-status" role="status"></p>
+        <ul id="command-block-matches" aria-label="Completed command matches"></ul>
+      </div>
       <form id="command-review-form" hidden>
         <label>Before <select id="command-review-before" disabled></select></label>
         <label>After <select id="command-review-after" disabled></select></label>
@@ -2720,7 +2727,7 @@
     <button type="button" id="workspace-block-refresh" title="Refresh (F5)" aria-label="Refresh command results"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg></button>
   </div>
   <div id="workspace-block-filters" role="group" aria-label="Search options">
-    <button type="button" id="workspace-block-matchCase" aria-pressed="false" title="Match case">Aa</button>
+    <button type="button" id="workspace-block-matchCase" aria-label="Match case" aria-pressed="false" title="Match case">Aa</button>
     <button type="button" id="workspace-block-wholeWord" aria-pressed="false">Whole word</button>
     <button type="button" id="workspace-block-regex" aria-pressed="false" title="Regular expression">Regex</button>
     <button type="button" id="workspace-block-failed" aria-pressed="false">Failed</button>

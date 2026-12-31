@@ -4,6 +4,7 @@ import {freezeBlockMatches,installBlockPreview} from './command-match-preview.js
 import {searchRecall} from './search-recall.js';
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {createHeldKeys} from './shortcut-settings.js';
 
 const MAX_HITS=500;
 
@@ -108,6 +109,15 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   document.addEventListener?.('aether-terminal-font',()=>view.reflow(true));
   document.fonts?.addEventListener?.('loadingdone',()=>view.reflow(true));
   const input=document.querySelector('#command-block-query'),results=document.querySelector('#command-block-matches');
+  // Escape can close Tools before the panel's bubbling handler runs. Keep
+  // the physical press across that focus change and an empty GTK IME end.
+  const held=createHeldKeys();
+  const holdActivation=event=>{if(!event.defaultPrevented)held.holdComposition(event);};
+  form.addEventListener('keydown',holdActivation,true);
+  results.addEventListener('keydown',holdActivation,true);
+  document.addEventListener?.('keydown',event=>{if(held.blocks(event))event.preventDefault();},true);
+  document.addEventListener?.('keyup',held.release,true);
+  document.defaultView?.addEventListener?.('blur',held.clear);
   panel.addEventListener('focusout',event=>{
     if(event.target===input&&request)request.steps=null;
     if(!form.contains(event.relatedTarget)&&!results.contains(event.relatedTarget))view.clear();
@@ -135,7 +145,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   const controls={matchCase:document.querySelector('#command-block-match-case'),regex:document.querySelector('#command-block-regex'),
     wholeWord:document.querySelector('#command-block-whole-word'),scope:document.querySelector('#command-block-scope'),
     failed:document.querySelector('#command-block-search-failed'),bookmarked:document.querySelector('#command-block-search-bookmarked')};
-  let request=null,intentOwner=null,refreshingCards=false,refreshFocus=null,runningScan=null,queuedScan=null;
+  let request=null,intentOwner=null,refreshingCards=null,refreshFocus=null,runningScan=null,queuedScan=null;
   // Retire hits during preedit. WebKit can deliver the final input event
   // after compositionend, when the same query is already being scanned.
   const composition=bindFilterInput(input,()=>{
@@ -203,15 +213,38 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(button.dataset)button.dataset.selected=String(selected);
     button.setAttribute?.('aria-current',String(selected));
   }
+  function tabStop(value,index,enabled){
+    const order=enabled?0:-1;
+    value.buttons[index].tabIndex=order;
+    if(value.bookmarks[index])value.bookmarks[index].tabIndex=order;
+  }
   function choose(value,index){
     if(value.index!==index){
       if(value.index>=0)mark(value.buttons[value.index],false);
+      const previous=Math.max(0,value.index);
+      if(previous!==index){
+        tabStop(value,previous,false);
+        tabStop(value,index,true);
+      }
       value.index=index;
       mark(value.buttons[index],true);
     }
     navigation(value);
     saveIntent();
+    // A wrapping status can shrink the result viewport before revealResult.
+    status.textContent=selectionStatus(value);
+    status.scrollTop=0;
   }
+  // Focusing a row establishes the target for Ctrl+Shift+B without opening
+  // a command or replacing a manual text selection in the output.
+  results.addEventListener('focusin',event=>{
+    const value=request;
+    if(!current(value))return;
+    const index=Math.max(value.buttons.indexOf(event.target),value.bookmarks.indexOf(event.target));
+    if(index<0||value.index===index)return;
+    value.focusTarget=null;
+    choose(value,index);
+  });
   function revealResult(button){
     // Scroll only the result list. The command card has a separate viewport,
     // and arrow navigation keeps keyboard focus in the query.
@@ -286,23 +319,31 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     activeRange=null;
   }
   function retire(message='',preserveSelection=false){
+    // Removing a focused row otherwise returns keyboard input to the body.
+    if(intentOwner&&document.activeElement&&results.contains(document.activeElement)&&
+        getOwner()===intentOwner&&!form.hidden&&tools?.open!==false&&document.hasFocus?.()!==false)input.focus();
     if(!preserveSelection)releaseRange();
     request=null;view.clear();cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
   }
   function invalidateForRefresh(){
     if(current(request)&&request.focusTarget)refreshFocus=request.focusTarget;
-    saveIntent();refreshingCards=true;retire('Refreshing completed commands…',true);
+    saveIntent();
+    const pending={owner:getOwner()};
+    refreshingCards=pending;
+    retire('Refreshing completed commands…',true);
+    return pending;
   }
-  function suspend(){preview?.close();saveIntent();composition.reset();retire();intentOwner=null;refreshingCards=false;refreshFocus=null;}
+  function suspend(){preview?.close();saveIntent();composition.reset();intentOwner=null;retire();refreshingCards=null;refreshFocus=null;}
   function forget(owner){
     if(intentOwner&&session(intentOwner)===session(owner)){
       suspend();input.value='';applyOptions(defaults());
     }
     intents.delete(session(owner));
   }
-  function refreshFailed(owner,error){
-    if(getOwner()!==owner||form.hidden)return;
-    refreshingCards=false;refreshFocus=null;status.textContent=String(error?.message??error);
+  const currentRefresh=pending=>refreshingCards===pending&&getOwner()===pending.owner&&!form.hidden;
+  function refreshFailed(pending,error){
+    if(!currentRefresh(pending))return;
+    refreshingCards=null;refreshFocus=null;status.textContent=String(error?.message??error);
   }
   function validateResult(value){
     if(!Array.isArray(value?.hits)||value.hits.length>MAX_HITS||typeof value.scanIncomplete!=='boolean'||
@@ -325,7 +366,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     intents.get(session(value.owner))?.recall.remember(value.query,value.options);
     value.focusTarget=target;
     onSelection?.(hit.record);
-    status.textContent=selectionStatus(value);return true;
+    return true;
   }
   function selectionStatus(value){
     const location=value.locations?.get(value.hits[value.index]);
@@ -343,14 +384,20 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   }
   async function bookmark(value,index){
     if(!current(value)||!onBookmark)return;
-    const hit=value.hits[index],owner=value.owner;if(!hit)return;
-    invalidateForRefresh();
+    const hit=value.hits[index];if(!hit)return;
+    const pending=invalidateForRefresh();
     try{
       const done=await onBookmark(hit.record,!hit.bookmarked);
-      if(getOwner()!==owner||form.hidden)return;
+      if(!currentRefresh(pending))return;
       if(done===false)throw Error('The command bookmark was not confirmed.');
       await refresh();
-    }catch(error){refreshFailed(owner,error);}
+    }catch(error){
+      if(!currentRefresh(pending))return;
+      // Editing while a write is outstanding retires the old hits. Even
+      // if the write fails, the new query still needs its first scan.
+      if(value.signature!==signature(input.value,options()))return refresh({preserveSelection:false});
+      refreshFailed(pending,error);
+    }
   }
   async function search({preserveSelection=false,submitted=false,defer=false}={}){
     const owner=enterOwner();if(form.hidden||!owner||composition.composing)return;
@@ -361,7 +408,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     refreshFocus=null;
     if(!preserveSelection&&intent){intent.selected=null;intent.rank=null;}
     retire('',preserveSelection);const opts=options(),query=input.value;
-    const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],index:-1,browse:!query};request=value;
+    const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],bookmarks:[],index:-1,browse:!query};request=value;
     status.textContent=query?'Searching completed commands…':'Loading completed commands…';
     try{
       if(!['all','command','output'].includes(opts.scope))throw Error('Choose a valid completed-command search scope.');
@@ -376,12 +423,16 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         const item=document.createElement('li'),button=document.createElement('button');button.type='button';button.className='command-block-match';
         const location=value.locations?.get(hit);
         button.textContent=`${hit.surface==='output'?'Output':'Command'} · #${hit.record.sequence} · ${location?location+' · ':''}${hit.label} · ${index+1}`;
+        button.title=button.textContent;
         mark(button,false);
         button.addEventListener('click',()=>select(value,index));item.append(button);value.buttons.push(button);
         if(onBookmark){
-          const mark=document.createElement('button');mark.type='button';mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
-          mark.addEventListener('click',()=>bookmark(value,index));item.append(mark);
+          const mark=document.createElement('button');mark.type='button';mark.className='command-match-bookmark';
+          mark.dataset.bookmarked=String(hit.bookmarked);mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
+          mark.title=mark.textContent+' command #'+hit.record.sequence;mark.setAttribute('aria-label',mark.title);
+          mark.addEventListener('click',()=>bookmark(value,index));item.append(mark);value.bookmarks.push(mark);
         }
+        tabStop(value,index,index===0);
         items.push(item);
       }
       results.replaceChildren(...items);
@@ -396,7 +447,6 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       if(index>=0){
         if(retained>=0&&priorFocus?.isConnected!==false)value.focusTarget=priorFocus;
         choose(value,index);
-        status.textContent=selectionStatus(value);
       }
       applySteps(value);
       // Replacing a long result list can reset its scrollTop in WebKit.
@@ -405,7 +455,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       if(index>=0&&value.index===index&&queryFocused())revealResult(value.buttons[index]);
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
   }
-  function refresh({preserveSelection=true}={}){refreshingCards=false;return search({preserveSelection});}
+  function refresh({preserveSelection=true}={}){refreshingCards=null;return search({preserveSelection});}
   function changed(source){
     // Broad searches can rebuild 1,000 actions on every edit. Retire the
     // stale results immediately, then merge rapid follow-up typing. The
@@ -429,7 +479,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     (form.contains(target)||results.contains(target)||target===request.focusTarget);
   panel.addEventListener('keydown',event=>{
     const value=request;
-    if(event.defaultPrevented||event.metaKey||composition.composing||event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
+    if(event.defaultPrevented||event.metaKey||event.getModifierState?.('AltGraph')||composition.composing||
+        event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
     if(event.altKey){
       if(!event.ctrlKey&&!event.shiftKey&&event.target===input&&intentOwner===getOwner()&&
         ['ArrowUp','ArrowDown'].includes(event.key)){
@@ -441,29 +492,44 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       return;
     }
     const inQuery=event.target===input,inResults=results.contains(event.target),inForm=form.contains(event.target);
-    const related=inForm||inResults||event.target===value?.focusTarget;
+    const related=inForm||inResults||event.target===status||event.target===value?.focusTarget&&current(value);
     if(!related)return;
+    // Limit notices only need a Tab stop when they can scroll. Recheck on
+    // entry from either direction after resizing or changing the UI font.
+    if(event.key==='Tab'||event.code==='Tab'||event.key==='ISO_Left_Tab'){
+      status.tabIndex=status.scrollHeight>status.clientHeight?0:-1;
+      return;
+    }
     if(event.ctrlKey){
-      const key=event.key.toLowerCase(),toggle=event.shiftKey?undefined:{i:'matchCase',r:'regex',w:'wholeWord'}[key];
-      if(key==='p'&&!event.shiftKey&&preview){
-        event.preventDefault();if(!event.repeat)showPreview();return;
-      }
+      const key=event.key.toLowerCase(),toggle={i:'matchCase',r:'regex',w:'wholeWord'}[key];
       const mark=key==='b'&&event.shiftKey&&ownsBookmarkShortcut(event.target);
-      const recognized=toggle&&controls[toggle]||key==='o'&&!event.shiftKey&&controls.scope||key==='u'||mark;
+      const recognized=!event.shiftKey&&(toggle&&controls[toggle]||key==='p'&&preview||
+        key==='f'&&tools?.open!==false||key==='o'&&controls.scope)||key==='u'||mark;
       if(!recognized)return;
       event.preventDefault();if(event.repeat)return;
-      if(toggle) {controls[toggle].checked=!controls[toggle].checked;void changed();}
+      held.hold(event);
+      if(key==='f'){input.focus();input.select();}
+      else if(key==='p')showPreview();
+      else if(toggle) {controls[toggle].checked=!controls[toggle].checked;void changed();}
       else if(key==='o'){const scopes=['all','command','output'];controls.scope.value=scopes[(scopes.indexOf(controls.scope.value)+1)%3];void changed();}
       else if(key==='u'){if(event.shiftKey)void reset();else void clearQuery();}
       else if(mark)void bookmark(value,value.index);
       return;
     }
-    if(event.key==='Escape'){event.preventDefault();suspend();onClose?.();return;}
+    if(event.key==='Escape'){
+      event.preventDefault();if(event.repeat)return;
+      held.hold(event);suspend();onClose?.();return;
+    }
     if(event.key==='F5'){
       if(event.shiftKey)return;
-      event.preventDefault();if(event.repeat)return;
-      invalidateForRefresh();input.focus();
-      if(onRefresh){const owner=getOwner();void Promise.resolve().then(onRefresh).catch(error=>refreshFailed(owner,error));}
+      // The host ignores refresh while writing a bookmark. Its completion
+      // already refreshes this search, so leave that request in charge.
+      event.preventDefault();if(event.repeat||refreshingCards)return;
+      const pending=invalidateForRefresh();input.focus();
+      if(onRefresh){
+        void Promise.resolve().then(()=>currentRefresh(pending)&&onRefresh())
+          .catch(error=>refreshFailed(pending,error));
+      }
       else void refresh();
       return;
     }
@@ -478,16 +544,17 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       }
       return;
     }
+    const column=inResults&&value.bookmarks.includes(event.target)?value.bookmarks:value.buttons;
     let index;
     if(step){
-      const focused=inResults&&page?value.buttons.indexOf(event.target):-1;
+      const focused=inResults?column.indexOf(event.target):-1;
       index=stepIndex(value,focused>=0?focused:value.index,step);
     }
     else if(inResults&&event.key==='Home')index=0;
     else if(inResults&&event.key==='End')index=value.hits.length-1;
     if(index===undefined)return;
     event.preventDefault();select(value,index,{focus:!inQuery&&!inResults});
-    if(inResults&&index>=0&&index<value.buttons.length)value.buttons[index].focus();
+    if(inResults&&index>=0&&index<column.length)column[index].focus();
   });
   enterOwner();
   return {reset,refresh,invalidateForRefresh,suspend,forget,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};

@@ -570,6 +570,13 @@ def exercise_unified(driver, owned, original):
         !document.querySelector('#workspace-block-results li') &&
         document.querySelector('#workspace-block-query').value === 'first-only'
     """, "the local result filter should hide successful commands without replacing the search")
+    driver.keys("\ue00c")
+    check(driver, """
+        document.querySelector('#workspace-block-search').open &&
+        document.activeElement.id === 'workspace-block-filter' && !document.activeElement.value &&
+        document.querySelector('#workspace-block-query').value === 'first-only' &&
+        document.querySelectorAll('#workspace-block-results li').length === 1
+    """, "Escape did not clear just the local workspace filter")
     driver.keys("\ue009", "l")
     driver.type("#workspace-block-filter", "cmd:printf exit:0")
     check(driver, """
@@ -648,6 +655,16 @@ def exercise_line_filter(driver):
     check(driver, """document.querySelector('#block-lines-position').textContent === 'Line 10 · 1 / 3'""",
           "F3 did not wrap to the first kept line")
     driver.click("#block-lines-next")
+    driver.keys("\ue009", "f")
+    check(driver, """document.activeElement.id === 'block-lines-query' &&
+        document.activeElement.selectionStart === 0 &&
+        document.activeElement.selectionEnd === document.activeElement.value.length""",
+        "Ctrl+F did not select the output filter")
+    for key, label in [("\ue010", "Line 12 · 3 / 3"), ("\ue011", "Line 10 · 1 / 3")]:
+        driver.keys("\ue009", key)
+        check(driver, """document.querySelector('#block-lines-position').textContent === arguments[0]""",
+              "Ctrl+End/Home did not skip context at the boundary", label)
+    driver.keys("\ue033")
     driver.click("#block-lines-numbers")
     check(driver, """document.querySelector('#block-lines-position').textContent === 'Line 11 · 2 / 3' &&
         document.querySelector('#block-lines-result').textContent === arguments[0]""",

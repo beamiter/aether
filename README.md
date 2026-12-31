@@ -856,8 +856,11 @@ the pending copy. Escape restores the full text. Reopen the same card's
 filter to resume the last committed query.
 
 With a nonempty filter, `F3` and `Shift+F3` step through kept lines in
-either direction, skipping context and wrapping at the ends. With **Invert**
-on, these are the lines that did not match. The current line stays selected
+either direction, skipping context and wrapping at the ends. Use `Ctrl+Home`
+and `Ctrl+End` to jump to the first and last kept lines. You can start
+moving while the filter runs. Press `Ctrl+F` inside the filter to select
+the query for editing. With **Invert** on, navigation visits the lines
+that did not match. The current line stays selected
 when you adjust context or line numbers. Choose **Go to line** or press
 `Alt+Enter` to verify and select that exact line in the original output.
 
@@ -1095,6 +1098,12 @@ Paging and `F3` or `Shift+F3` stop at the ends. You can press these keys
 while a search runs. Aether opens the final match once the results arrive.
 Editing the query or leaving the field cancels those pending moves.
 
+Use `Tab` to visit the current result and its bookmark. From either button,
+use the arrows or paging keys to move down the same column, or `Home` and
+`End` to jump to its first and last buttons. Press `Ctrl+F` from a result or
+the text it opened to return to the query and select it. `Ctrl+U` clears
+the query and keeps your filters. `Ctrl+Shift+U` resets both.
+
 Press `F5` to refresh completed commands. Aether keeps the selected row
 visible on refresh and when you reopen the search. Refreshing the list
 leaves any text you selected in the output alone.
@@ -1113,7 +1122,10 @@ With matches in multiple panes, use the arrows beside the pane counter or
 `Ctrl+↑` and `Ctrl+↓` to cycle through the first result in each matching
 pane. This leaves the search scope unchanged. Press Enter to open the
 selected command. `F5` refreshes the results and keeps the selected command
-when its original revision is still present.
+when its original revision is still present. If that revision disappears,
+use ↑ or ↓ to choose another result before pressing Enter. In the `Ctrl+L`
+filter field, Escape clears a nonempty filter first. Press Escape again to
+close the search.
 
 You can start navigating as soon as you type. The first movement key
 starts the search immediately. Aether applies up to 200 pending moves

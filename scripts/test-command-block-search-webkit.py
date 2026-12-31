@@ -144,6 +144,11 @@ def exercise(driver,owned,args):
             driver.click('#command-block-match-next');wait(lambda expected=expected:state()['selected']==expected,'next repeated occurrence')
             offsets.append((state()['start'],state()['end']))
         assert len(set(offsets))==3 and not state()['next'];driver.click('#command-block-match-previous');wait(lambda:state()['selected']=='needle','previous occurrence')
+        assert driver.execute("""
+          const rows=Array.from(document.querySelectorAll('#command-block-matches li'));
+          return rows.length===3 && rows.every((row,i)=>row.children.length===2 &&
+            [...row.children].every(button=>button.tabIndex===(i===1?0:-1)));
+        """),'only the active result and its bookmark should be in the Tab order'
         evidence['checks'].append('three_same_card_occurrences_default_case_insensitive_precise_ranges')
         toggle('case',True);assert search('needle',1)['selected']=='needle';toggle('case',False)
         toggle('regex',True);assert search('(?P<word>n[e]+dle)',3)['selected']=='Needle'

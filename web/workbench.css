@@ -1121,7 +1121,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #workspace-block-filters button[aria-pressed="true"] {background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);}
 #workspace-block-filter {flex: 1 1 16rem; min-width: 0; padding-block: 4px; font-size: .94rem;}
 #workspace-block-filter[aria-invalid="true"] {border-color: var(--warning);}
-#workspace-block-status {font-size: .94rem; color: var(--muted); margin-block: 10px 6px;}
+#workspace-block-status {font-size: .94rem; color: var(--muted); margin-block: 10px 6px; overflow-wrap: anywhere;}
 #workspace-block-results {
   padding: 0;
   margin: 0;
@@ -1187,26 +1187,32 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #workspace-block-results .workspace-match-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em;}
   .workspace-match-preview:has(mark) > span:first-child {display: inline-block; vertical-align: bottom; max-width: 100%;}
 }
-@media (width < 420px) {
+@media (width < 480px) {
   #workspace-block-title span {display: none;}
   #workspace-block-pane-navigation:not([hidden]) {gap: 3px;}
   #workspace-block-pane-navigation span:first-of-type {display: none;}
   #workspace-block-search .workspace-search-head {gap: 4px;}
 }
-@media (height < 500px) {
+/* Scope and pane controls take a second row below 560px. Reserve enough
+   space for the selected match at the largest interface size. */
+@media (height < 540px), (width < 560px) and (height < 680px) {
   #workspace-block-search {top: 2vh; max-height: 96vh;}
   #workspace-block-search footer {display: none;}
   #workspace-block-search .workspace-search-head {margin-block-end: 5px;}
   #workspace-block-filters {margin-block-start: 5px;}
   #workspace-block-filters button {padding: 3px 6px;}
-  #workspace-block-status {margin-block: 4px; line-height: 1.3;}
+  #workspace-block-status {margin-block: 4px; line-height: 1.3; flex-shrink: 0; max-height: 3.9em; overflow: auto;}
 }
-@media (height < 400px) {
+@media (height < 440px) {
   #workspace-block-search {padding-block: 6px;}
   #workspace-block-search :is(input, select) {padding-block: 4px;}
   #workspace-block-search .workspace-search-fields {row-gap: 4px;}
   #workspace-block-filters button {font-size: .86rem; padding: 2px 4px;}
-  #workspace-block-status {flex-shrink: 0; max-height: 2.6em; overflow: auto;}
+  #workspace-block-status {max-height: 2.6em;}
+  #workspace-block-results li {padding: 5px 8px;}
+}
+@media (height < 350px) {
+  #workspace-block-status {max-height: 1.3em;}
 }
 
 /* Docked connection inspector. The body scrolls independently of the PTY. */
@@ -1844,20 +1850,37 @@ select:not([multiple]) {
   color: var(--accent);
 }
 #terminal-chat-transcript #command-block-tools[data-search] {
-  max-height: min(60%, 40vh);
-  padding-block: 9px;
+  max-height: min(85%, max(160px, 9rem + 15px, 52vh));
+  padding: 7px 10px;
 }
-#terminal-chat-transcript #command-block-tools[data-search] > :is(summary,.command-block-controls,#command-block-navigation,#command-review-form,#command-record-export,#command-review,#command-review-status,#command-block-status),
-#terminal-chat-transcript #command-block-search > label > span {display: none;}
-#terminal-chat-transcript #command-block-search {gap: 5px; align-items: center;}
-#terminal-chat-transcript #command-block-search > label {flex: 1 1 12rem;}
-#terminal-chat-transcript .command-block-search-options {flex: 0 1 auto;}
-#terminal-chat-transcript #command-block-search-status {margin-block: 6px;}
-#terminal-chat-transcript #command-block-tools[data-search] #command-block-matches {max-height: 7rem;}
+#terminal-chat-transcript #command-block-tools[data-search] > :is(summary,.command-block-controls,#command-block-navigation,#command-review-form,#command-record-export,#command-review,#command-review-status,#command-block-status) {display: none;}
+#terminal-chat-transcript .block-search-panel {margin: 0;}
+#terminal-chat-transcript #command-block-tools[data-search] .block-search-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: max(145px, 9rem, 52vh - 15px);
+}
+/* Leave room for the active result even when several scan limits apply. */
+#terminal-chat-transcript #command-block-tools[data-search] #command-block-search-status {
+  max-height: 2lh;
+  max-height: round(down, clamp(1lh, 52vh - 9rem, 3lh), 1lh);
+  overflow-y: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+#terminal-chat-transcript #command-block-tools[data-search] #command-block-matches {
+  min-height: 2.5rem;
+  max-height: 9rem;
+}
+@container block-search (max-width: 50rem) {
+  #command-block-search button span {display: none;}
+  #command-block-search button {padding-inline: 5px;}
+}
 #block-bar :is(#block-review,#block-compare,#block-undo) {background: var(--accent-soft); color: var(--accent); padding-inline: 8px;}
 #block-clear-preview {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28vh; overflow-y: auto; margin: 8px 0;}
 #block-bar #block-remove:hover:enabled {color: var(--failure); background: var(--danger-soft);}
 #block-lines-form {
+  container: block-lines / inline-size;
   display: block;
   margin: 5px 0 0;
   padding: 6px 9px;
@@ -1868,9 +1891,10 @@ select:not([multiple]) {
 }
 .block-lines-controls {display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font-size: .91rem;}
 .block-lines-controls label {display: inline-flex; flex: none; gap: 4px; align-items: center; font-size: inherit;}
-.block-lines-controls .block-lines-input {flex: 1 1 155px; min-width: 0; color: var(--ui-text);}
-#block-lines-query {flex: 1 1 70px; min-width: 0; width: auto;}
+.block-lines-controls .block-lines-input {flex: 1 1 108px; min-width: 0; color: var(--ui-text);}
+#block-lines-query {padding: 4px 7px; flex: 1 1 70px; min-width: 0; width: auto;}
 #block-lines-form :is(select,button) {padding: 2px 6px; min-height: 24px; font-size: inherit;}
+#block-lines-form button {display: inline-flex; align-items: center; justify-content: center; gap: 4px;}
 #block-lines-form :is(#block-lines-close,#block-lines-copy) {margin-inline-start: auto;}
 #block-lines-status {color: var(--muted); overflow-wrap: anywhere;}
 #block-lines-form .block-lines-controls + .block-lines-controls {margin-top: 5px;}
@@ -1901,21 +1925,14 @@ select:not([multiple]) {
 #active-pane[data-presentation="unified"] #block-lines-form .block-lines-input,
 #active-pane[data-presentation="unified"] #block-lines-position {color: var(--lines-ink);}
 #active-pane[data-presentation="unified"] #block-lines-form :is(#block-lines-query,#block-lines-context) {
-  background: var(--terminal-canvas-bg);
+  background-color: var(--terminal-canvas-bg);
   color: var(--terminal-fg);
   border-color: var(--border);
 }
 #active-pane[data-presentation="unified"] #block-lines-form label:has(input[type="checkbox"]) {
   padding: 2px 6px;
-  border-radius: 5px;
-  border: 1px solid transparent;
   cursor: pointer;
   transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
-}
-#active-pane[data-presentation="unified"] #block-lines-form label:has(input[type="checkbox"]:checked) {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
 }
 #active-pane[data-presentation="unified"] #block-lines-form :is(#block-lines-copy,#block-lines-go):enabled {
   color: var(--accent);
@@ -1937,15 +1954,74 @@ select:not([multiple]) {
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
 }
-#active-pane[data-presentation="unified"] #block-lines-actions {
+#active-pane[data-presentation="unified"] .block-lines-toolbar {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--lines-surface, var(--surface-2));
   border-bottom: 1px solid var(--border-subtle);
   padding: 4px 0 5px;
-  margin-top: 6px;
+  margin-top: -4px;
 }
+/* A compact toggle still exposes a native, full-size checkbox hit target. */
+:is(.block-lines-controls,.command-block-search-options) label:has(input[type="checkbox"]) {
+  position: relative;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 26px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+:is(.block-lines-controls,.command-block-search-options) label:has(input:checked) {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+:is(.block-lines-controls,.command-block-search-options) label:has(input[type="checkbox"]:hover) {
+  border-color: var(--accent);
+}
+.block-lines-controls label b, .command-block-search-options label b {display: none;}
+:is(.block-lines-controls,.command-block-search-options) .word-short {text-decoration: underline;}
+#block-lines-form select, #command-block-search select {padding-inline-end: 23px;}
+@container (max-width: 47rem) {
+  .command-block-search-options label,
+  #active-pane[data-presentation="unified"] #block-lines-form label:has(input[type="checkbox"]) {padding: 0;}
+  :is(.block-lines-controls,.command-block-search-options) input[type="checkbox"] {
+    appearance: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+  }
+  :is(.block-lines-controls,.command-block-search-options) label span, #block-lines-form button span {display: none;}
+  :is(.block-lines-controls,.command-block-search-options) label b {display: inline-flex;}
+  #command-block-scope {flex: 0 1 8em; min-width: 55px; max-width: calc(100% - 194px);}
+  #block-lines-form .block-lines-controls,
+  #active-pane[data-presentation="unified"] #block-lines-form .block-lines-controls {gap: 4px;}
+  #block-lines-form .block-lines-input {flex-basis: 66px;}
+  #block-lines-form button {padding-inline: 4px;}
+}
+@container block-search (max-width: 460px) {
+  #command-block-matches .command-match-bookmark {
+    flex: 0 0 28px;
+    padding: 0;
+    font-size: 0;
+    text-align: center;
+  }
+  .command-match-bookmark::before {content: "☆"; font: 18px/1 sans-serif;}
+  .command-match-bookmark[data-bookmarked="true"]::before {content: "★"; color: var(--accent);}
+}
+@container block-lines (max-width: 315px) {
+  #block-lines-form .block-lines-input {flex-basis: 100%;}
+  #block-lines-position {padding: 0; font-size: .84rem;}
+  #block-lines-status {flex-basis: 100%;}
+}
+@media (forced-colors: active) {
+  :is(.block-lines-controls,.command-block-search-options) label:has(input:checked) {outline: 1px solid Highlight;}
+}
+
 .command-block:is([data-outcome="suspended"],[data-outcome="interrupted"]) .command-block-outcome {color: var(--muted);}
 #terminal-chat-transcript .command-block-bookmark {
   padding: 0;

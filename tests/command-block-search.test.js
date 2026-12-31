@@ -36,7 +36,7 @@ test('frozen preview distinguishes repeated literal occurrences, Unicode columns
 function fixture(config={}) {
   let focused=null;const ranges=[],calls=[];
   const el = () => ({
-    value: '', disabled: true, children: [], events: {},dataset:{},
+    value: '', disabled: true, tabIndex:0, children: [], events: {},dataset:{},
     addEventListener(name, fn) { this.events[name] = fn; },
     replaceChildren(...children) { this.children = children; },
     append(item) { this.children.push(item); },
@@ -54,6 +54,7 @@ function fixture(config={}) {
   };
   const status = get('#command-block-search-status');
   const form = get('#command-block-search'), input = get('#command-block-query');
+  input.select=()=>input.setSelectionRange(0,input.value.length);
   form.append(input);
   const panel = get('#command-block-panel');
   const prev = get('#command-block-match-previous'), next = get('#command-block-match-next');
@@ -64,7 +65,8 @@ function fixture(config={}) {
     end: index ? 4 : 7, label: 'word',
   }));
   let owner = config.owner??{session:'source',epoch:1,generation:1}, scans = 0;
-  const document={querySelector:get,createElement:el,createTreeWalker:target=>{let used=false;return {nextNode(){if(used)return null;used=true;return target.firstChild;}};},
+  const document={events:{},addEventListener(name,fn){this.events[name]=fn;},
+    querySelector:get,createElement:el,createTreeWalker:target=>{let used=false;return {nextNode(){if(used)return null;used=true;return target.firstChild;}};},
     createRange:()=>({setStart(node,offset){this.start=offset;},setEnd(node,offset){this.end=offset;}}),
     getSelection:()=>({removeAllRanges(){},addRange(range){ranges.push([range.start,range.end]);}})};
   const controller=installBlockSearch(document, {
@@ -628,6 +630,15 @@ function resultGeometry(list,tops,height){
    }});
 }
 
+test('navigation measures the result viewport after the new status wraps',async()=>{
+ const f=fixture(),list=f.results;
+ resultGeometry(list,[0,24,48],48);
+ Object.defineProperty(list,'clientHeight',{get:()=>f.status.textContent.startsWith('Match 2')?24:48});
+ await f.search();
+ f.press(f.input,{key:'ArrowUp'});
+ assert.equal(list.scrollTop,24);
+});
+
 test('a focused search reveals the retained result after refresh and reopening without disturbing output',async()=>{
  const hits=Array.from({length:500},(_,i)=>hit(1,'x',i));
  const f=fixture({scan:async()=>done(hits)}),list=f.results;
@@ -973,6 +984,8 @@ test('keyboard option toggles, query clear/reset and F5 are scoped and do not co
  let refreshed=0,closed=0;const f=fixture({onRefresh:()=>refreshed++,onClose:()=>closed++});await f.search();
  assert.equal(f.press(f.input,{key:'q',ctrlKey:true,repeat:true}),false);
  assert.equal(f.press(f.input,{key:'w',ctrlKey:true,shiftKey:true}),false);
+ assert.equal(f.press(f.input,{key:'u',ctrlKey:true,getModifierState:key=>key==='AltGraph'}),false);
+ assert.equal(f.input.value,'word');
  f.press(f.input,{key:'i',ctrlKey:true});f.press(f.input,{key:'r',ctrlKey:true});f.press(f.input,{key:'w',ctrlKey:true});f.press(f.input,{key:'o',ctrlKey:true});await tick();
  assert.deepEqual(f.calls.at(-1)[2],{matchCase:true,regex:true,wholeWord:true,scope:'command',failed:false,bookmarked:false});
  f.press(f.input,{key:'u',ctrlKey:true});await tick();assert.equal(f.input.value,'');assert.equal(f.get('#command-block-regex').checked,true);
@@ -990,11 +1003,132 @@ test('arrows wrap only inside search controls while F3 and native button Enter r
  f.press(f.input);f.press(f.input);assert.equal(f.next.disabled,true);assert.match(f.status.textContent,/Match 2 of 2/);
 });
 
+test('only a clipped limit notice joins the search tab order and Ctrl+F returns to the query',async()=>{
+ const f=fixture();await f.search();
+ Object.assign(f.status,{scrollHeight:22,clientHeight:22});
+ assert.equal(f.press(f.input,{key:'Tab'}),false);
+ assert.equal(f.status.tabIndex,-1);
+ f.status.scrollHeight=57;
+ const row=f.results.children[0].children[0];
+ assert.equal(f.press(row,{key:'Tab',shiftKey:true}),false);
+ assert.equal(f.status.tabIndex,0);
+ assert(f.press(f.status,{key:'f',ctrlKey:true}));
+ assert.deepEqual(f.input.selection,[0,4]);
+ f.status.scrollTop=25;
+ f.press(f.input,{key:'ArrowDown'});
+ assert.equal(f.status.scrollTop,0);
+});
+
+test('a 500-hit search exposes only the active row to Tab and keeps the bookmark column when moving',async()=>{
+ const hits=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ const f=fixture({scan:()=>done(hits),onBookmark:()=>true});
+ f.textareas[1].value='x'.repeat(500);
+ await f.search('x');
+ const rows=f.results.children;
+ const stops=()=>rows.flatMap((row,i)=>row.children.filter(node=>node.tabIndex===0).map(()=>i));
+ assert.deepEqual(stops(),[0,0]);
+ assert.equal(rows[499].children[0].title,rows[499].children[0].textContent);
+ f.press(f.input,{key:'ArrowUp'});
+ assert.deepEqual(stops(),[499,499]);
+ f.press(rows[499].children[1],{key:'ArrowUp'});
+ assert.equal(f.focus(),rows[498].children[1]);
+ assert.deepEqual(stops(),[498,498]);
+ f.press(rows[498].children[1],{key:'Home'});
+ assert.equal(f.focus(),rows[0].children[1]);
+ assert.deepEqual(stops(),[0,0]);
+ assert.equal(f.scans(),1);
+});
+
+test('bookmark shortcuts follow the focused result without opening it or losing focus to the body',async()=>{
+ const marks=[],pending=deferred(),f=fixture({onBookmark:record=>{marks.push(record.sequence);return pending.promise;}});
+ await f.search();
+ f.press(f.input,{key:'ArrowDown'});
+ const target=f.results.children[1].children[1];
+ f.document.activeElement=target;
+ f.results.events.focusin?.({target});
+ assert.equal(f.controller.ownsBookmarkShortcut(target),true);
+ assert.equal(f.press(target,{key:'b',ctrlKey:true,shiftKey:true}),true);
+ assert.deepEqual(marks,['2']);
+ assert.equal(f.textareas[2].selection,undefined);
+ assert.equal(f.focus(),f.input);
+ f.textareas[1].focus();
+ pending.resolve(true);await tick();
+ assert.equal(f.focus(),f.textareas[1],'a late reply cannot redirect the next focus');
+ assert.equal(f.results.children[1].children[0]['aria-current'],'true');
+});
+
+test('Ctrl+F edits the current search from its own result or output and leaves unrelated controls alone',async()=>{
+ const f=fixture();await f.search();
+ const edit=(target,extra={})=>f.press(target,{key:'f',ctrlKey:true,...extra});
+ f.next.click();
+ assert.equal(edit(f.textareas[2]),false);
+ assert.equal(edit(f.textareas[1],{shiftKey:true}),false);
+ assert.equal(edit(f.textareas[1]),true);
+ assert.equal(f.focus(),f.input);assert.deepEqual(f.input.selection,[0,4]);
+ assert.deepEqual(f.textareas[1].selection,[3,7]);
+ assert.equal(edit(f.results.children[0].children[0]),true);
+ assert.equal(f.scans(),1);
+ f.press(f.input);assert.deepEqual(f.textareas[2].selection,[0,4]);
+ f.input.events.compositionstart();assert.equal(edit(f.input),false);
+});
+
+test('the input method owns Enter until physical release, even after an empty end and modifier change',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const f=fixture();await f.search();
+ f.input.events.compositionstart();
+ f.input.events.compositionend({data:''});
+ const press={target:f.input,key:'Enter',code:'Enter',shiftKey:true};
+ f.form.events.keydown?.(press);
+ assert.equal(f.press(f.input,press),false);
+ f.document.events.keyup?.({key:'Shift',code:'ShiftLeft'});
+ t.mock.timers.tick(200);await tick();
+ const allowed=()=>{
+  const event={...press,shiftKey:false,repeat:false,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};
+  f.document.events.keydown(event);
+  f.form.events.keydown(event);
+  return !event.defaultPrevented;
+ };
+ assert.equal(allowed(),false);
+ assert.equal(allowed(),false,'another restarted repeat must not replace the original press');
+ f.document.events.keyup?.({key:'Enter',code:'Enter'});
+ assert.equal(allowed(),true);
+});
+
+test('held search shortcuts and Escape cannot type into the query or the newly focused terminal',async()=>{
+ const f=fixture();await f.search();
+ const up=(key,code)=>f.document.events.keyup?.({key,code});
+ const blocked=(key,code,repeat=false)=>{
+  let stopped=false;
+  f.document.events.keydown?.({key,code,repeat,preventDefault(){stopped=true;}});
+  return stopped;
+ };
+ for(const key of ['i','r','w','o','f']){
+  const code='Key'+key.toUpperCase();
+  assert.equal(f.press(f.input,{key,code,ctrlKey:true}),true);
+  up('Control','ControlLeft');
+  assert.equal(blocked(key,code),true,key);
+  up(key,code);
+  assert.equal(blocked(key,code),false,key);
+ }
+ f.press(f.input,{key:'Escape',code:'Escape'});
+ assert.equal(blocked('Escape','Escape',true),true);
+ up('Escape','Escape');
+ assert.equal(blocked('Escape','Escape'),false);
+});
+
 test('row bookmark is native-backed, retires stale clicks and refreshes actual flags after completion',async()=>{
  let marked=false;const bookmarks=[];
  const f=fixture({scan:async()=>done([hit(1,'word',3,'output',{bookmarked:marked})]),onBookmark:async(record,next)=>{bookmarks.push([record,next]);marked=next;}});
- await f.search();const old=f.results.children[0].children[1];await old.click();assert.equal(bookmarks.length,1);assert.equal(bookmarks[0][1],true);
- assert.equal(f.results.children[0].children[1].textContent,'Unbookmark');await old.click();assert.equal(bookmarks.length,1);
+ await f.search();const old=f.results.children[0].children[1];
+ assert.equal(old.className,'command-match-bookmark');
+ assert.equal(old.dataset.bookmarked,'false');
+ assert.equal(old.title,'Bookmark command #1');assert.equal(old['aria-label'],old.title);
+ await old.click();assert.equal(bookmarks.length,1);assert.equal(bookmarks[0][1],true);
+ const updated=f.results.children[0].children[1];
+ assert.equal(updated.textContent,'Unbookmark');
+ assert.equal(updated.dataset.bookmarked,'true');
+ assert.equal(updated.title,'Unbookmark command #1');assert.equal(updated['aria-label'],updated.title);
+ await old.click();assert.equal(bookmarks.length,1);
 });
 
 test('a rejected bookmark write leaves the next query usable',async()=>{
@@ -1002,6 +1136,45 @@ test('a rejected bookmark write leaves the next query usable',async()=>{
  await f.search();await f.results.children[0].children[1].click();
  assert.match(f.status.textContent,/Bookmark changed elsewhere/);assert.equal(f.results.children.length,0);
  await f.search('different');assert.equal(f.calls.at(-1)[1],'different');assert.equal(f.results.children.length,2);
+});
+
+test('edits made during a failed bookmark are scanned with the latest options',async()=>{
+ const write=deferred(),f=fixture({onBookmark:()=>write.promise});
+ await f.search();
+ const bookmark=f.results.children[0].children[1].click();
+ f.input.value='latest';await f.input.events.input();
+ const scope=f.get('#command-block-scope');scope.value='output';await scope.events.change();
+ assert.equal(f.scans(),1);
+ write.reject(Error('Bookmark changed elsewhere.'));await bookmark;
+ assert.deepEqual(f.calls.map(([,query,options])=>[query,options.scope]),[['word','all'],['latest','output']]);
+ assert.equal(f.results.children.length,2);
+});
+
+test('F5 while writing a bookmark does not orphan the refresh that follows the write',async()=>{
+ const write=deferred();
+ // The host ignores manual refresh while a bookmark request owns the cards.
+ const f=fixture({onBookmark:()=>write.promise,onRefresh:()=>{}});
+ await f.search();
+ const pending=f.results.children[0].children[1].click();
+ assert.equal(f.press(f.input,{key:'F5'}),true);
+ await tick();write.resolve(true);await pending;
+ assert.equal(f.results.children.length,2);
+ assert.equal(f.scans(),2);
+});
+
+test('late bookmark success or failure cannot repaint a reopened search in the same shell',async()=>{
+ for(const rejected of [true,false]){
+  const write=deferred(),f=fixture({onBookmark:()=>write.promise});
+  await f.search();
+  const bookmark=f.results.children[0].children[1].click();
+  f.controller.suspend();f.controller.setAvailable(true);await f.search('new');
+  const row=f.results.children[0],message=f.status.textContent;
+  if(rejected)write.reject(Error('old rejection'));else write.resolve(true);
+  await bookmark;
+  assert.equal(f.scans(),2);
+  assert.equal(f.results.children[0],row);
+  assert.equal(f.status.textContent,message);
+ }
 });
 
 test('invalid native hit ranges/text or metadata cannot activate even when an older valid row was retained',async()=>{

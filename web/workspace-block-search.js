@@ -3,9 +3,12 @@ import {validateBlockHit} from './command-block-search.js';
 import {commandDuration} from './command-blocks.js';
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {createHeldKeys} from './shortcut-settings.js';
 
 const samePane=(a,b)=>a?.session===b?.session&&a?.epoch===b?.epoch;
 const samePanes=(a,b)=>a.length===b.length&&a.every((pane,i)=>samePane(pane,b[i])&&pane.label===b[i].label);
+const sameCommand=({pane,hit},anchor)=>samePane(pane,anchor)&&hit.record.sequence===anchor.sequence&&
+  hit.record.revision===anchor.revision;
 const options=['matchCase','wholeWord','regex','failed','bookmarked'];
 const resultLimit=200;
 const count=(n,max)=>Number.isInteger(n)&&n>=0&&n<=max;
@@ -114,21 +117,35 @@ export function workspaceResults(value,panes){
 export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,report}){
   const get=id=>document.querySelector('#workspace-block-'+id);
   const dialog=get('search'),query=get('query'),scope=get('scope'),list=get('results'),status=get('status');
-  const panePicker=get('pane'),refine=get('filter');
+  const panePicker=get('pane'),refine=get('filter'),close=get('close');
   const paneNav=get('pane-navigation'),panePosition=get('pane-position');
   const previousPane=get('pane-previous'),nextPane=get('pane-next');
   const controls=options.map(name=>[name,get(name)]);
   const action=document.querySelector('#block-workspace');
-  let generation=0,timer=null,queued=null,running=false,rows=[],index=-1,enterHeld=false;
+  status.tabIndex=-1;
+  const held=createHeldKeys();
+  let windowFocused=true;
+  const focused=()=>windowFocused&&document.hasFocus?.()!==false;
+  let generation=0,timer=null,queued=null,running=false,rows=[],index=-1;
   let request=null,firstRows=[],filterText='';
+  function announce(message){
+    if(status.textContent===message)return;
+    status.textContent=message;
+    // Don't hide a new count or warning behind a previous message's scroll.
+    status.scrollTop=0;
+  }
   const input=bindFilterInput(query,()=>{
     if(!request||!matchesFields(request))schedule(120);
   },reset);
-  const filterInput=bindFilterInput(refine,()=>{
+  function filterChanged(){
     cancelMoves();
+    const changed=filterText!==refine.value;
     filterText=refine.value;
-    render();
-  },()=>{cancelMoves();hideRows();});
+    if(!filterText)refine.removeAttribute('aria-invalid');
+    if(request&&changed)request.lost=false;
+    render(changed);
+  }
+  const filterInput=bindFilterInput(refine,filterChanged,()=>{cancelMoves();hideRows();});
   const element=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -176,8 +193,8 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     // fires. Do not publish, navigate or open results for the previous value.
     if(!samePanes(job.panes,targets())){
       reset();
-      status.textContent=target===missing?'Pane unavailable. Choose a pane to search.':
-        'The pane list changed. Refresh to search again.';
+      announce(target===missing?'Pane unavailable. Choose a pane to search.':
+        'The pane list changed. Refresh to search again.');
       return false;
     }
     if(matchesFields(job))return true;
@@ -195,6 +212,9 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   function hideRows(){
     if(request?.source)status.textContent='';
     rows=[];index=-1;firstRows=[];
+    // A refresh can remove the focused pane arrow before the next scan.
+    if(dialog.open&&focused()&&(document.activeElement===previousPane||document.activeElement===nextPane))
+      query.focus({preventScroll:true});
     paneNav.hidden=true;
     previousPane.disabled=nextPane.disabled=true;
     panePosition.textContent='';
@@ -220,12 +240,16 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
   }
   const Observe=document.defaultView?.ResizeObserver;
   if(Observe)new Observe(revealSelection).observe(list);
-  function choose(next){
+  function choose(next,explicit=true){
     if(!rows.length)return;
     rows[index]?.node.setAttribute('aria-selected','false');
     index=(next+rows.length)%rows.length;
     const {node,group,pane,hit}=rows[index];
     request.anchor={session:pane.session,epoch:pane.epoch,...hit.record};
+    if(explicit&&request.lost){
+      request.lost=false;
+      if(request.message)announce(request.message);
+    }
     node.setAttribute('aria-selected','true');
     query.setAttribute('aria-activedescendant',node.id);
     refine.setAttribute('aria-activedescendant',node.id);
@@ -265,8 +289,8 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(document.activeElement!==refine)query.focus({preventScroll:true});
     choose(destination(index,step));
   }
-  function jump(row){
-    if(!rows.includes(row)||!currentRows())return;
+  function jump(row,keyboard=false){
+    if(!focused()||!rows.includes(row)||!currentRows()||keyboard&&request.lost)return;
     reset();
     dialog.close();
     const token=generation;
@@ -302,7 +326,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     node.addEventListener('click',()=>{if(row.node===node)jump(row);});
     return node;
   }
-  function render(){
+  function render(filterEdited=false){
     if(!currentRows())return;
     const {source,summary,anchor}=request;
     const filter=resultFilter(filterText);
@@ -323,18 +347,22 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       });
       paneNav.hidden=previousPane.disabled=nextPane.disabled=firstRows.length<2;
       list.replaceChildren(...rows.map(build));
-      const retained=anchor?rows.findIndex(({pane,hit})=>samePane(pane,anchor)&&
-        hit.record.sequence===anchor.sequence&&hit.record.revision===anchor.revision):-1;
+      const retained=anchor?rows.findIndex(row=>sameCommand(row,anchor)):-1;
+      // F5 or a privacy update can retire the selection. A pane rename
+      // can also hide a still-valid command under the current label filter.
+      if(!filterEdited&&anchor&&retained<0)request.lost=true;
       let nextIndex=Math.max(0,retained);
-      if(rows.length&&request.steps?.length&&document.activeElement===request.field&&document.hasFocus?.()!==false){
+      const moved=!!request.steps?.length&&document.activeElement===request.field&&focused();
+      if(rows.length&&moved){
         for(const step of request.steps)nextIndex=destination(nextIndex,step);
       }
-      choose(nextIndex);
+      choose(nextIndex,moved);
     }
     const n=source.length;
     const found=filterText.trim()?rows.length+' of '+n+' returned '+(n===1?'command':'commands'):
       n?n+(n===1?' command':' commands'):'No matching commands';
-    status.textContent=filter.error??found+summary;
+    request.message=filter.error??found+summary;
+    announce(request.lost&&rows.length?'Selection changed. Use ↑ or ↓ to choose again.':request.message);
   }
   async function drain(){
     if(running||!queued)return;
@@ -353,7 +381,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
         (results.unavailableOutputs?' Unavailable outputs · '+results.unavailableOutputs:'');
       render();
     }catch(error){
-      if(valid(job))status.textContent=String(error?.message??error);
+      if(valid(job))announce(String(error?.message??error));
     }finally{
       job.steps=job.field=null;
       running=false;
@@ -365,31 +393,32 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     // Refresh may add commands ahead of the selection. Remember only its
     // identity, never an old title, command, output snippet or DOM node.
     if(request&&!matchesFields(request))return reset();
-    schedule(0,request?.anchor);
+    schedule(0,request);
   }
   function begin(job){
     if(request!==job||!dialog.open)return;
     clearTimeout(timer);timer=null;
     queued=job;void drain();
   }
-  function schedule(delay=0,anchor=null){
+  function schedule(delay=0,previous=null){
+    const anchor=previous?.anchor,lost=previous?.lost;
     reset();
     if(!dialog.open)return;
     const panes=targets();
     if(!panes.length){
-      status.textContent=target===missing?'Pane unavailable. Choose a pane to search.':'No eligible local jsh panes.';
+      announce(target===missing?'Pane unavailable. Choose a pane to search.':'No eligible local jsh panes.');
       return;
     }
     if(input.composing)return;
     const term=query.value;
     if(new TextEncoder().encode(term).length>8192||/[\x00-\x1f\x7f-\x9f]/u.test(term)){
-      status.textContent='Enter up to 8 KiB of text without control characters.';return;
+      announce('Enter up to 8 KiB of text without control characters.');return;
     }
     const settings=Object.fromEntries(controls.map(([name,control])=>[name,selected(control)]));
     settings.scope=scope.value;
-    status.textContent='Searching local panes…';
+    announce('Searching local panes…');
     list.setAttribute('aria-busy','true');
-    const job=request={panes,term,settings,anchor,steps:[]};
+    const job=request={panes,term,settings,anchor,lost,steps:[]};
     if(delay)timer=setTimeout(()=>begin(job),delay);else begin(job);
   }
   function open(term=''){
@@ -421,7 +450,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     button.setAttribute('aria-pressed',String(!selected(button)));
     query.focus();schedule();
   });
-  get('close').addEventListener('click',()=>dialog.close());
+  close.addEventListener('click',()=>dialog.close());
   dialog.addEventListener('cancel',event=>{if(input.composing||filterInput.composing)event.preventDefault();});
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
@@ -434,11 +463,18 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(request)reset();
     status.textContent='';
   });
-  document.addEventListener('aether-tab-privacy-changed',()=>{if(dialog.open)schedule();});
+  document.addEventListener('aether-tab-privacy-changed',()=>{
+    if(dialog.open)schedule(0,request);
+    else generation++;
+  });
   dialog.addEventListener('focusout',cancelMoves);
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||input.composing||filterInput.composing||event.isComposing||event.keyCode===229||
-        event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+    if(input.composing||filterInput.composing||event.isComposing||event.keyCode===229||event.key==='Process'){
+      held.holdComposition(event);
+      if(event.key==='Escape')event.preventDefault();
+      return;
+    }
+    if(event.defaultPrevented||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
     const inField=event.target===query||event.target===refine;
     if(event.ctrlKey){
       if(event.shiftKey)return;
@@ -446,6 +482,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       if(key==='f'||key==='l'){
         event.preventDefault();
         if(!event.repeat){
+          held.hold(event);
           cancelMoves();
           const field=key==='f'?query:refine;
           field.focus();field.select();
@@ -462,7 +499,30 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       }
       return;
     }
-    if(event.key==='Escape'){event.preventDefault();dialog.close();return;}
+    const backTab=event.key==='ISO_Left_Tab'||event.key==='ISOLeftTab';
+    if(event.key==='Tab'||event.code==='Tab'||backTab){
+      const first=previousPane.disabled?close:previousPane;
+      const reverse=event.shiftKey||backTab;
+      if(event.target===status||event.target===(reverse?first:refine)){
+        event.preventDefault();
+        // A compact window can leave a long scan warning scrollable.
+        if(event.target!==status&&status.scrollHeight>status.clientHeight)status.focus();
+        else (reverse?refine:first).focus();
+      }
+      return;
+    }
+    if(event.key==='Escape'||event.key==='Enter'){
+      if(event.repeat)return event.preventDefault();
+      held.hold(event);
+    }
+    if(event.key==='Escape'){
+      event.preventDefault();
+      if(event.target===refine&&refine.value){
+        refine.value='';
+        filterChanged();
+      }else dialog.close();
+      return;
+    }
     if(event.key==='F5'){event.preventDefault();if(!event.repeat)refresh();return;}
     if(!inField)return;
     if(['ArrowDown','ArrowUp','PageDown','PageUp'].includes(event.key)){
@@ -471,14 +531,21 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     }else if(event.key==='Enter'){
       event.preventDefault();
       cancelMoves();
-      if(!event.repeat&&rows[index]){enterHeld=true;jump(rows[index]);}
+      jump(rows[index],true);
     }
   });
-  // An activation can focus an editable shell before the physical keyup.
+  // GTK can reset repeat when a modifier is released. Keep the held key
+  // out of the newly focused filter, result or editable shell.
   document.addEventListener('keydown',event=>{
-    if(enterHeld&&event.key==='Enter'&&event.repeat)event.preventDefault();
+    if(held.blocks(event))event.preventDefault();
   },true);
-  document.addEventListener('keyup',event=>{if(event.key==='Enter')enterHeld=false;},true);
-  document.defaultView?.addEventListener('blur',()=>{enterHeld=false;cancelMoves();});
+  document.addEventListener('keyup',held.release,true);
+  document.defaultView?.addEventListener('blur',()=>{
+    windowFocused=false;
+    held.clear();cancelMoves();
+    // A closed dialog can still have a pane switch awaiting its first frame.
+    if(!dialog.open)generation++;
+  });
+  document.defaultView?.addEventListener('focus',()=>{windowFocused=true;});
   return {open,available};
 }
