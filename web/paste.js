@@ -141,7 +141,8 @@ export function installPasteReview({
     clearReview();
     return async()=>{
       const value=await result;
-      if(latestRead===read)latestRead=null;
+      const latest=latestRead===read;
+      if(latest)latestRead=null;
       if(started!==generation||epoch===null||epoch!==getEpoch())return null;
       clearReview();
       // Only a physical Ctrl+V can fall through on an empty clipboard.
@@ -149,6 +150,18 @@ export function installPasteReview({
       if(value?.kind==='too_large')return refuse('Paste exceeds 4096-byte limit; nothing sent.',read);
       if(value?.kind==='text'){
         if(!prepare(value.text,origin,send,read))return null;
+        if(value.image_generation!==undefined){
+          // A guarded path can still be refused at the PTY. Bind Return
+          // through that receipt, including a press during the last IPC.
+          if(latest)latestRead=read;
+          return {...value,finishImage(accepted){
+            if(latestRead===read)latestRead=null;
+            if(started!==generation||epoch!==getEpoch())return;
+            if(typeof accepted!=='boolean')throw Error('Missing image paste receipt');
+            if(!accepted)return refuse('Codex screen changed. Image paste cancelled.',read);
+            read.accepted=true;
+          }};
+        }
       }else if(value?.kind!=='image'&&value?.kind!=='empty'){
         return refuse('Clipboard read failed. Nothing pasted.',read);
       }

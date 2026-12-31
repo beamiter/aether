@@ -13,8 +13,11 @@ keyboard generation as a decimal string through that wait. The PTY owner
 checks the active Codex screen, bracketed paste and generation at submission.
 Ordinary text keeps the original wire format. A managed view also compares
 its activation, attached writer, host instance, address and port across the
-read and transfer. A managed host advertising an image generation needs
-both the updated stdio relay and the updated PTY owner for guarded paste.
+read and transfer. The stdio relay must support guarded paste and the PTY
+owner must advertise `codex_image_receipt`. Only a positive receipt permits
+a queued Return. A changed screen gives a negative receipt and leaves the
+keyboard usable. A missing receipt or transport failure still locks input
+because delivery is uncertain.
 
 Use the dependencies from the native WebKitGTK workflow on a disposable
 Linux account with OpenSSH client and server, WebKitWebDriver, Xvfb,

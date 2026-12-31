@@ -1098,7 +1098,7 @@ async fn paste_shell(
     text: String,
     image_generation: Option<local_sessions::Counter>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
-) -> Result<(), String> {
+) -> Result<Option<bool>, String> {
     run_keyboard(
         bridge.inner().clone(),
         owner,

@@ -385,7 +385,7 @@ fn terminal_status(bridge: &LiveBridge, epoch: u32) -> Result<Value, String> {
     status["inline_codex_history"] = bridge.inline_codex_history(epoch)?.into();
     if let Some((_, generation)) = bridge.codex_image_context(epoch)? {
         status["codex_image_generation"] = generation.to_string().into();
-        status["codex_image_guard"] = true.into();
+        status["codex_image_receipt"] = true.into();
     }
     status["focus_reporting"] = Value::Bool(true);
     status["mouse_reporting"] = Value::Bool(true);
@@ -1427,22 +1427,29 @@ mod tests {
             }
             if let Some(expected) = first_screen {
                 // Same attachment, including a return to identical DEC modes.
-                assert!(bridge
-                    .paste_checked(epoch, "stale", Some(expected))
-                    .is_err());
+                assert_eq!(
+                    bridge
+                        .paste_checked(epoch, "stale", Some(expected))
+                        .unwrap(),
+                    Some(false)
+                );
             }
             if active {
                 assert_eq!(
-                    terminal_status(&bridge, epoch).unwrap()["codex_image_guard"],
+                    terminal_status(&bridge, epoch).unwrap()["codex_image_receipt"],
                     true
                 );
                 let current = Counter::new(advertised(&bridge).unwrap()).unwrap();
-                bridge
-                    .paste_checked(epoch, "current", Some(current))
-                    .unwrap();
+                assert_eq!(
+                    bridge
+                        .paste_checked(epoch, "current", Some(current))
+                        .unwrap(),
+                    Some(true)
+                );
                 first_screen.get_or_insert(current);
             }
         }
+        assert_eq!(bridge.paste_checked(epoch, "plain", None).unwrap(), None);
         bridge.close_shell_fixture(epoch).unwrap();
     }
 

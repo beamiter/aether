@@ -4230,6 +4230,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
           }
         }
       }
+      let finishImage;
       if(readPaste){
         const paste=await readPaste();
         if(!ownsInput(attachment,queue)||queue.locked||!paste){onReceipt?.(false);return;}
@@ -4238,8 +4239,10 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
           onReceipt?.(false);onReceipt=undefined;
           command='paste_shell';payload={text:paste.text};
           // Keep the u64 as a decimal string through Tauri and the SSH relay.
-          if(paste.image_generation!==undefined)
+          if(paste.image_generation!==undefined){
+            finishImage=paste.finishImage;
             payload[attachment.session===sshSession?'image_generation':'imageGeneration']=paste.image_generation;
+          }
         }
       }
       if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell')){
@@ -4282,6 +4285,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
       }
       const result=await invokeAttached(command,{epoch:current,...payload},attachment);
       if(ownsInput(attachment,queue)){
+        finishImage?.(result);
         if(typing&&focus===queue.codexFocus)queue.codexTyping={...typing,ack:localPaintTime()};
         const key=command==='key_event_shell'?payload.event:command==='key_shell'?payload:null;
         if(!advisoryKey&&key?.ctrl&&!key.shift&&!key.alt&&!key.super_key&&key.name.toLowerCase()==='d')

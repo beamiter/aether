@@ -15,7 +15,7 @@ fn guarded_generation(status: &Value) -> Result<Option<Counter>, String> {
     let Some(value) = status.get("codex_image_generation") else {
         return Ok(None);
     };
-    if status["codex_image_guard"] != true || status["codex_image_guard_relay"] != true {
+    if status["codex_image_receipt"] != true || status["codex_image_guard_relay"] != true {
         return Err("Update the remote terminal host for guarded image paste".into());
     }
     serde_json::from_value(value.clone())
@@ -143,7 +143,12 @@ mod tests {
         assert_eq!(guarded_generation(&status).unwrap(), None);
         status["codex_image_generation"] = "1".into();
         assert!(guarded_generation(&status).is_err());
+        // An older guard can reject the operation but returns no receipt.
         status["codex_image_guard"] = true.into();
+        status["codex_image_guard_relay"] = true.into();
+        assert!(guarded_generation(&status).is_err());
+        status["codex_image_receipt"] = true.into();
+        status["codex_image_guard_relay"] = false.into();
         assert!(guarded_generation(&status).is_err());
         status["codex_image_guard_relay"] = true.into();
         assert_eq!(guarded_generation(&status).unwrap(), Counter::new(1));

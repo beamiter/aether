@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(status["packed_frame_version"], 8);
         assert_eq!(status["packed_frame_relay"], true);
         assert_eq!(status["codex_image_guard_relay"], true);
-        assert!(status.get("codex_image_guard").is_none());
+        assert!(status.get("codex_image_receipt").is_none());
         assert_eq!(
             status["packed_frame_relay_version"],
             SSH_DENSE_FRAME_VERSION

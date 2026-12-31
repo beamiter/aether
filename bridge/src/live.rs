@@ -1940,17 +1940,21 @@ impl LiveBridge {
         epoch: u32,
         text: &str,
         image_generation: Option<crate::protocol_v4::Counter>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<bool>, String> {
         if let Some(expected) = image_generation {
             if self
                 .codex_image_context(epoch)?
                 .map(|(_, generation)| generation)
                 != Some(expected.get())
             {
-                return Err("SSH image paste cancelled: Codex screen changed".into());
+                // A known refusal wrote no bytes. Transport failures still
+                // propagate as errors and must stop the keyboard queue.
+                return Ok(Some(false));
             }
         }
-        self.paste(epoch, text)
+        self.paste(epoch, text)?;
+        // Preserve the null response of an ordinary paste.
+        Ok(image_generation.map(|_| true))
     }
 
     pub fn paste(&mut self, epoch: u32, text: &str) -> Result<(), String> {
