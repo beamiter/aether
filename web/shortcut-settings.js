@@ -14,6 +14,42 @@ export function keyboardChord(event) {
     `${event.altKey ? 'alt+' : ''}${event.metaKey ? 'super+' : ''}${key}`;
 }
 
+// A picker can return focus to the PTY before its action key comes up.
+// GTK may restart auto-repeat with repeat=false after a modifier changes.
+// Track the physical key across that change, including a modifier released
+// and pressed again between repeats. Each surface owns its own keys.
+export function createHeldKeys() {
+  const held = new Map();
+  const physical = event => event.code && event.code !== 'Unidentified';
+  const keyOf = event => physical(event) ? event.code : 'soft:' + event.key.toLowerCase();
+  function hold(event) {
+    held.set(keyOf(event), {chord:keyboardChord(event), changed:false});
+  }
+  function holdComposition(event) {
+    // The IME owns the first key. Its release can arrive after preedit ends
+    // and the highlighted action becomes available again.
+    if (!event.repeat && ['Enter', 'NumpadEnter', 'Escape'].includes(physical(event) ? event.code : event.key))
+      hold(event);
+  }
+  function release(event) {
+    if (!held.size) return;
+    held.delete(keyOf(event));
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key))
+      for (const press of held.values()) press.changed = true;
+  }
+  function blocks(event, untilRelease = false) {
+    if (!held.size) return false;
+    const key = keyOf(event), press = held.get(key);
+    if (!press) return false;
+    if (press.chord !== keyboardChord(event)) press.changed = true;
+    if (untilRelease || event.repeat || (physical(event) && press.changed)) return true;
+    // A fresh press of the same chord can recover a missed release.
+    held.delete(key);
+    return false;
+  }
+  return {hold, holdComposition, blocks, release, clear:() => held.clear()};
+}
+
 export function shortcutBindings(actions, overrides = []) {
   const byId = new Map(actions.filter(action => action.id).map(action => [action.id, action]));
   const bindings = new Map();

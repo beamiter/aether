@@ -255,6 +255,59 @@ test('Tab from the query reaches only the highlighted result, even after a live 
  await button.handlers.click();
  assert.deepEqual(h.selected,[rows[16]]);
 });
+test('Tab wraps at the picker edges while internal native focus and Ctrl+Tab keep their roles',()=>{
+ const row=descriptor(1,'Build');
+ for(const scopes of [false,true]){
+  const h=setup([row],undefined,undefined,scopes?()=>[row]:undefined);
+  h.picker.open();
+  const query=h.control('query'),first=scopes?h.control('tabs'):query,close=h.control('close');
+  for(const term of ['build','nothing']){
+   h.query(term);
+   assert(!h.key('Tab').defaultPrevented);
+   close.focus();
+   assert(h.key('Tab',{target:close}).defaultPrevented);
+   assert.equal(h.focused(),first);
+   assert(h.key('Tab',{target:first,shiftKey:true}).defaultPrevented);
+   assert.equal(h.focused(),close);
+   assert(!h.key('Tab',{target:close,shiftKey:true}).defaultPrevented);
+   assert(!h.key('Tab',{target:close,isComposing:true}).defaultPrevented);
+   assert(!h.key('Tab',{target:close,altKey:true}).defaultPrevented);
+   assert(h.key('Unidentified',{target:close,code:'Tab'}).defaultPrevented);
+   assert(h.key('ISO_Left_Tab',{target:first}).defaultPrevented);
+   assert.equal(h.focused(),close);
+   assert.equal(query.value,term);
+   assert.deepEqual(h.selected,[]);
+  }
+  if(scopes){
+   assert(h.key('Tab',{target:close,ctrlKey:true}).defaultPrevented);
+   assert.equal(h.control('panes').attributes['aria-pressed'],'true');
+   assert.equal(h.focused(),query);
+  }
+ }
+});
+
+test('pending activation holds focus in the picker and exposes only Close until retry',async()=>{
+ let finish;
+ const row=descriptor(1,'Build');
+ const h=setup([row],()=>new Promise(done=>finish=done),undefined,()=>[row]);
+ const dialog=h.control(''),query=h.control('query'),close=h.control('close');
+ h.picker.open();
+ h.key('Enter');
+ assert(query.disabled);
+ assert.equal(h.focused(),dialog);
+ assert(h.key('Tab',{target:dialog}).defaultPrevented);
+ assert.equal(h.focused(),close);
+ for(const shiftKey of [true,false]){
+  assert(h.key('Tab',{target:close,shiftKey}).defaultPrevented);
+  assert.equal(h.focused(),close);
+ }
+ assert.deepEqual(h.selected,[row]);
+ finish(false);await tick();
+ assert.equal(h.focused(),query);
+ assert(!query.disabled);
+ assert.match(h.control('status').textContent,/could not be selected/);
+});
+
 test('opening, filtering and reordering the picker reveal the active keyboard choice',()=>{
  const a=descriptor('a','Dev'),b=descriptor('b','Build','ssh',{current:true});
  const h=setup([a,b]);h.picker.open();
@@ -331,6 +384,38 @@ test('a changed roster restores focus by target, and returns to the query if the
  assert.equal(h.focused(),h.control('query'));
  assert.equal(h.buttons()[0].dataset.selected,'true');
 });
+test('Enter cannot silently switch targets after a live removal or attachment replacement',async()=>{
+ const a=descriptor(1,'Build A'),b=descriptor(2,'Build B','ssh',{target:{}});
+ for(const rows of [[a],[a,{...b,available:false}],[{...b,target:{}}],[a,{...b,title:'Private',private:true}]]){
+  const h=setup([a,b]);h.picker.open();h.query('Build');h.key('ArrowDown');
+  h.rows(rows);h.picker.refresh();
+  h.query('Build');h.key('Enter');await tick();
+  assert.deepEqual(h.selected,[]);
+  assert.match(h.control('status').textContent,/choose again/i);
+  assert.equal(h.control('selection').textContent,'');
+  // Explicitly reselecting the single available target works too.
+  h.key('ArrowDown');
+  assert.doesNotMatch(h.control('status').textContent,/choose again/i);
+  h.key('Enter');await tick();
+  assert.deepEqual(h.selected,[rows[0]]);
+ }
+});
+
+test('lost choice survives an empty roster until focusing a result or committing a new search or scope',async()=>{
+ const a=descriptor(1,'First'),b=descriptor(2,'Second','ssh');
+ for(const intent of ['focus','search','scope']){
+  const h=setup([a,b],undefined,undefined,()=>[a]);
+  h.picker.open();h.key('ArrowDown');
+  h.rows([]);h.picker.refresh();h.key('ArrowDown');
+  h.rows([a]);h.picker.refresh();h.key('Enter');await tick();
+  assert.deepEqual(h.selected,[]);
+  if(intent==='focus'){h.buttons()[0].focus();h.key('f',{ctrlKey:true,target:h.buttons()[0]});}
+  if(intent==='search')h.query('First');
+  if(intent==='scope')h.key('Tab',{ctrlKey:true});
+  h.key('Enter');await tick();assert.deepEqual(h.selected,[a]);
+ }
+});
+
 test('async failure stays open, while a late completion cannot close a newly opened picker',async()=>{
  const row=descriptor('a','A'),h=setup([row],()=>false);h.picker.open();await h.buttons()[0].handlers.click();
  assert(h.control('').open);assert.match(h.control('status').textContent,/could not be selected/);
@@ -361,6 +446,39 @@ test('picker Enter and Escape cannot repeat into the terminal after it takes foc
  assert.equal(h.control('').open,false);
  assert(h.key('Escape',{code:'Escape',repeat:true},false).defaultPrevented);
  h.blur();assert(!h.key('Escape',{code:'Escape',repeat:true},false).defaultPrevented);
+});
+
+test('releasing a modifier cannot leak a held picker action into the terminal when GTK resets repeat',async()=>{
+ for(const [key,code] of [['Enter','Enter'],['Enter','NumpadEnter'],['Escape','Escape']]){
+  const h=setup([descriptor(1,'First')]);
+  h.picker.open();
+  h.key(key,{code,shiftKey:true});await tick();
+  assert(!h.control('').open);
+  h.release('Shift','ShiftLeft');
+  h.key('Shift',{code:'ShiftLeft',shiftKey:true},false);
+  assert(h.key(key,{code,shiftKey:true,repeat:false},false).defaultPrevented);
+  h.release('Shift','ShiftLeft');
+  assert(h.key(key,{code,repeat:false},false).defaultPrevented);
+  assert(h.key(key,{code,repeat:true},false).defaultPrevented);
+  h.release(key,code);
+  assert(!h.key(key,{code},false).defaultPrevented);
+ }
+});
+
+test('a held IME Enter cannot choose the fallback selection after the preedit timer finishes',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const h=setup([descriptor(1,'First'),descriptor(2,'Second')]),q=h.control('query');
+ h.picker.open();h.key('ArrowDown');
+ q.handlers.compositionstart();q.handlers.compositionend({data:''});
+ assert(!h.key('Enter',{code:'Enter',shiftKey:true}).defaultPrevented);
+ t.mock.timers.tick(240);
+ h.release('Shift','ShiftLeft');
+ assert(h.key('Enter',{code:'Enter',repeat:false}).defaultPrevented);
+ assert(h.key('Enter',{code:'Enter',repeat:true}).defaultPrevented);
+ assert.deepEqual(h.selected,[]);
+ h.release('Enter','Enter');
+ h.key('Enter',{code:'Enter'});await tick();
+ assert.equal(h.selected[0].id,2);
 });
 
 test('native result and close buttons retain their first Enter and own its repeats',async()=>{

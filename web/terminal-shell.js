@@ -1,4 +1,4 @@
-import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
+import {createHeldKeys, keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 import {bindFilterInput} from './filter-input.js';
 import {tabQuery} from './terminal-tab-picker.js';
@@ -179,13 +179,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   let rows = [], defaultButton = null, resultStop = null, search = null;
   let bindings;
   const shortcutLabels = new Map();
-  const heldKeys = new Map();
-  const hasPhysicalCode = event => event.code && event.code !== 'Unidentified';
-  const physicalKey = event => hasPhysicalCode(event) ? event.code : event.key?.toLowerCase();
-  function holdKey(event) {
-    const key = physicalKey(event);
-    if (key) heldKeys.set(key, {chord: keyboardChord(event), changed: false});
-  }
+  const heldKeys = createHeldKeys();
+  const holdKey = heldKeys.hold;
 
   function keysFor(action) {
     return shortcutLabels.get(action) ?? [];
@@ -511,8 +506,11 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   });
   query.addEventListener('focusout', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' ||
-        event.getModifierState?.('AltGraph') || input.composing || isComposing()) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process' || input.composing || isComposing()) {
+      heldKeys.holdComposition(event);
+      return;
+    }
+    if (event.defaultPrevented || event.getModifierState?.('AltGraph')) return;
     // WebKit's search field can consume Escape even with an empty query.
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -619,19 +617,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   });
 
   document.addEventListener('keydown', event => {
-    const key = physicalKey(event);
-    // WebKitGTK resets repeat after each modifier release. Keep the changed
-    // chord on the same physical key out of the newly focused PTY.
-    const held = heldKeys.get(key);
-    if (held) {
-      if (held.chord !== keyboardChord(event)) held.changed = true;
-      if (event.repeat || (hasPhysicalCode(event) && held.changed)) {
-        event.preventDefault();
-        return;
-      }
-      // A fresh press of the original shortcut can recover a missed keyup.
-      heldKeys.delete(key);
-    }
+    if (heldKeys.blocks(event)) return event.preventDefault();
     if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing || dialog.open && input.composing ||
         event.keyCode === 229 || event.key === 'Dead' || event.key === 'Process' || isComposing()) return;
     const action = bindings.get(keyboardChord(event))?.action;
@@ -653,15 +639,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       else run(action);
     }
   }, true);
-  document.addEventListener('keyup', event => {
-    heldKeys.delete(physicalKey(event));
-    // Re-pressing the modifier before the next auto-repeat can restore the
-    // original chord without ever releasing the main key.
-    if (heldKeys.size && ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
-      for (const held of heldKeys.values()) held.changed = true;
-    }
-  }, true);
-  document.defaultView?.addEventListener('blur', () => heldKeys.clear());
+  document.addEventListener('keyup', heldKeys.release, true);
+  document.defaultView?.addEventListener('blur', heldKeys.clear);
   setShortcuts([]);
   return {refreshAvailability, holdKey, isOpen: () => dialog.open, setShortcuts, shortcuts,
     matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id};

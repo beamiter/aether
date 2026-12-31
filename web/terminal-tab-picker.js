@@ -1,5 +1,6 @@
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {createHeldKeys} from './shortcut-settings.js';
 
 // Match only the roster's visible fields. The opaque attachment, session ID
 // and any hidden pane metadata must never become searchable.
@@ -102,8 +103,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   let windowFocused=document.hasFocus?.()!==false;
   const isFocused=()=>windowFocused&&document.hasFocus?.()!==false;
   const input=bindFilterInput(query,applyInput,()=>{if(active)controls(active);});
-  const heldActions=new Set();
-  const physicalKey=event=>event.code&&event.code!=='Unidentified'?event.code:event.key;
+  const heldActions=createHeldKeys();
   const identity=row=>row.target===undefined||row.target===null?row:row.target;
   const validId=id=>typeof id==='string'&&id.length>0&&id.length<=256||Number.isSafeInteger(id)&&id>=0;
 
@@ -156,6 +156,10 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     button.tabIndex=selected?0:-1;
   }
   function highlight(view,entry){
+    if(view.lost){
+      view.lost=false;view.error=null;
+      controls(view);
+    }
     if(view.selected===entry)return;
     if(view.selected)setHighlight(view.selected.button,false);
     view.selected=entry;
@@ -177,7 +181,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     const noun=view.panes?'pane':'tab',count=view.entries.length;
     const summary=count?`${count} matching ${noun}${count===1?'':'s'}.${view.available.length?'':` No ${noun}s are currently available.`}`:`No matching ${noun}s.`;
     const message=!isFocused()?'Focus this window to switch terminals.':input.composing?`Finish composing to select a ${noun}.`:
-      view.rosterError??view.filter.error??view.error??(view.busy?`Switching terminal ${noun}…`:summary);
+      view.rosterError??view.filter.error??view.error??(view.busy?`Switching terminal ${noun}…`:
+        view.lost&&view.available.length?'The selection changed. Use ↑, ↓ or Tab to choose again.':summary);
     if(status.textContent!==message)status.textContent=message;
   }
   function labelResult(button,entry){
@@ -224,6 +229,10 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     view.available=entries.filter(entry=>entry.available);
     const retained=scopeChanged?acrossScopes(view.available,view.selected):
       view.available.find(entry=>sameTab(entry,view.selected));
+    // A live removal may suggest a different row as the next Tab stop.
+    // Do not redirect an in-flight Enter to that row without a new choice.
+    if(scopeChanged)view.lost=false;
+    else if(!view.busy&&view.selected&&!retained)view.lost=true;
     const firstAvailable=view.available[0];
     view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
     const token={};view.render=token;view.entries=entries;
@@ -242,6 +251,9 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       entry.button=button;item.append(button);results.append(item);
     }
     controls(view);
+    // Disabling the query or replacing a pressed result can move focus to
+    // the document body. Keep Escape in the dialog while the switch awaits.
+    if(view.busy&&isFocused()&&document.activeElement!==dismiss)dialog.focus({preventScroll:true});
     if(focused&&!view.busy&&isFocused())(retainedFocus?.button??query).focus({preventScroll:true});
     revealChoice();
   }
@@ -294,7 +306,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(!dialog.open)retire();
     if(!active){
       query.value=initialQuery;
-      active={selected:null,entries:[],busy:selecting!==null,error:null,text:query.value,filter:tabQuery(query.value)};
+      active={selected:null,lost:false,entries:[],busy:selecting!==null,error:null,text:query.value,filter:tabQuery(query.value)};
       setScope(active,expand);
     }
     if(!dialog.open)dialog.showModal();
@@ -311,17 +323,13 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     }
     active.text=query.value;
     active.filter=tabQuery(active.text);
-    active.selected=null;active.error=null;
+    active.selected=null;active.lost=false;active.error=null;
     render(active);
   }
-  // The picker can close before the key is released. Keep its repeats out of
-  // the newly focused terminal until that same physical key is lifted.
   document.addEventListener('keydown',event=>{
-    const key=physicalKey(event);
-    if(!event.repeat)heldActions.delete(key);
-    else if(heldActions.has(key))event.preventDefault();
+    if(heldActions.blocks(event))event.preventDefault();
   },true);
-  document.addEventListener('keyup',event=>heldActions.delete(physicalKey(event)),true);
+  document.addEventListener('keyup',heldActions.release,true);
   document.defaultView?.addEventListener('blur',()=>{
     windowFocused=false;heldActions.clear();
     if(active&&dialog.open)controls(active);
@@ -332,17 +340,34 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   });
   dialog.addEventListener('keydown',event=>{
     const view=active;
-    if(!isFocused()||!view||input.composing||event.defaultPrevented||event.isComposing||event.keyCode===229||
-       event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+    if(!isFocused()||!view)return;
+    if(input.composing||event.isComposing||event.keyCode===229){
+      heldActions.holdComposition(event);
+      return;
+    }
+    if(event.defaultPrevented||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
     if(event.key==='Escape'&&!event.ctrlKey){
       event.preventDefault();
-      if(!event.repeat){heldActions.add(physicalKey(event));close();}
+      if(!event.repeat){heldActions.hold(event);close();}
+      return;
+    }
+    const backTab=event.key==='ISOLeftTab'||event.key==='ISO_Left_Tab';
+    const tab=event.key==='Tab'||event.code==='Tab'||backTab;
+    if(tab&&!event.ctrlKey){
+      // Keep native focus order within the picker. At its edges WebKit
+      // can otherwise leave the document, disabling all live results.
+      const first=view.busy?dismiss:listPanes?tabs:query;
+      const reverse=event.shiftKey||backTab;
+      if(event.target===dialog||event.target===(reverse?first:dismiss)){
+        event.preventDefault();
+        (reverse?dismiss:first).focus();
+      }
       return;
     }
     if(view.busy||query.value!==view.text)return;
     let key=event.key;
     if(event.ctrlKey){
-      if((key==='Tab'||key==='ISOLeftTab'||key==='Unidentified'&&event.code==='Tab')&&listPanes){
+      if(tab&&listPanes){
         event.preventDefault();
         if(!event.repeat)changeScope(!view.panes);
         return;
@@ -382,8 +407,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
         view.entries.some(entry=>entry.button===event.target&&!entry.button.disabled);
       if(!useSelection&&!nativeButton)return;
       if(useSelection||event.repeat)event.preventDefault();
-      if(event.repeat||useSelection&&!view.selected)return;
-      heldActions.add(physicalKey(event));
+      if(event.repeat||useSelection&&(!view.selected||view.lost))return;
+      heldActions.hold(event);
       if(useSelection)void choose(view,view.selected,view.render);
     }
   });

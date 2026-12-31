@@ -291,6 +291,26 @@ test('canceling an IME candidate preserves the selected path and ignores a dupli
   assert.deepEqual(h.writes,['./a.rs:42']);
 });
 
+test('an IME Shift+Enter cannot copy when GTK resets repeat after the empty preedit fallback',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(),query=h.get('-query');
+  h.picker.open();h.reads[0](results);await tick();
+  h.filter('type:path');h.key('ArrowDown');
+  query.events.compositionstart();
+  h.key('Enter',{code:'Enter',shiftKey:true,isComposing:true});
+  h.release('Shift','ShiftLeft');
+  query.events.compositionend({data:''});
+  t.mock.timers.tick(240);
+  assert.equal(h.get('-all').disabled,false);
+  h.key('Enter',{code:'Enter',repeat:false});await tick();
+  assert.deepEqual(h.writes,[]);
+  assert.equal(h.get().open,true);
+  h.release('Enter','Enter');
+  h.key('Enter',{code:'Enter'});await tick();
+  assert.deepEqual(h.writes,['./a.rs:42']);
+  assert.equal(h.get().open,false);
+});
+
 test('Escape during IME cancellation leaves the search and dialog intact until a fresh press',async()=>{
   const h=harness(),query=h.get('-query'),dialog=h.get();
   function cancel(){

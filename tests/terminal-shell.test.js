@@ -127,6 +127,36 @@ test('palette waits out WebKit preedit and never runs a preview or the previous 
   assert.deepEqual(calls, ['中文']);
 });
 
+test('palette consumes the held IME Enter after GTK clears repeat on Shift release', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let opened = 0;
+  const ui = palette([{id:'session:new',label:'New shell',run:() => opened++}]);
+  ui.query.send('compositionstart');
+  ui.query.value = 'xin';
+  ui.query.send('input', {isComposing:true});
+  const commit = ui.press('Enter', {code:'Enter',shiftKey:true,isComposing:true,keyCode:229});
+  ui.query.send('keydown', commit);
+  ui.dialog.send('keydown', commit);
+  assert.equal(commit.defaultPrevented, undefined);
+  ui.release('Shift', {code:'ShiftLeft'});
+  ui.query.send('compositionend', {data:''});
+  ui.search('新建标签');
+  t.mock.timers.tick(200);
+
+  // The GTK fallback finished filtering, but the physical key is still down.
+  const held = ui.press('Enter', {code:'Enter',repeat:false});
+  assert.equal(held.defaultPrevented, true);
+  ui.dialog.send('keydown', held);
+  assert.equal(ui.dialog.open, true);
+  assert.equal(opened, 0);
+  ui.release('Enter', {code:'Enter'});
+  const fresh = ui.press('Enter', {code:'Enter'});
+  assert.equal(fresh.defaultPrevented, undefined);
+  ui.dialog.send('keydown', fresh);
+  assert.equal(opened, 1);
+  assert.equal(ui.dialog.open, false);
+});
+
 test('a palette privacy change removes old titles during composition and a close retires its fallback', async () => {
   let title = 'Old title';
   const ui = palette([], {sources:{'#':() => [{label:title, run:() => assert.fail('stale title')}]}});

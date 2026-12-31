@@ -1,7 +1,7 @@
 import {admittedRows,rowCell} from './channel-rows.js';
 import {CELL_CONCEALED} from './frames-v4.js';
 import {wrappedCopyEnd} from './terminal-selection.js';
-import {keyboardChord} from './shortcut-settings.js';
+import {createHeldKeys} from './shortcut-settings.js';
 import {pageIndex} from './list-page.js';
 import {endpointGroup,ipv4} from './quick-select-endpoint.js';
 
@@ -772,35 +772,16 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     query.value=type.value='';reset();owner=null;
     if(same)restore();
   });
-  // Closing the picker can restore PTY focus before the shortcut key is up.
-  // Like the palette, track each physical key across WebKitGTK modifier
-  // releases, which can reset repeat even while the key is still down.
-  const held=new Map();
-  const physical=event=>event.code&&event.code!=='Unidentified';
-  const pressCode=event=>physical(event)?event.code:'soft:'+event.key.toLowerCase();
-  function holdShortcut(event){
-    held.set(pressCode(event),{chord:keyboardChord(event),changed:false});
-  }
-  document.addEventListener('keyup',event=>{
-    if(!held.size)return;
-    held.delete(pressCode(event));
-    if(['Shift','Control','Alt','Meta'].includes(event.key)){
-      for(const press of held.values())press.changed=true;
-    }
-  },true);
+  const held=createHeldKeys();
+  const holdShortcut=held.hold;
+  document.addEventListener('keyup',held.release,true);
   document.addEventListener('keydown',event=>{
-    if(!held.size)return;
-    const code=pressCode(event),press=held.get(code);
-    if(!press)return;
-    if(press.chord!==keyboardChord(event))press.changed=true;
-    // A fresh press can recover a missed release. Soft keyboards without
-    // physical codes only suppress explicit repeats.
-    if(event.repeat||(physical(event)&&press.changed))event.preventDefault();
-    else held.delete(code);
+    if(held.blocks(event))event.preventDefault();
   },true);
-  document.defaultView?.addEventListener?.('blur',()=>held.clear());
+  document.defaultView?.addEventListener?.('blur',held.clear);
   dialog.addEventListener('keydown',event=>{
     if(composing||event.isComposing||event.keyCode===229){
+      held.holdComposition(event);
       // The search field can clear the committed filter before the dialog
       // receives a native cancel, including just after an empty GTK end.
       if(event.key==='Escape')event.preventDefault();
