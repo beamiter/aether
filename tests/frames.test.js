@@ -1728,6 +1728,52 @@ test('owned neutral background bands merge only adjacent complete spans with ide
  }
 });
 
+test('dense replacements join uneven bands only on a plain owned 1x grid',()=>{
+ const owner={session:'bands',epoch:1,frameVersion:CHANNEL_DENSE_VERSION};
+ const cols=64,lines=12;
+ function frame(revision,{edge='A',narrow=false,skip=false}={}){
+  const rows=Array.from({length:lines},(_,y)=>{
+   const start=y%2?0:2,end=y%2?(narrow?32:48):cols;
+   const cells=Array.from({length:cols},(_,x)=>
+    revision===2&&x>=start&&x<end&&!(skip&&y===4)?'Y':x===0?edge:'X');
+   const bytes=Buffer.from(cells.flatMap(text=>[255,255,255,17,34,51,0,1,text.length]));
+   return {columns:cols,wrapped:false,cell_bytes:bytes.toString('base64'),text:cells.join('')};
+  });
+  return acceptChannelFrame(null,JSON.stringify({kind:'snapshot',cols,rows,hyperlinks:[],
+   stamp:{version:CHANNEL_DENSE_VERSION,session:owner.session,epoch:'1',revision:String(revision),
+    layout:'1',resource_generation:'1',screen:'primary',cursor_row:0,cursor_col:0,
+    cursor_visible:false,cursor_shape:'block',pending_wrap:false}}),owner);
+ }
+ function render(owned,variant,scale=1) {
+  const surface=atlasModel(),{canvas,g}=surface,create=canvas.ownerDocument.createElement;
+  canvas.ownerDocument.createElement=()=>{
+   const source=create();
+   source.getContext().getImageData=()=>({data:new Uint8ClampedArray(source.words().buffer)});
+   return source;
+  };
+  const writes=[];
+  Object.assign(g,{direction:'ltr',textAlign:'start',
+   createImageData:(width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)}),
+   putImageData({width,data},dx,dy,x,y,w,h){
+    writes.push([dy,x,w,h]);
+    const pixels=new Uint32Array(data.buffer);
+    for(let j=y;j<y+h;j++)
+     surface.words().set(pixels.subarray(j*width+x,j*width+x+w),(dy+j)*canvas.width+dx+x);
+   }});
+  const options={cursorLayer:true,ownedOpaqueContext:owned,cursorLayerRevision:1};
+  for(const revision of [1,2])paint(canvas,frame(revision,variant),scale,undefined,options);
+  return {writes,words:surface.words()};
+ }
+ for(const [variant,scale,joins] of [[{},1,true],[{edge:'é'},1,false],[{narrow:true},1,false],
+                                    [{skip:true},1,false],[{},2,false]]) {
+  const ref=render(false,variant,scale),fast=render(true,variant,scale);
+  assert.ok(ref.writes.length>=lines-1);
+  assert.deepEqual(fast.words,ref.words);
+  if(joins)assert.ok(fast.writes.length<=2);
+  else assert.deepEqual(fast.writes,ref.writes);
+ }
+});
+
 test('dense atlas distinguishes colliding characters, concealment, colors and decorations',()=>{
  const owner={session:'glyphs',epoch:1,frameVersion:CHANNEL_DENSE_VERSION};
  // A and Ł share their low byte. Reuse A with one paint field changed at a time.

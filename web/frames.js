@@ -800,6 +800,39 @@ function cursorWidth(frame) {
   return frame.rows[frame.cursor_row][frame.cursor_col].width === 2 ? 2 : 1;
 }
 
+// Alternating long and wrapped lines can turn a dense replacement into
+// one putImageData per row. Join only consecutive, nearly full edits on
+// the owned grid. Always materialize and repaint the added cells too.
+function alignDenseDamage(damage,frame,canvas) {
+  const {cols,rows}=frame;
+  if (damage.length < 8 || damage.length*cols < GLYPH_ATLAS_MIN_DAMAGE) return;
+  let changed = 0, breaks = 0;
+  for (let i=0; i<damage.length; i++) {
+    const {y,first,last} = damage[i];
+    if (y !== damage[0].y+i || (last-first)*2 < cols ||
+        rows[y].length !== cols || rows[y].imageSlices?.length) return;
+    if (i && (first !== damage[i-1].first || last !== damage[i-1].last)) breaks++;
+    changed += last-first;
+  }
+  if (breaks*2 < damage.length || changed*4 < damage.length*cols*3) return;
+  const g = canvas.getContext('2d');
+  if (!cellBoundedCursorContext(g) || typeof g.putImageData !== 'function') return;
+  // Preserve existing native rendering of complex or decorated edges.
+  for (const {y,first,last} of damage) {
+    const row = rows[y];
+    for (let x=0; x<cols; ) {
+      if (x === first) { x = last; continue; }
+      const cell = rowCell(row,x++);
+      if (cell.width !== 1 || cell.style || cell.underline ||
+          cell.text.length !== 1 || cell.text.charCodeAt(0) > 126) return;
+    }
+  }
+  for (const span of damage) {
+    span.first = 0;
+    span.last = cols;
+  }
+}
+
 function appendCellDamage(damage, previous, frame, y, oldCursorRow, newCursorRow) {
   const before = previous.rows[y], after = frame.rows[y], cols = frame.cols;
   const oldCol = y === oldCursorRow ? previous.cursor_col : -1;
@@ -1141,6 +1174,9 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     }
   }
   const materializedRows = rows !== sourceFrame.rows && damage.length > 0;
+  if (materializedRows && canPaintCells && !move && !playback && mergeBackgrounds &&
+      cursorLayer && options?.ownedOpaqueContext === true && scale === 1)
+    alignDenseDamage(damage,frame,canvas);
   if (materializedRows) {
     // Drawing helpers read only damaged spans, including complete wide pairs.
     // Reuse a transient row array and clear touched entries in finally so no
