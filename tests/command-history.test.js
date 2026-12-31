@@ -9,7 +9,10 @@ test('history fuzzy matching scans the full command and handles Unicode case fol
 });
 function element() {
   return {handlers: {}, attributes: {}, children: [], value: '', options: [], textContent: '',
-    addEventListener(name, fn) { this.handlers[name] = fn; },
+    addEventListener(name, fn) {
+      const prior = this.handlers[name];
+      this.handlers[name] = prior ? event => { prior(event); return fn(event); } : fn;
+    },
     setAttribute(name, value) { this.attributes[name] = value; },
     replaceChildren(...children) { this.children = children; this.options = [...children]; },
     append(...children) { this.children.push(...children); this.options.push(...children); },
@@ -793,6 +796,46 @@ test('a catalog arriving during preedit stays inert and canceling a later candid
   assert.deepEqual(visible(h), []);
 });
 
+test('input-only IME commits reopen history actions on the committed query', async () => {
+  const h = setup(async () => history([row, {...row, id:8, command:'echo 中文'}]));
+  h.picker.open(); await tick();
+  const query = h.control('query'), submit = h.control('form button[type="submit"]');
+  query.value = 'zhong';
+  query.handlers.input({isComposing:true});
+  assert(submit.disabled);
+  h.control('form').handlers.submit({preventDefault() {}});
+  query.value = '中';
+  query.handlers.input({isComposing:false});
+  assert.equal(submit.disabled, false);
+  assert.deepEqual(visible(h), ['command-history-meta-8']);
+  assert.equal(h.insertions.length, 0);
+  h.control('form').handlers.submit({preventDefault() {}});
+  assert.equal(h.insertions[0].selection.recordId, 8);
+});
+
+test('an empty GTK end followed by a composing insert or focus loss cannot leave history inert', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = setup(async () => history([row, {...row, id:8, command:'echo 中文'}]));
+  h.picker.open(); await tick();
+  const query = h.control('query'), list = h.control('results');
+  query.handlers.compositionstart();
+  query.handlers.compositionend({data:''});
+  query.value = '中文';
+  query.handlers.input({isComposing:true});
+  t.mock.timers.tick(179);
+  assert.equal(list.attributes['aria-busy'], 'true');
+  query.handlers.keyup({isComposing:false});
+  assert.deepEqual(visible(h), ['command-history-meta-8']);
+  assert.equal(list.attributes['aria-busy'], 'false');
+  query.handlers.compositionstart();
+  query.value = 'printf';
+  query.handlers.blur();
+  t.mock.timers.tick(180);
+  assert.deepEqual(visible(h), ['command-history-meta-7']);
+  assert.equal(list.attributes['aria-busy'], 'false');
+  assert.equal(h.insertions.length, 0);
+});
+
 test('preview shows the native command and directory intact and copy never inserts or submits', async () => {
   const command = '  printf ' + '🧪文'.repeat(480) + ' <b>tail</b>  ';
   const cwd = '/' + 'Long path/'.repeat(75) + '目录';
@@ -891,6 +934,32 @@ test('a late copy receipt cannot label a different command or cross a retired pr
   assert.equal(h.control('location').textContent, '');
   assert.equal(h.control('status').textContent, '');
   assert.deepEqual(copied, ['echo 1','echo 2','echo 2']);
+  assert.equal(h.insertions.length, 0);
+});
+
+test('leaving a preview during command copy restores directory copy for the current row', async () => {
+  let resolve;
+  const copied = [];
+  const h = setup(async () => history([row, {...row, id:8, cwd:'/项目'}]), {
+    copy: text => { copied.push(text); return new Promise(done => { resolve = done; }); },
+  });
+  h.picker.open(); await tick();
+  h.key('F4');
+  const pending = h.control('copy').handlers.click();
+  h.key('Escape');
+  h.key('ArrowDown');
+  const directory = h.control('copy-directory');
+  assert(directory.disabled);
+  resolve(); await pending;
+  assert.equal(directory.disabled, false);
+  assert(h.control('copy').disabled);
+  assert.match(h.control('status').textContent, /2 matching commands/);
+  const next = directory.handlers.click();
+  resolve(); await next;
+  assert.deepEqual(copied, [row.command, '/项目']);
+  assert.match(h.control('status').textContent, /Directory copied/);
+  h.key('ArrowUp');
+  assert.match(h.control('status').textContent, /2 matching commands/);
   assert.equal(h.insertions.length, 0);
 });
 
@@ -1042,6 +1111,7 @@ test('directory copy rejects unsafe paths and private sources, and late receipts
   h.picker.open();await tick();
   const pending=h.control('copy-directory').handlers.click();
   h.key('ArrowDown');h.key('ArrowDown');
+  assert.match(h.control('status').textContent,/2 matching commands/);
   reject(Error('old copy failure'));await pending;
   assert.doesNotMatch(h.control('status').textContent,/old copy failure/);
   assert.deepEqual(copies,['/a']);
