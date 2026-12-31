@@ -34,7 +34,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const quietMs = 700;
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
-  let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = false;
+  let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = null;
   let expandAt = null;
   let saving = false, notice = '', enabledListeners = null;
   const active = () => settings && !document.hidden && document.hasFocus() ? getOwner() : null;
@@ -72,7 +72,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     return true;
   }
   function obscured() {
-    return pointer || protectedInput() || !document.getSelection().isCollapsed || modal();
+    const selecting = pointer && (pointer.dragging || now() >= retreatUntil);
+    return selecting || protectedInput() || !document.getSelection().isCollapsed || modal();
   }
   function protectedNow() {
     return now() < retreatUntil || obscured();
@@ -158,7 +159,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (next === target) return false;
     version++;
     target = next;last = intent = null;stamp = notice = '';
-    inputPending = pointer = false;lastInput = -Infinity;retreatUntil = 0;expandAt = null;
+    inputPending = false;pointer = null;lastInput = -Infinity;retreatUntil = 0;expandAt = null;
     stopTimer();hide();
     if (inspector.open) inspector.close();
     pending = true;
@@ -216,17 +217,26 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     lastInput = now();inputPending = true;
     if (event.type === 'pointerdown') {
       if (full.contains(event.target) || compact.contains(event.target)) return;
-      pointer = true;
+      pointer = {id:event.pointerId, x:event.clientX, y:event.clientY,
+        dragging:event.button !== 0 || event.altKey || event.shiftKey};
     }
     retreatUntil = now() + quietMs;
-    // A key press only freezes the current pose. Toggling hidden on every
-    // pause between keystrokes made both the character and status bar jump.
-    if (event.type !== 'keydown' || obscured()) hide();
+    // Freeze on ordinary typing and short clicks. Taking the compact
+    // glyph out of the status bar for each click makes its text jump.
+    if (event.type === 'compositionstart' || event.type === 'paste' || obscured()) hide();
     schedule(quietMs + 30);
   }
-  function release() {
-    if (!pointer) return;
-    pointer = false;refresh();
+  function move(event) {
+    if (!pointer || pointer.dragging || event.pointerId !== pointer.id) return;
+    // Match the canvas selection threshold. Native selections also notify
+    // us directly, even before the pointer has crossed three pixels.
+    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 3) return;
+    pointer.dragging = true;
+    hide();
+  }
+  function release(event) {
+    if (!pointer || event.pointerId !== pointer.id) return;
+    pointer = null;refresh();
   }
   function layout() {
     if (!settings) return;
@@ -244,6 +254,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       if (target && protectedInput()) retreatUntil = now() + quietMs;
       refresh();
     }, options);
+    document.addEventListener('pointermove', move, {...options, passive:true});
     for (const name of ['pointerup','pointercancel']) document.addEventListener(name, release, options);
     for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','close'])
       document.addEventListener(name, refresh, options);

@@ -94,7 +94,7 @@ async function companion(t, expanded = true) {
   });
   organism.configure({enabled:true, expanded, care:false});
   await flush();
-  const fire = type => handlers[type]({type,isTrusted:true});
+  const fire = (type, props = {}) => handlers[type]({type,isTrusted:true,...props});
   const panelVisible = (id,visible) => {
     const target = find(id);
     state.busy = visible;
@@ -133,6 +133,48 @@ for (const expanded of [true,false]) test('typing freezes the visible '+(expande
   pose.click();
   assert.equal(find('#organism-inspector').open,true);
   assert.equal(find('#organism-description').textContent,'Idle');
+});
+
+for (const expanded of [true,false]) test('short clicks keep the '+(expanded?'body':'glyph')+' still while drags and holds retreat',async t=>{
+  const {full,compact,fire,flush,tick,state,requests} = await companion(t,expanded);
+  const pose = expanded ? full : compact;
+  const mouse = {button:0,pointerId:3,clientX:50,clientY:40};
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  fire('selectionchange');
+  fire('pointerdown',mouse);
+  assert(!pose.hidden);
+  pending.resolve();
+  await flush();
+  for (let i=0;i<3;i++) {
+    if (i) fire('pointerdown',mouse);
+    fire('pointermove',{...mouse,clientX:52});
+    fire('selectionchange');
+    await tick(80);
+    fire('pointerup',mouse);
+    await tick(240);
+    assert(!pose.hidden);
+    assert.equal(pose.textContent,'frame 1');
+  }
+  await tick(500);
+  assert.equal(requests.at(-1).input,true);
+  assert(!pose.hidden);
+  fire('pointerdown',mouse);
+  fire('pointermove',{...mouse,clientY:43});
+  assert(full.hidden && compact.hidden);
+  await tick(900);
+  assert(full.hidden && compact.hidden);
+  fire('pointerup',mouse);
+  await flush();
+  assert(!pose.hidden);
+  fire('pointerdown',mouse);
+  await tick(800);
+  assert(full.hidden && compact.hidden);
+  fire('pointercancel',mouse);
+  await flush();
+  assert(!pose.hidden);
+  fire('pointerdown',{...mouse,altKey:true});
+  assert(full.hidden && compact.hidden);
 });
 
 for (const expanded of [true,false]) test('long IME phrases keep the '+(expanded?'body':'glyph')+' hidden between commits',async t=>{
