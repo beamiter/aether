@@ -1331,45 +1331,93 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #workspace-preferences-status {grid-column: 1 / -1; margin: 0;}
 #workspace-preferences-status:empty {display: none;}
 #ui-font-size {width: 5rem;}
+/* Keep the search, its state filter and the close button in view. The
+   list and editor each own their scroll, even at a large interface size. */
 #shortcut-settings[open] {
   display: flex;
   flex-direction: column;
-  width: min(42rem, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  gap: 8px;
+  top: min(5vh, 40px);
+  width: min(50rem, 860px, 100vw - 24px);
+  container: shortcuts / inline-size;
+  max-width: none;
+  max-height: 90vh;
 }
-.shortcut-heading {display: flex; align-items: center; justify-content: space-between; gap: 8px;}
+.shortcut-heading, #shortcut-settings-title, #shortcut-back, .shortcut-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shortcut-heading, .shortcut-info {justify-content: space-between;}
 #shortcut-settings h2, .shortcut-heading form {margin: 0;}
-#shortcut-settings-path {user-select: text;}
-#shortcut-settings-status {color: var(--warning); max-height: 5em; overflow: auto;}
-#shortcut-browser {display: flex; flex-direction: column; min-height: min-content;}
-#shortcut-tools, .shortcut-controls {display: flex; flex-wrap: wrap; gap: 6px; align-items: center;}
-#shortcut-filter {min-width: 0; flex: 1 1 12rem;}
+#shortcut-settings h2 {font-size: 1.15rem; text-transform: none; letter-spacing: normal; color: inherit;}
+#shortcut-settings-title .ui-icon {width: 1.15em; height: 1.15em; color: var(--accent);}
+.shortcut-heading button {display: grid; place-items: center; padding: 7px;}
+.shortcut-heading button:not(:hover), #shortcut-back:not(:hover) {color: var(--muted); border-color: transparent; background: transparent;}
+#shortcut-settings-path {
+  align-self: start;
+  max-width: 100%;
+  max-height: 3.2em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: max(12px, .79rem);
+}
+#shortcut-settings-status {color: var(--warning); max-height: min(5em, 14vh); overflow: auto;}
+#shortcut-settings > :is(header, code, p), #shortcut-tools, .shortcut-info {flex: none;}
+#shortcut-settings > p, #shortcut-settings #shortcut-results {margin: 0;}
+#shortcut-browser {display: flex; flex-direction: column; gap: 8px; min-height: 0;}
+#shortcut-tools, .shortcut-controls {display: flex; gap: 6px; align-items: center;}
+.shortcut-controls {flex-wrap: wrap;}
+#shortcut-tools label {position: relative; min-width: 0;}
+#shortcut-tools label .ui-icon {position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none;}
+#shortcut-filter {min-width: 0; width: 100%; padding-left: 32px; text-overflow: ellipsis;}
 #shortcut-settings [aria-pressed=true] {color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft);}
-#shortcut-settings-list {min-height: 5rem; margin: 0; overflow-wrap: anywhere;}
-#shortcut-settings-list li {display: grid; grid-template-columns: minmax(0,1fr) auto; row-gap: 2px;}
-#shortcut-settings-list li:focus-within {background: var(--accent-soft);}
+#shortcut-settings-list, #shortcut-editor {overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;}
+#shortcut-settings-list {min-height: min(5rem, 16vh); max-height: 56vh; margin: 0;}
+#shortcut-settings-list li {display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 12px; padding: 8px;}
+#shortcut-settings-list li:focus-within {background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent);}
 #shortcut-settings-list button {grid-column: 2; grid-row: 1 / 3;}
 #shortcut-settings-list code {grid-column: 1; justify-self: start; color: var(--muted); padding: 0; border: 0; background: none;}
 #shortcut-settings-list small {display: block; color: var(--muted);}
-#shortcut-settings #shortcut-results {color: var(--muted); font-variant-numeric: tabular-nums;}
-#shortcut-editor {overflow: auto; min-height: 6rem; overflow-wrap: anywhere; padding: 4px;}
-#shortcut-action {font-size: 1.14rem; margin: 12px 0 0;}
+.shortcut-info {color: var(--muted); font-variant-numeric: tabular-nums; font-size: .92rem;}
+.shortcut-info span {white-space: nowrap;}
+#shortcut-browser:has([aria-pressed=true], #shortcut-settings-list:empty) .shortcut-info span {display: none;}
+#shortcut-editor {min-height: min(6rem, 22vh); padding: 4px; scroll-padding-block: 8px;}
+#shortcut-back {padding: 5px 6px;}
+#shortcut-action {font-size: 1.14rem; margin: 8px 0 0;}
 .shortcut-controls label {display: flex; align-items: center; gap: 5px; white-space: nowrap;}
 #shortcut-key {flex: 1 1 10rem; min-width: 0; max-width: 100%;}
 #shortcut-conflict[data-warning=true] {color: var(--warning);}
 #shortcut-preview {flex: 1 1 14rem; min-width: 0; min-height: 1.5em; padding: 8px; user-select: text;}
-#shortcut-copy:enabled {background: var(--active-bg); color: var(--active-text);}
+#shortcut-copy:enabled {background: var(--accent); color: var(--accent-ink);}
 #shortcut-feedback:empty {display: none;}
-@media (max-width: 420px) {
-  #shortcut-key {flex-basis: 100%;}
-  #shortcut-preview {flex-basis: 100%;}
-}
-@media (max-width: 480px), (max-height: 580px) {
-  #shortcut-settings[open] {top: 2vh; max-height: 96vh; padding: 10px;}
-  #shortcut-settings :is(input,button) {padding: 5px 7px;}
-  #shortcut-scope {padding-block: 5px; padding-inline-start: 7px;}
-  #shortcut-settings-list {min-height: 4rem;}
+@media (max-width: 620px), (max-height: 560px) {
+  #shortcut-settings[open] {top: 2vh; max-height: 96vh; padding: 10px; gap: 6px;}
+  #shortcut-browser {gap: 6px;}
+  #shortcut-settings button {padding: 5px 7px;}
+  #shortcut-settings :is(select,input) {padding-block: 5px;}
+  #shortcut-settings-list li {padding: 6px; column-gap: 6px;}
   #shortcut-settings p {margin: 3px 0;}
+}
+/* Keep editor actions clear of a second click on Configure. */
+@container shortcuts (width >= 35rem) {
+  .shortcut-controls {margin-right: 8rem;}
+}
+@container shortcuts (width < 35rem) {
+  #shortcut-tools {display: grid; grid-template-columns: 1fr 1fr;}
+  #shortcut-tools label {grid-column: 1 / -1;}
+  #shortcut-scope {min-width: 0; padding-inline-start: 7px;}
+  .shortcut-info span {display: none;}
+  #shortcut-key, #shortcut-preview {flex-basis: 100%;}
+  #shortcut-settings-title .ui-icon {display: none;}
+  #shortcut-settings h2 {font-size: 1.03rem;}
+  #shortcut-editor .shortcut-controls {gap: 6px 12px;}
 }
 .settings-links {margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle);}
 

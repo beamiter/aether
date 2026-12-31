@@ -127,7 +127,7 @@ Codex CLI 在主屏内运行时（例如 `codex --no-alt-screen`），向上滚�
 
 打开 **Shortcuts** 可查找动作名和当前快捷键。`--check-config`、`--doctor` 和备份恢复都会校验动作名与保留的粘贴键。实时重载会跳过错误条目，恢复无效备份时会保留原配置。[动作别名表](../README.md#shortcut-overrides) 列出了命令面板、AI 对话、历史、工作流及折叠操作的兼容写法。
 
-点 **Find by key** 后按组合键可查当前归属。用 ↑、↓ 或 `Ctrl+P`、`Ctrl+N` 浏览结果，Page Up、Page Down 翻页，`Ctrl+F` 返回筛选框。按 Enter 或点 **Configure**，选择当前键、默认键，或用 **Record key** 录入新组合。预览会提示哪个动作将失去该键。勾选 **Unbind** 可生成解绑条目。若重载时绑定已变更，需重新选键。Esc 取消录制或返回列表。
+点 **Find by key** 后按组合键可查当前归属。用 ↑、↓ 或 `Ctrl+P`、`Ctrl+N` 浏览结果，Page Up、Page Down 翻页，`Ctrl+F` 返回筛选框。在结果中按 Enter 或点 **Configure**，选择当前键、默认键，或用 **Record key** 录入新组合。预览会提示哪个动作将失去该键。勾选 **Unbind** 可生成解绑条目。若重载时绑定已变更，需重新选键。按 Esc 取消录制。在编辑页按 Esc 会回到筛选列表中的原操作。
 
 **Copy entry** 只复制一行 TOML。将它粘贴到面板所示的 `keybindings.toml` 中，替换同一按键的旧条目（包括别名），保存后自动重载。
 

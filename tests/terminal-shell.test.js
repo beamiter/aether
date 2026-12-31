@@ -1248,6 +1248,123 @@ test('lookup cannot re-arm on a held Enter after GTK loses the repeat flag', () 
   assert.equal(ui.press('Enter',{code:'Enter'}).defaultPrevented,undefined);
 });
 
+test('Tab stays in shortcut settings with a result, no results and changing draft controls', async () => {
+  const ui = shortcutPanel({invoke: async () => ({bindings:[], diagnostics:[]})});
+  await ui.reload();
+  const dialog = ui.get('settings'), close = ui.get('settings form button');
+  const press = (target, extra) => dialog.send('keydown', {target, key:'Tab', ...extra});
+  function check(last) {
+    assert.equal(press(last, {ctrlKey:true}).defaultPrevented, undefined);
+    assert.equal(press(last).defaultPrevented, true);
+    assert.equal(ui.doc.activeElement, close);
+    assert.equal(press(close, {key:'ISOLeftTab'}).defaultPrevented, true);
+    assert.equal(ui.doc.activeElement, last);
+  }
+  const selected = ui.get('settings-list').children.at(-1).children[2];
+  selected.focus();
+  check(selected);
+  ui.search('no matches');
+  check(ui.lookup);
+  ui.search('');
+  configure(ui, 'session:new');
+  check(ui.get('record'));
+  ui.get('back').click();
+  configure(ui, 'session:next');
+  check(ui.get('copy'));
+  ui.get('record').click();
+  assert.equal(press(ui.get('record')).defaultPrevented, true);
+  assert.equal(ui.doc.activeElement, close);
+});
+
+test('a settings reload preserves the chosen Tab stop while focus is on Find by key', async () => {
+  let bindings = [];
+  const ui = shortcutPanel({invoke:async () => ({bindings, diagnostics:[]})});
+  await ui.reload();
+  const list = ui.get('settings-list');
+  list.children.at(-1).children[2].focus();
+  ui.lookup.focus();
+  bindings = [{key:'f1', display:'F1', action:'session:new'}];
+  await ui.reload();
+  assert.equal(ui.doc.activeElement, ui.lookup);
+  assert.equal(list.children.at(-1).children[2].tabIndex, 0);
+  assert.equal(list.children[0].children[2].tabIndex, -1);
+});
+
+test('a held Escape leaves only the shortcut draft and never reaches the restored terminal', () => {
+  const ui = shortcutPanel(), dialog = ui.get('settings');
+  configure(ui, 'session:new');
+  const escape = {key:'Escape', code:'Escape'};
+  dialog.send('keydown', {target:ui.get('record'), ...escape});
+  dialog.send('cancel');
+  assert.equal(ui.get('editor').hidden, true);
+  assert.equal(ui.doc.send('keydown', {...escape, repeat:true}).defaultPrevented, true);
+  ui.doc.send('keyup', {...escape});
+  for (const key of ['Escape', 'Enter']) {
+    ui.open();
+    const event = {key, code:key};
+    dialog.send('keydown', {target:ui.get('settings form button'), ...event});
+    dialog.close();
+    dialog.send('close');
+    assert.equal(ui.doc.send('keydown', {...event, repeat:true}).defaultPrevented, true);
+    ui.doc.send('keyup', {...event});
+    assert.equal(ui.doc.send('keydown', {...event}).defaultPrevented, undefined);
+  }
+});
+
+test('IME keys cannot clear the shortcut query or open a draft on a GTK modifier release', () => {
+  for (const key of ['Escape', 'Enter']) for (const defaultPrevented of [false, true]) {
+    const ui = shortcutPanel(), dialog = ui.get('settings');
+    ui.search('tab');
+    ui.filter.send('compositionstart');
+    dialog.send('keydown', {key:'Process', code:key, target:ui.filter, isComposing:true, shiftKey:true, defaultPrevented});
+    ui.filter.send('compositionend', {data:''});
+    assert.equal(dialog.send('cancel').defaultPrevented, true);
+    ui.filter.send('keyup', {key:'Shift'});
+    ui.doc.send('keyup', {key:'Shift', code:'ShiftLeft'});
+    const event = {key, code:key, target:ui.filter, repeat:false};
+    assert.equal(ui.doc.send('keydown', {...event}).defaultPrevented, true);
+    ui.doc.send('keyup', {...event});
+    assert.equal(ui.doc.send('keydown', {...event}).defaultPrevented, undefined);
+  }
+});
+
+test('canceling a shortcut recording protects the draft until Escape comes back up', () => {
+  const ui = shortcutPanel(), dialog = ui.get('settings'), record = ui.get('record');
+  configure(ui, 'session:new');
+  record.click();
+  const escape = {key:'Escape', code:'Escape', target:record};
+  const canceled = dialog.send('keydown', {...escape, defaultPrevented:true, shiftKey:true});
+  record.send('keydown', canceled);
+  assert.equal(record.getAttribute('aria-pressed'), 'false');
+  ui.doc.send('keyup', {key:'Shift', code:'ShiftLeft'});
+  assert.equal(ui.doc.send('keydown', {...escape, repeat:false}).defaultPrevented, true);
+  assert.equal(ui.get('editor').hidden, false);
+  ui.doc.send('keyup', {...escape});
+  assert.equal(ui.doc.send('keydown', {...escape}).defaultPrevented, undefined);
+});
+
+test('holding Enter to arm a shortcut capture keeps it ready for the next key', () => {
+  const ui = shortcutPanel(), dialog = ui.get('settings');
+  for (const button of [ui.lookup, ui.get('record')]) {
+    if (button !== ui.lookup) configure(ui, 'session:new');
+    button.focus();
+    const event = {key:'Enter', code:'Enter', target:button};
+    dialog.send('keydown', {...event});
+    button.click();
+    const repeat = dialog.send('keydown', {...event, repeat:true});
+    button.send('keydown', repeat);
+    assert.equal(button.getAttribute('aria-pressed'), 'true');
+    dialog.send('keyup', {...event});
+    ui.doc.send('keyup', {...event});
+    button.send('keydown', {key:'F8', code:'F8'});
+    assert.equal(button.getAttribute('aria-pressed'), 'false');
+    if (button === ui.lookup) {
+      assert.equal(ui.filter.value, 'f8');
+      ui.search('');
+    } else assert.equal(ui.get('preview').textContent, '"f8" = "session:new"');
+  }
+});
+
 test('shortcut results page by visible height and returning from a draft restores focus', () => {
   const ui = shortcutPanel(), dialog = ui.get('settings'), list = ui.get('settings-list');
   const buttons = list.children.map(row => row.children[2]);
@@ -1308,8 +1425,10 @@ test('removing the last binding during Unbind requires a new choice before copyi
   configure(ui, 'session:new');
   ui.get('unbind').checked = true;
   ui.get('unbind').send('change');
+  ui.get('copy').focus();
   bindings = [];
   await ui.reload();
+  assert.equal(ui.doc.activeElement, ui.get('record'));
   ui.get('copy').click();
   assert.equal(copies, 0);
   assert.equal(ui.get('preview').textContent, '');

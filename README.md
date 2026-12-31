@@ -280,7 +280,9 @@ Choose **Configure** or press Enter on a result. Pick an active or default
 key, or choose **Record key** and press a new combination. The preview
 identifies any action that would lose the key. Check **Unbind** to remove
 an active binding. If that binding changes during a reload, select a key
-again before copying. Escape cancels recording or returns to the results.
+again before copying. Press Esc to stop recording. From the editor, Esc
+returns to the same action in the filtered list. Tab and Shift+Tab cycle
+through the dialog controls.
 
 **Copy entry** copies one TOML line. Paste it into your configuration file,
 replacing any existing entry for the same key, including alternate spellings.

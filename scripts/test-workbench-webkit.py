@@ -1412,6 +1412,16 @@ def exercise_shortcuts(driver, env):
         document.querySelector('#shortcut-unbind').disabled &&
         !document.querySelector('#command-palette').open
     """, "recording F7 did not preview its existing owner and the proposed shortcut")
+    driver.keys("\ue00c")
+    check(driver, """
+        document.querySelector('#shortcut-settings').open &&
+        document.querySelector('#shortcut-editor').hidden &&
+        !!document.querySelector('#shortcut-settings-list button:focus') &&
+        document.querySelector('#shortcut-filter').value === 'ui:command_palette'
+    """, "Escape did not restore the filtered action after recording")
+    driver.keys("\ue004")
+    check(driver, "document.activeElement === document.querySelector('#shortcut-settings form button')",
+          "Tab left shortcut settings from the selected action")
     driver.click("#shortcut-settings form button")
     driver.type("#ime-input", "\ue038")  # F8
     check(driver, "document.querySelector('#command-palette').open", "the palette alias did not run")

@@ -70,6 +70,7 @@ export function shortcutBindings(actions, overrides = []) {
 export function installShortcutSettings(document, invoke, commandPalette) {
   const dialog = document.querySelector('#shortcut-settings');
   const open = document.querySelector('#shortcut-settings-open');
+  const dismiss = document.querySelector('#shortcut-settings form button');
   const list = document.querySelector('#shortcut-settings-list');
   const filter = document.querySelector('#shortcut-filter');
   const scope = document.querySelector('#shortcut-scope');
@@ -138,6 +139,7 @@ export function installShortcutSettings(document, invoke, commandPalette) {
 
   function render(refresh = false) {
     const focused = matches.find(item => item.button === document.activeElement);
+    const selected = refresh && matches.find(item => item.button === currentButton);
     const scroll = list.scrollTop;
     if (refresh) {
       rows = commandPalette.shortcuts({details:true});
@@ -154,7 +156,10 @@ export function installShortcutSettings(document, invoke, commandPalette) {
       if (exact) return chords.includes(exact);
       return terms.every(word => search.includes(word));
     }).map(resultFor);
-    tabStop(matches[0]?.button);
+    // A background reload may arrive between Shift+Tab to Find by key and
+    // Tab back to Configure. Only a new search should reset the list stop.
+    const retained = selected && matches.find(item => item.row.id === selected.row.id);
+    tabStop((retained || matches[0])?.button);
     list.replaceChildren(...matches.map(item => item.entry));
     list.scrollTop = refresh ? scroll : 0;
     if (focused) focusAction(focused.row.id);
@@ -193,6 +198,10 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     if (invoke) return pending ??= readSettings().finally(() => { pending = null; });
   }
 
+  const reverseTab = event => event.key === 'ISOLeftTab' || event.key === 'ISO_Left_Tab';
+  const plainTab = event => !event.ctrlKey && !event.altKey && !event.metaKey &&
+    (event.code === 'Tab' || event.key === 'Tab' || reverseTab(event));
+
   // Capture only on the focused, explicitly armed button. GTK may reset
   // repeat before the last modifier and the main key have both gone up.
   function capture(button, accept, describe) {
@@ -222,12 +231,16 @@ export function installShortcutSettings(document, invoke, commandPalette) {
       const physical = event.code || event.key;
       if (held === physical && (event.repeat || event.code)) return event.preventDefault();
       if (!armed) return;
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      if (event.isComposing || event.keyCode === 229 ||
           event.getModifierState?.('AltGraph') || (event.key === 'Unidentified' && event.code !== 'Tab') ||
           ['Dead', 'Process', 'AltGraph'].includes(event.key)) return cancel();
+      if (event.defaultPrevented) {
+        // Enter may still be repeating after activating the button.
+        if (event.key === 'Enter' && (event.repeat || event.code === activation)) return;
+        return cancel();
+      }
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-      if ((event.code === 'Tab' || event.key === 'Tab' || event.key === 'ISOLeftTab') &&
-          !event.ctrlKey && !event.altKey && !event.metaKey) return cancel();
+      if (plainTab(event)) return cancel();
       event.preventDefault();
       if (event.repeat) return;
       held = physical;
@@ -252,12 +265,30 @@ export function installShortcutSettings(document, invoke, commandPalette) {
   win.addEventListener('blur', cancelCapture);
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancelCapture(); });
   dialog.addEventListener('keydown', event => {
+    // A native dialog can hand focus back to the PTY before keyup.
+    // Track the first press even if the IME consumed it as Process.
+    if (event.key === 'Escape' || event.key === 'Enter' ||
+        ['Escape', 'Enter', 'NumpadEnter'].includes(event.code)) {
+      if (event.repeat) return event.preventDefault();
+      commandPalette.holdKey(event);
+    }
+    if (event.defaultPrevented) return;
     if (event.key === 'Enter' && event.code) {
-      if (activation === event.code || event.repeat) return event.preventDefault();
+      if (activation === event.code) return event.preventDefault();
       activation = event.code;
     }
-    if (draft.active || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        input.composing || event.altKey || event.metaKey || event.shiftKey || finder.active) return;
+    if (event.isComposing || event.keyCode === 229 || input.composing) return;
+    if (plainTab(event)) {
+      // Preserve native traversal between controls, wrapping only the edges.
+      const last = draft.active ? draft.lastControl : currentButton ?? lookup;
+      const reverse = event.shiftKey || reverseTab(event);
+      if (event.target === (reverse ? dismiss : last)) {
+        event.preventDefault();
+        (reverse ? last : dismiss).focus();
+      }
+      return;
+    }
+    if (draft.active || event.altKey || event.metaKey || event.shiftKey || finder.active) return;
     const {key, ctrlKey, target} = event;
     if (ctrlKey && key.toLowerCase() === 'f') {
       event.preventDefault();
@@ -298,6 +329,7 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     list.replaceChildren();
   }
   dialog.addEventListener('cancel', event => {
+    if (input.composing) return event.preventDefault();
     if (draft.active) {
       event.preventDefault();
       draft.close();

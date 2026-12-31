@@ -2759,14 +2759,17 @@
 </dialog>
 <dialog id="shortcut-settings" aria-labelledby="shortcut-settings-title">
   <header class="shortcut-heading">
-    <h2 id="shortcut-settings-title">Keyboard shortcuts</h2>
-    <form method="dialog"><button type="submit">Close</button></form>
+    <h2 id="shortcut-settings-title"><svg class="ui-icon" aria-hidden="true"><use href="#icon-keyboard"></use></svg>Keyboard shortcuts</h2>
+    <form method="dialog"><button type="submit" title="Close shortcuts" aria-label="Close shortcuts"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button></form>
   </header>
-  <p><code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code></p>
+  <code id="shortcut-settings-path">~/.config/aether/keybindings.toml</code>
   <p id="shortcut-settings-status" role="status"></p>
   <div id="shortcut-browser">
     <div id="shortcut-tools">
-      <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" aria-controls="shortcut-settings-list" aria-keyshortcuts="Control+F Control+N Control+P" placeholder="Filter by action or key…" maxlength="512" autofocus autocomplete="off" spellcheck="false">
+      <label>
+        <svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
+        <input id="shortcut-filter" type="search" aria-label="Filter shortcuts" aria-controls="shortcut-settings-list" aria-keyshortcuts="Control+F Control+N Control+P" placeholder="Filter by action or key…" maxlength="512" autofocus autocomplete="off" spellcheck="false">
+      </label>
       <select id="shortcut-scope" aria-label="Shortcut state" aria-controls="shortcut-settings-list">
         <option value="all">All actions</option>
         <option value="bound">Bound</option>
@@ -2775,11 +2778,14 @@
       </select>
       <button type="button" id="shortcut-lookup" aria-pressed="false" aria-controls="shortcut-settings-list" title="Press a shortcut to find its action. Escape cancels.">Find by key</button>
     </div>
-    <p id="shortcut-results" role="status"></p>
+    <div class="shortcut-info">
+      <p id="shortcut-results" role="status"></p>
+      <span>↑ ↓ Browse · Enter Configure · Ctrl+F Filter</span>
+    </div>
     <ul id="shortcut-settings-list" aria-label="Actions and active shortcuts"></ul>
   </div>
   <section id="shortcut-editor" aria-labelledby="shortcut-action" hidden>
-    <button id="shortcut-back" type="button" aria-keyshortcuts="Escape">← All shortcuts</button>
+    <button id="shortcut-back" type="button" aria-keyshortcuts="Escape" title="Return to all shortcuts (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg>All shortcuts</button>
     <h3 id="shortcut-action"></h3>
     <p id="shortcut-bindings"></p>
     <div class="shortcut-controls">
@@ -2793,7 +2799,7 @@
       <button type="button" id="shortcut-copy" disabled>Copy entry</button>
     </div>
     <p id="shortcut-feedback" role="status"></p>
-    <p>Add this line to your file, replacing any entry for the same key. Aether reloads saved changes automatically.</p>
+    <p>Add this line to your configuration file. Replace any entry for the same key. Aether reloads the file when you save.</p>
   </section>
 </dialog>
 <script type="module" src="app.js"></script>

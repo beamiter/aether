@@ -110,7 +110,11 @@ export function installShortcutDraft(document, invoke, {capture, reserved, onBac
     }
     rows = all;
     row = action;
+    const focused = document.activeElement;
     render();
+    // A live edit can disable the focused Unbind, Copy or key selector.
+    // Keep keyboard input in the draft, on an available way to recover.
+    if ([unbind, copy, key].includes(focused) && focused.disabled) (key.disabled ? record : key).focus();
   }
   function close(restore = true) {
     const id = row?.id;
@@ -152,5 +156,8 @@ export function installShortcutDraft(document, invoke, {capture, reserved, onBac
       }
     }
   });
-  return {show, refresh, close, cancelRecording:recording.cancel, get active() { return !!row; }};
+  return {show, refresh, close, cancelRecording:recording.cancel,
+    get active() { return !!row; },
+    get lastControl() { return !copy.disabled ? copy : !unbind.disabled ? unbind : record; },
+  };
 }
