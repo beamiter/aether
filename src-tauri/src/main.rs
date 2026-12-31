@@ -1096,13 +1096,14 @@ async fn interrupt_local_chat<R: tauri::Runtime>(
 async fn paste_shell(
     owner: Attachment,
     text: String,
+    image_generation: Option<local_sessions::Counter>,
     bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
 ) -> Result<(), String> {
     run_keyboard(
         bridge.inner().clone(),
         owner,
         false,
-        move |bridge, epoch| bridge.paste(epoch, &text),
+        move |bridge, epoch| bridge.paste_checked(epoch, &text, image_generation),
     )
     .await
 }

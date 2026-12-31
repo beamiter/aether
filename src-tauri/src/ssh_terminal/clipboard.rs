@@ -3,6 +3,26 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri_terminal_frame_bridge::terminal_transport::clipboard::{Command, Reply};
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct ImageTarget {
+    pub(crate) host: String,
+    pub(crate) port: Option<u16>,
+    pub(crate) generation: Counter,
+    instance: String,
+}
+
+fn guarded_generation(status: &Value) -> Result<Option<Counter>, String> {
+    let Some(value) = status.get("codex_image_generation") else {
+        return Ok(None);
+    };
+    if status["codex_image_guard"] != true || status["codex_image_guard_relay"] != true {
+        return Err("Update the remote terminal host for guarded image paste".into());
+    }
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|_| "Invalid Codex image generation".into())
+}
+
 #[derive(Clone)]
 pub(crate) struct Lease {
     pub(super) actor: Arc<Mutex<SessionActor>>,
@@ -10,10 +30,7 @@ pub(crate) struct Lease {
     pub(super) forgotten: Arc<AtomicBool>,
 }
 impl Lease {
-    pub(crate) fn image_target(
-        &self,
-        owner: &Attachment,
-    ) -> Result<Option<(String, Option<u16>, u64)>, String> {
+    pub(crate) fn image_target(&self, owner: &Attachment) -> Result<Option<ImageTarget>, String> {
         let mut actor = self.actor.lock().map_err(|_| "SSH clipboard unavailable")?;
         if !self.allowed() || actor.pending_reload.is_some() {
             return Err("SSH view is no longer active".into());
@@ -29,11 +46,21 @@ impl Lease {
             },
             false,
         )?;
+        let Some(generation) = guarded_generation(&status)? else {
+            return Ok(None);
+        };
         let (host, port) = session.endpoint.ssh_address()?;
-        Ok(status["codex_image_generation"]
-            .as_str()
-            .and_then(|s| s.parse().ok())
-            .map(|generation| (host, port, generation)))
+        let instance = session
+            .instance
+            .as_deref()
+            .filter(|id| valid_identity(id))
+            .ok_or("Missing SSH terminal host identity")?;
+        Ok(Some(ImageTarget {
+            host,
+            port,
+            generation,
+            instance: instance.to_owned(),
+        }))
     }
 
     pub(crate) fn allowed(&self) -> bool {
@@ -110,6 +137,20 @@ impl Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_upload_requires_both_ends_to_support_guarded_paste() {
+        let mut status = json!({});
+        assert_eq!(guarded_generation(&status).unwrap(), None);
+        status["codex_image_generation"] = "1".into();
+        assert!(guarded_generation(&status).is_err());
+        status["codex_image_guard"] = true.into();
+        assert!(guarded_generation(&status).is_err());
+        status["codex_image_guard_relay"] = true.into();
+        assert_eq!(guarded_generation(&status).unwrap(), Counter::new(1));
+        status["codex_image_generation"] = "0".into();
+        assert!(guarded_generation(&status).is_err());
+    }
+
     fn lease() -> (Lease, Attachment) {
         Lease::test_lease()
     }

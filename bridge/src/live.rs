@@ -1933,6 +1933,26 @@ impl LiveBridge {
             .encode_text(text)?;
         self.enqueue(epoch, bytes)
     }
+    /// A completed upload can still wait behind older key receipts. Check the
+    /// screen again under the PTY owner's lock at the point of submission.
+    pub fn paste_checked(
+        &mut self,
+        epoch: u32,
+        text: &str,
+        image_generation: Option<crate::protocol_v4::Counter>,
+    ) -> Result<(), String> {
+        if let Some(expected) = image_generation {
+            if self
+                .codex_image_context(epoch)?
+                .map(|(_, generation)| generation)
+                != Some(expected.get())
+            {
+                return Err("SSH image paste cancelled: Codex screen changed".into());
+            }
+        }
+        self.paste(epoch, text)
+    }
+
     pub fn paste(&mut self, epoch: u32, text: &str) -> Result<(), String> {
         self.check(epoch)?;
         self.session.as_mut().unwrap().submit_paste(text)?;

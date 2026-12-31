@@ -1,5 +1,5 @@
 mod ssh;
-use crate::local_sessions::LocalSessions;
+use crate::local_sessions::{Counter, LocalSessions};
 use gtk::prelude::*;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -399,7 +399,11 @@ enum PasteTargetKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum TerminalPaste {
     Image,
-    Text { text: String },
+    Text {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image_generation: Option<Counter>,
+    },
     TooLarge,
     Empty,
 }
@@ -433,7 +437,10 @@ fn terminal_paste_text(text: Option<&str>) -> Result<TerminalPaste, String> {
         None => Err("Could not read clipboard text.".into()),
         Some("") => Ok(TerminalPaste::Empty),
         Some(text) if text.len() > MAX_TERMINAL_PASTE_BYTES => Ok(TerminalPaste::TooLarge),
-        Some(text) => Ok(TerminalPaste::Text { text: text.into() }),
+        Some(text) => Ok(TerminalPaste::Text {
+            text: text.into(),
+            image_generation: None,
+        }),
     }
 }
 
@@ -513,23 +520,34 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
     let sessions = sessions.inner().clone();
     let terminal = terminal.inner().clone();
     // Keep the network operation off the UI thread and outside both registries.
-    // Only the trusted generated file path crosses the WebView boundary.
+    // Only the generated path and the screen generation cross the WebView boundary.
     let result = tauri::async_runtime::spawn_blocking(move || {
         use jterm_core::ssh_image::{read_clipboard, upload_to_endpoint};
         let image = || read_clipboard()?.ok_or_else(|| "Clipboard image changed".to_owned());
         if let Some(view) = ssh_view {
-            let lease = terminal
-                .lock()
-                .map_err(|_| "SSH clipboard unavailable")?
-                .clipboard_lease(&view)?;
-            let Some(target) = lease.image_target(&owner)? else {
+            let observe = || {
+                let (activation, lease) = terminal
+                    .lock()
+                    .map_err(|_| "SSH clipboard unavailable")?
+                    .image_lease(&view)?;
+                Ok::<_, String>((activation, lease.image_target(&owner)?))
+            };
+            let binding = observe()?;
+            let Some(target) = &binding.1 else {
                 return Ok(TerminalPaste::Image);
             };
-            let text = upload_to_endpoint(&target.0, target.1, &image()?)?;
-            if lease.image_target(&owner)?.as_ref() != Some(&target) {
+            let bytes = image()?;
+            if observe()? != binding {
                 return Err("SSH image paste target changed".to_owned());
             }
-            Ok(TerminalPaste::Text { text })
+            let text = upload_to_endpoint(&target.host, target.port, &bytes)?;
+            if observe()? != binding {
+                return Err("SSH image paste target changed".to_owned());
+            }
+            Ok(TerminalPaste::Text {
+                text,
+                image_generation: Some(target.generation),
+            })
         } else {
             let observe = || {
                 sessions
@@ -537,14 +555,18 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
                     .map_err(|_| "Terminal unavailable")?
                     .image_target(&owner)
             };
-            let Some(target) = observe()? else {
+            let Some((target, context)) = observe()? else {
                 return Ok(TerminalPaste::Image);
             };
-            let text = target.0.upload(&image()?)?;
-            if observe()?.as_ref() != Some(&target) {
+            let generation = Counter::new(context.1).ok_or("Invalid Codex image generation")?;
+            let text = target.upload(&image()?)?;
+            if observe()? != Some((target, context)) {
                 return Err("SSH image paste target changed".to_owned());
             }
-            Ok(TerminalPaste::Text { text })
+            Ok(TerminalPaste::Text {
+                text,
+                image_generation: Some(generation),
+            })
         }
     })
     .await
@@ -567,7 +589,10 @@ mod tests {
         let text = prefix.to_owned() + &"a".repeat(MAX_TERMINAL_PASTE_BYTES - prefix.len());
         assert_eq!(
             terminal_paste_text(Some(&text)),
-            Ok(TerminalPaste::Text { text: text.clone() })
+            Ok(TerminalPaste::Text {
+                text: text.clone(),
+                image_generation: None
+            })
         );
         assert_eq!(
             terminal_paste_text(Some(&(text + "!"))),

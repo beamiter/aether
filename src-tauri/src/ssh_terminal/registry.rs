@@ -190,6 +190,17 @@ impl SshTerminal {
         }
         Ok(())
     }
+    // The input flag can become true again when the user returns to the
+    // original tab. An image read belongs to just one activation.
+    pub(crate) fn image_lease(&self, view: &str) -> Result<(u64, super::clipboard::Lease), String> {
+        let (_, activation) = self
+            .activation
+            .as_ref()
+            .filter(|(id, _)| id == view)
+            .ok_or("SSH image paste view changed")?;
+        Ok((*activation, self.clipboard_lease(view)?))
+    }
+
     pub(crate) fn clipboard_lease(&self, view: &str) -> Result<super::clipboard::Lease, String> {
         let entry = self
             .views
@@ -1378,6 +1389,18 @@ mod observation_tests {
         assert!(registry
             .validate_observation_lease(&id, &owner, &lease)
             .is_err());
+    }
+    #[test]
+    fn image_paste_cannot_reuse_a_reactivated_view() {
+        let mut registry = SshTerminal::default();
+        let a = registry.reserve(None, None).unwrap();
+        let b = registry.reserve(None, None).unwrap();
+        registry.select_activation(&a);
+        let (original, _) = registry.image_lease(&a).unwrap();
+        registry.select_activation(&b);
+        assert!(registry.image_lease(&a).is_err());
+        registry.select_activation(&a);
+        assert_ne!(registry.image_lease(&a).unwrap().0, original);
     }
     #[test]
     fn directory_follow_lease_retires_on_activation_generation_and_actor_changes() {

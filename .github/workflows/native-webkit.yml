@@ -43,6 +43,7 @@ on:
       - 'scripts/test-safe-mode-webkit.py'
       - 'scripts/test-ssh-files-follow-webkit.py'
       - 'scripts/test-ssh-history-webkit.py'
+      - 'scripts/test-ssh-image-webkit.py'
       - 'scripts/test-terminal-close-webkit.py'
       - 'scripts/test-terminal-preferences-webkit.py'
       - 'scripts/test-window-close-webkit.py'
@@ -508,6 +509,21 @@ jobs:
           name: aether-wayland-eva-process-failure
           path: ${{ env.AETHER_WAYLAND_FIXTURES }}/eva-evidence/native-eva-exit-failure.json
           if-no-files-found: ignore
+      - name: Codex image paste over loopback OpenSSH on X11
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1440x1100x24 -nolisten tcp" \
+            dbus-run-session -- /usr/bin/python3 -B scripts/test-ssh-image-webkit.py \
+              "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" "$CARGO_TARGET_DIR/debug/aether-terminal-host" \
+              --backend x11 --runner-ssh-config
+      - name: Codex image paste over loopback OpenSSH on native Wayland
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          dbus-run-session -- /usr/bin/python3 -B scripts/test-ssh-image-webkit.py \
+            "$CARGO_TARGET_DIR/debug/tauri-terminal-lab" "$CARGO_TARGET_DIR/debug/aether-terminal-host" \
+            --backend wayland --runner-ssh-config
       - name: Local and SSH Files and read-only Workspace on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4

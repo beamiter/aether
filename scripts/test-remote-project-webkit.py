@@ -1482,7 +1482,7 @@ def exercise_mixed_terminal_tabs(driver, owned):
 
 def exercise(app, helper, backend, compositor_libraries, terminal_only=False, use_runner_config=False,
              files_only=False, file_protocol=4, mixed_only=False, ssh_clipboard_output=None,
-             terminal_flow=None, accessibility=False):
+             terminal_flow=None, accessibility=False, ssh_gate=None):
     managed_terminal = mixed_only or terminal_flow is not None
     uid = os.getuid()
     account = pwd.getpwuid(uid)
@@ -1540,6 +1540,11 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         if managed_terminal:
             config.write_text(config.read_text().replace(f"SetEnv JTERM_WORKSPACE_STATE_DIR={state}\n",
                 f"SetEnv JTERM_WORKSPACE_STATE_DIR={state} AETHER_TEST_TERMINAL_SOCKET={terminal_socket}\n"))
+        if ssh_gate is not None:
+            # Only the two throwaway daemons get the test's receiver barrier.
+            with config.open("a") as server:
+                server.write("ForceCommand " + shlex.join([
+                    "/usr/bin/python3", "-B", str(ssh_gate), "--gate", str(owned)]) + "\n")
         daemon = start(["/usr/sbin/sshd", "-D", "-e", "-f", config], "sshd.log")
         wait(lambda: (owned / "sshd.pid").is_file() or daemon.poll() is not None, "private sshd")
         if file_protocol == 4 and not terminal_only and not ssh_clipboard_output:
@@ -1606,6 +1611,8 @@ SetEnv JTERM_WORKSPACE_STATE_DIR={state}
         env = os.environ | {"AETHER_AGENT_WORKSPACE": "0", "AETHER_STARTUP": "welcome", "TAURI_WEBVIEW_AUTOMATION": "true", "GDK_BACKEND": backend,
                             "LIBGL_ALWAYS_SOFTWARE": "1", "AETHER_SSH_TERMINAL_HELPER": str(helper),
                             "JTERM_WORKSPACE_STATE_DIR": str(owned / "local-state")}
+        if ssh_gate is not None and backend == "x11":
+            env.pop("WAYLAND_DISPLAY", None)
         if managed_terminal:
             wrapper = owned / "terminal-helper"
             executable = shlex.quote(str(helper))

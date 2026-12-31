@@ -4237,6 +4237,9 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
           // There was no physical V on the wire, so no Kitty release is due.
           onReceipt?.(false);onReceipt=undefined;
           command='paste_shell';payload={text:paste.text};
+          // Keep the u64 as a decimal string through Tauri and the SSH relay.
+          if(paste.image_generation!==undefined)
+            payload[attachment.session===sshSession?'image_generation':'imageGeneration']=paste.image_generation;
         }
       }
       if(localStream?.owner===attachment&&!advisoryKey&&(command==='key_event_shell'||command==='text_shell')){

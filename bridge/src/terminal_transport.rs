@@ -208,6 +208,8 @@ pub enum Command {
     Paste {
         owner: Attachment,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_generation: Option<Counter>,
     },
     Resize {
         owner: Attachment,
@@ -383,6 +385,7 @@ fn terminal_status(bridge: &LiveBridge, epoch: u32) -> Result<Value, String> {
     status["inline_codex_history"] = bridge.inline_codex_history(epoch)?.into();
     if let Some((_, generation)) = bridge.codex_image_context(epoch)? {
         status["codex_image_generation"] = generation.to_string().into();
+        status["codex_image_guard"] = true.into();
     }
     status["focus_reporting"] = Value::Bool(true);
     status["mouse_reporting"] = Value::Bool(true);
@@ -879,10 +882,14 @@ impl Host {
                     HostReply::json(bridge.text(epoch, &text)?)
                 })?
             }
-            Command::Paste { owner, text } => {
+            Command::Paste {
+                owner,
+                text,
+                image_generation,
+            } => {
                 check_input(text.len())?;
                 self.attached(owner, true, |bridge, epoch| {
-                    HostReply::json(bridge.paste(epoch, &text)?)
+                    HostReply::json(bridge.paste_checked(epoch, &text, image_generation)?)
                 })?
             }
             Command::Mouse { owner, report } => self.attached(owner, true, |bridge, epoch| {
@@ -1394,6 +1401,8 @@ mod tests {
                printf '\033[?1049h\033[?2004h\033]7501;state=idle:app=codex\007'
                read -r second
                printf '\033[?2004l'
+               read -r third
+               printf '\033[?1049l\033[?1049h\033[?2004h\033]7501;state=idle:app=codex\007'
                read -r last"#,
         ]
         .map(std::ffi::OsString::from);
@@ -1407,7 +1416,8 @@ mod tests {
         };
         assert!(advertised(&bridge).is_none());
         assert!(bridge.codex_image_context(epoch + 1).is_err());
-        for active in [true, false] {
+        let mut first_screen = None;
+        for active in [true, false, true] {
             bridge.key(epoch, "Enter", false, false, false).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while advertised(&bridge).is_some() != active {
@@ -1415,8 +1425,42 @@ mod tests {
                 bridge.pump_attached_retry(epoch).unwrap();
                 std::thread::sleep(Duration::from_millis(2));
             }
+            if let Some(expected) = first_screen {
+                // Same attachment, including a return to identical DEC modes.
+                assert!(bridge
+                    .paste_checked(epoch, "stale", Some(expected))
+                    .is_err());
+            }
+            if active {
+                assert_eq!(
+                    terminal_status(&bridge, epoch).unwrap()["codex_image_guard"],
+                    true
+                );
+                let current = Counter::new(advertised(&bridge).unwrap()).unwrap();
+                bridge
+                    .paste_checked(epoch, "current", Some(current))
+                    .unwrap();
+                first_screen.get_or_insert(current);
+            }
         }
         bridge.close_shell_fixture(epoch).unwrap();
+    }
+
+    #[test]
+    fn plain_paste_wire_stays_compatible_and_image_generation_is_lossless() {
+        let mut wire = serde_json::json!({
+            "kind":"paste", "text":"hello",
+            "owner":{"session":"a".repeat(32), "epoch":1, "generation":1}
+        });
+        for value in [None, Some(u64::MAX)] {
+            if let Some(value) = value {
+                wire["image_generation"] = value.to_string().into();
+            }
+            let command: Command = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(command).unwrap(), wire);
+        }
+        wire["image_generation"] = 1.into();
+        assert!(serde_json::from_value::<Command>(wire).is_err());
     }
 
     #[test]
