@@ -378,7 +378,7 @@ test('late inline restore replies cannot paint over a live key, eviction, replac
   }
 });
 
-async function selectionReader(getWindowBackend,scope=null) {
+async function selectionReader(getWindowBackend,scope=null,{concealed='',fetchPage}={}) {
   const owner = {session:'reader', epoch:1, generation:2};
   const values = [
     ['older', false], ['note', false], ['src/ ', true], ['界.rs', false], ['a b', false],
@@ -403,11 +403,13 @@ async function selectionReader(getWindowBackend,scope=null) {
   const reader = installInlineHistory({canvas,viewport,overlay,
     document,getWindowBackend,getOwner:()=>owner,getFrame:()=>frame,
     focus(){focused++;},onSelection(value){available=value;},clearLiveSelection(){cleared++;},
-    async fetchHistory(){
+    async fetchHistory(attachment,request){
+      if(fetchPage)return fetchPage(attachment,request);
       const rows = values.map(([value,wrapped],index) => ({
         source:{row:String(index+1),column:0},
         text_offset_runs:cells(value).map(c=>[1,c.text===' '&&wrapped?0:c.width?c.text.length:0]),
-        paint:packedRow({wrapped,cells:cells(value)}),
+        paint:packedRow({wrapped,cells:cells(value).map(cell=>
+          concealed.includes(cell.text)?{...cell,style:4}:cell)}),
       }));
       return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'32',cols:5,
         total_rows:rows.length,offset:0,text:'older\nnote\nsrc/界.rs\na b',rows});
@@ -431,6 +433,89 @@ async function selectionReader(getWindowBackend,scope=null) {
   return {reader,mouse,drag,overlay,owner,viewport,canvas,document,
     change(value){frame={...frame,...value};}, state:()=>({captured,available,focused,cleared})};
 }
+
+async function pagedSelectionReader(total=256) {
+  const labels=Array.from({length:total},(_,i)=>'R'+String(i+1).padStart(4,'0'));
+  let size=128,first=0,waiting;
+  const requests=[];
+  const h=await selectionReader(undefined,null,{async fetchPage(owner,request){
+    requests.push(request);
+    if(waiting)await waiting;
+    const latest=total-size;
+    const start=request.anchor?Math.max(first,Math.min(latest,Number(request.anchor.row)-1+request.shift)):latest;
+    const lines=labels.slice(start,start+size);
+    return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'32',cols:5,
+      total_rows:total-first,offset:latest-start,text:lines.join('\n'),
+      rows:lines.map((value,index)=>({
+        source:{row:String(start+index+1),column:0},text_offset_runs:[[5,1]],
+        paint:packedRow({wrapped:false,cells:[...value].map(cell)}),
+      }))});
+  }});
+  return {...h,requests,
+    wheel(rows){h.viewport.wheel({deltaX:0,deltaY:rows*24,deltaMode:0,preventDefault(){}});},
+    top:()=>h.reader.visibleFrame()?.rows[0].map(c=>c.text).join(''),
+    trim(count){first=count;h.reader.update(h.owner,true,String(first+1));},
+    shrink(){size=32;},
+    pause(){
+      let release,fail;
+      waiting=new Promise((resolve,reject)=>{release=resolve;fail=reject;});
+      return error=>{waiting=null;if(error)fail(Error('expired read'));else release();};
+    },
+  };
+}
+
+test('small upward wheel steps reuse a page without skipping rows, including a shorter reply',async()=>{
+  const h=await pagedSelectionReader();
+  h.wheel(-125); // Page Up already moved three rows.
+  for(let i=128;i>0;i--){
+    h.wheel(-1);await settle();
+    assert.equal(h.top(),'R'+String(i).padStart(4,'0'));
+  }
+  assert.ok(h.requests.length<=5,'avoid one read per row at the upper cache boundary');
+
+  const shorter=await pagedSelectionReader();
+  shorter.wheel(-125);
+  shorter.shrink();
+  shorter.wheel(-1);await settle();
+  assert.equal(shorter.top(),'R0128','a smaller projection can require a second, exact read');
+  assert.ok(shorter.requests.length<=3);
+
+  const pruned=await pagedSelectionReader(165);
+  pruned.wheel(-125);
+  const finish=pruned.pause();
+  pruned.wheel(-1);
+  pruned.trim(5);
+  finish();await settle();
+  assert.equal(pruned.top(),'R0037','eviction of reserved rows must not move the visible source');
+});
+
+test('a delayed inline page cannot interrupt a newer drag, selection or reversal',async()=>{
+  for(const intent of ['drag','selected','failure','reverse','next']){
+    const h=await pagedSelectionReader();
+    h.wheel(-124.75);
+    const transform=h.canvas.style.transform;
+    const finish=h.pause();
+    h.wheel(-1);
+    assert.equal(h.top(),'R0129');
+    if(intent==='reverse'){
+      h.wheel(4);
+      assert.equal(h.top(),'R0132','reversal within the painted page is immediate');
+    }else{
+      h.mouse('pointerdown',0,0);h.mouse('pointermove',0,4);
+      if(intent!=='drag')h.mouse('pointerup',0,4);
+      if(intent==='next')h.wheel(-3);
+    }
+    assert.equal(h.requests.length,2,'at most one page read in flight');
+    finish(intent==='failure');await settle();
+    if(intent==='drag'){
+      assert.equal(h.state().captured,37);
+      h.mouse('pointerup',0,4);
+    }
+    assert.equal(h.top(),intent==='reverse'?'R0132':intent==='next'?'R0126':'R0129',intent);
+    assert.equal(h.canvas.style.transform,transform,intent);
+    assert.equal(h.reader.selectionText(),['reverse','next'].includes(intent)?undefined:'R0129',intent);
+  }
+});
 
 test('inline reflow keeps the row but drops the previous selection and pointer capture',async()=>{
   const {reader,change,mouse,drag,owner,state}=await selectionReader(undefined,'codex:1');
@@ -677,4 +762,15 @@ test('other backends and unrelated wheel formats retain their original pixel uni
     await settle();
     assert.equal(24+Number.parseFloat(canvas.style.transform.slice(11)),12);
   }
+});
+
+test('inline history copies painted archived cells without exposing concealed text or adding structural blanks',async()=>{
+ const {reader,drag}=await selectionReader(undefined,null,{concealed:'界b'});
+ drag([0,0],[2,4]);
+ assert.equal(reader.selectionText(),'src/  .rs\na  ');
+ drag([1,1],[0,3]);
+ assert.equal(reader.selectionText(),'/  ');
+ drag([0,0],[2,4],{altKey:true});
+ assert.equal(reader.selectionText(),'src/ \n  .rs\na    ');
+ assert.equal(reader.visibleFrame().rows[1][0].text,'界');
 });

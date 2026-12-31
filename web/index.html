@@ -2324,7 +2324,7 @@
   <button id="vim9-paste-menu" class="paste-menu" type="button" hidden>Paste</button>
   <section id="vim9-paste-review" hidden aria-label="Vim paste review">
     <label>Paste text <textarea id="vim9-paste-preview" readonly></textarea></label>
-    <pre id="vim9-paste-escaped"></pre>
+    <pre id="vim9-paste-escaped" tabindex="0" role="region" aria-label="Original clipboard text with escaped line endings and format characters"></pre>
     <button id="vim9-paste-confirm" type="button">Paste in Vim</button>
     <button id="vim9-paste-cancel" type="button">Cancel paste</button>
   </section>

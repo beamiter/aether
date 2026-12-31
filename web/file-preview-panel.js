@@ -1,4 +1,4 @@
-import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell,selectedReferenceAtCompletedText} from './file-preview.js';
+import {createFilePreview,sameFileReference,selectedReferenceAtCell,selectedReferenceAtHistoryCell,selectedReferenceAtCompletedText} from './file-preview.js';
 import {needsHorizontalScroll, nextSourceMatch, parseSourcePosition, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {bindFilterInput} from './filter-input.js';
@@ -1146,8 +1146,14 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
  function pointCol(target){return target.col;}
  function samePoint(before,after){
-  return before&&after&&before.owner===after.owner&&before.frame===after.frame&&before.row===after.row&&before.col===after.col&&
-   before.inactive===after.inactive&&before.target===after.target&&before.layout===after.layout;
+  if(!before||!after||before.owner!==after.owner||before.row!==after.row||before.col!==after.col||
+     before.inactive!==after.inactive||before.history!==after.history||before.target!==after.target||before.layout!==after.layout)return false;
+  if(before.frame===after.frame)return true;
+  // Live updates outside the clicked token can arrive during a press.
+  if(before.inactive||before.history||before.frame.layout!==after.frame.layout)return false;
+  const selected=preview.authorizedPaths();
+  const resolve=point=>selectedReferenceAtCell(point.frame,point.row,point.col,selected);
+  return sameFileReference(resolve(before),resolve(after));
  }
  function moved(point,event){
   return Math.abs(point.x-event.clientX)>3||Math.abs(point.y-event.clientY)>3;
@@ -1199,10 +1205,9 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   surface.addEventListener('click',event=>{
    const release=released;
    pressed=released=null;
-   if(!previewButton(event)||!event.ctrlKey||event.defaultPrevented||!paths.length)return;
-   const target=terminalPoint(event);
-   if(!target)return;
-   if((target.inactive||target.history)&&!samePoint(release,target))return;
+   if(event.defaultPrevented)return;
+   const target=ctrlPoint(event);
+   if(!samePoint(release,target))return;
    // Include unsupported names when detecting ambiguity, but never offer
    // them as preview candidates. Single-file mode has no terminal authority.
    const matcher=target.history?selectedReferenceAtHistoryCell:selectedReferenceAtCell;
@@ -1223,7 +1228,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(!owner||document.hidden||document.hasFocus?.()===false||!isLocalTerminal()||intent.paths!==paths||
      !frame||frame.session!==getSession()||frame.epoch!==getEpoch()||frame.session!==original.session||frame.epoch!==original.epoch||
      String(frame.revision)!==String(original.revision)||String(frame.layout)!==String(original.layout)||frame.screen!=='primary')return false;
-  return offer(intent.reference,owner);
+  const current=selectedReferenceAtCell(frame,intent.row,intent.col,preview.authorizedPaths());
+  return sameFileReference(intent.reference,current)&&offer(current,owner);
  },offerCompletedReference(text,at,source){
   const owner=getOwner();
   if(owner===null||getEpoch()===null||!paths.length||!isLocalTerminal()||!source.current())return false;

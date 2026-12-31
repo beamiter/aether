@@ -298,10 +298,13 @@ The dialog, `--check-config`, `--doctor` and backup recovery validate action
 names and reserve Ctrl+V, Ctrl+Shift+V, Super+V and Shift+Insert for paste.
 In the terminal, Ctrl+V pastes text without line breaks directly. For text
 with line breaks, check the preview and escaped original first. A line break
-can execute a command. Press `Tab` to enter the review or `Esc` to cancel.
+can execute a command. Press `Tab` to read from the first line, then `Tab`
+again to inspect the escaped original. It shows hidden formatting and
+nonstandard spaces as escapes such as `\u00a0`. Press `Esc` to cancel.
 For one plain command followed by a single CR, LF or CRLF, **Paste without
-newline** drops just that ending and keeps the spaces. **Send original**
-keeps all line breaks. The terminal handles bracketed paste at delivery.
+newline** drops just that ending and keeps the spaces. This option is
+unavailable for tabs and hidden formatting. **Send original** keeps all
+line breaks. The terminal handles bracketed paste at delivery.
 
 For images, local applications receive Ctrl+V so they can
 read the desktop clipboard. In a recognized fullscreen Codex session over
@@ -2102,7 +2105,11 @@ select the complete token. In `⚙️配置.toml`, double-click the filename to 
 `配置.toml` or the icon to select just `⚙️`. On the live grid, hold the second
 press and drag in either direction to extend by whole words. Soft wraps preserve the
 token. Use Shift to select locally while an application owns the mouse.
-Alt-drag keeps rectangular selection.
+Alt-drag keeps rectangular selection. In the live terminal and its inline
+scrollback, copying a selection substitutes spaces for characters hidden
+by the application's conceal attribute. **Snapshot visible text** also
+omits concealed characters in the terminal and Workspace. The separate
+history panel retains the original text.
 
 Press `Ctrl+Shift+P`, search for `codex ide` and choose **Show Codex IDE** to
 select a local project or return to your draft. Bind `codex_ide:show` for
@@ -3281,7 +3288,10 @@ the file picker. Selection replaces previous access; Clear removes both modes.
 The folder limit remains unchanged, including unsupported file types. Select a
 smaller subtree if terminal-relative matching is needed. Ctrl-click an exact visible
 relative name such as `src/App.tsx` or `README.md` in the local terminal's main
-screen to select it in the sidebar.
+screen to select it in the sidebar. Keep Ctrl pressed until you release
+the mouse. Aether skips paths and line numbers containing concealed
+characters. If the file or location under the pointer changes during
+the click, click again on the new reference.
 Confirm **Preview selected local file** to read it. The confirmation lets you
 check which local snapshot the terminal reference points to. Hold Ctrl over an
 explicit terminal hyperlink (OSC 8) to underline it and inspect its destination.

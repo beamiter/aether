@@ -1,10 +1,13 @@
+import {captureHeldKeys} from './shortcut-settings.js';
+
 // Clipboard text is untrusted. Review multiline text before enqueueing it; Rust
 // remains the authority for paste encoding and protocol state at delivery time.
-// JSON alone leaves format characters, C1 controls and line separators invisible.
-// Escape those code points as JSON UTF-16 units in the secondary review only;
-// keep the readable preview and the original delivery payload untouched.
+// The text preview stays readable. In the JSON view, expose formatting,
+// blank glyphs and Unicode spaces other than U+0020 as UTF-16 escapes.
+const hiddenFormatting = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u0080-\u009f\u2800]|(?!\x20)\p{Z}/u;
+const escapedFormatting = new RegExp(hiddenFormatting, 'gu');
 function quotedOriginal(text) {
-  return JSON.stringify(text).replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, character =>
+  return JSON.stringify(text).replace(escapedFormatting, character =>
     character.split('').map(unit => '\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
 }
 
@@ -12,13 +15,15 @@ function quotedOriginal(text) {
 // can invoke completion, and hidden controls can change the displayed text.
 function withoutFinalReturn(text) {
   const line = text.replace(/(?:\r\n?|\n)$/, '');
-  if (line === text || !line.trim() || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(line)) return null;
+  if (line === text || !line.trim() || /[\p{Cc}\p{Cs}]/u.test(line) || hiddenFormatting.test(line)) return null;
   return line;
 }
 
 export function installPasteReview({
   panel,preview,escaped,summary,warning,lineOnly,confirm,cancel,getEpoch,send,onError,holdKey,now=()=>performance.now(),
 }) {
+  // Workspace and Vim install their own reviews outside the terminal palette.
+  if (!holdKey && panel.ownerDocument) holdKey = captureHeldKeys(panel.ownerDocument).hold;
   const content=panel.querySelector?.('.paste-content');
   let pending=null, rejected=null, blockedReturn=null;
   let generation=0, latestRead=null;
@@ -64,6 +69,8 @@ export function installPasteReview({
     const line=lineOnly&&deliver===send?withoutFinalReturn(text):null;
     pending={text,line,epoch,returnFocus,deliver};
     preview.value=text;
+    // Tab reveals the caret. A fresh textarea value leaves it at the end.
+    preview.setSelectionRange?.(0,0);
     escaped.textContent=quotedOriginal(text);
     if(summary&&warning){
       const breaks=text.match(/\r\n?|\n/g).length;
@@ -71,7 +78,7 @@ export function installPasteReview({
       const lines=endsWithReturn?breaks:breaks+1;
       summary.textContent=lines+(lines===1?' line':' lines')+' · '+bytes+(bytes===1?' byte':' bytes');
       preview.rows=Math.min(7,breaks+1);
-      const hidden=/[\p{Cf}\p{Zl}\p{Zp}\u0080-\u009f]/u.test(text);
+      const hidden=hiddenFormatting.test(text);
       const risk=lines===1?'The trailing newline may run this command.':
         endsWithReturn?'Line breaks may run every line, including the last.':'Line breaks may run commands.';
       warning.textContent=risk+(hidden?' Check hidden characters in the escaped original.':'');
@@ -81,6 +88,10 @@ export function installPasteReview({
     // A replacement must start at the first line even after a long review.
     panel.scrollTop=preview.scrollTop=escaped.scrollTop=0;
     if(content)content.scrollTop=0;
+    // Workspace and Vim place reviews below the live input in a scrolling
+    // panel. Expose the preview without focusing a control or a stale owner.
+    else if(returnFocus && panel.ownerDocument?.activeElement===returnFocus)
+      preview.scrollIntoView?.({block:'nearest',inline:'nearest'});
   }
   function offer(text,returnFocus=null,deliver=send){
     // A new clipboard event supersedes an earlier review, including invalid data.
@@ -109,7 +120,17 @@ export function installPasteReview({
     });
     button.addEventListener('blur',dismiss);
     button.addEventListener('keydown',event=>{
-      if(event.key!=='Escape')return;
+      if(event.defaultPrevented)return;
+      if(event.isComposing||event.keyCode===229||event.key==='Process'){
+        if(!event.repeat&&['Enter','NumpadEnter','Escape'].includes(event.code))holdKey?.(event);
+        return;
+      }
+      if(event.key!=='Enter'&&event.key!=='Escape')return;
+      // Both activation and dismissal can return focus to a live PTY
+      // while the physical key is still down. Keep the first click native.
+      if(event.repeat){event.preventDefault();return;}
+      holdKey?.(event);
+      if(event.key==='Enter')return;
       event.preventDefault();
       const restore=valid(target);
       dismiss();

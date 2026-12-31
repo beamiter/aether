@@ -3749,6 +3749,8 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
         shows("WORKSPACE_QUERY_REPLY_OK")
         driver.type("#workspace-input", "paste-fixture" + "\ue007")
         shows("WORKSPACE_PASTE_ARMED")
+        # Snapshot visible text took focus while checking the provider.
+        driver.click("#workspace-input")
         driver.execute("""
             const input = document.querySelector('#workspace-input');
             const event = new Event('paste', {bubbles: true, cancelable: true});
@@ -3757,6 +3759,16 @@ def exercise_workspace(driver, owned, binary, env, transcripts):
         """)
         assert driver.execute("return !document.querySelector('#workspace-paste-review').hidden;")
         assert driver.execute("return document.querySelector('#workspace-paste-preview').value;") == "left\nright"
+        assert json.loads(driver.execute("return document.querySelector('#workspace-paste-escaped').textContent")) == "left\r\nright"
+        driver.keys("\ue004")  # Tab enters the text review without sending input to the CLI.
+        wait_for(lambda: driver.execute("""
+            const preview = document.querySelector('#workspace-paste-preview');
+            return document.activeElement === preview && preview.selectionStart === 0 &&
+                preview.selectionEnd === 0 && preview.scrollTop === 0;
+        """), "Workspace paste review did not start on the first line")
+        driver.keys("\ue004")
+        wait_for(lambda: driver.execute("return document.activeElement.id === 'workspace-paste-escaped'"),
+                 "Tab did not reach the escaped original")
         driver.click("#workspace-paste-confirm")
         shows("WORKSPACE_PASTE_OK")
         driver.click("#workspace-detach")

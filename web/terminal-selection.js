@@ -41,14 +41,21 @@ export function rectangleRow(cells, columns, {left, right}) {
   return {left, right};
 }
 
-export function rectangleText(rows, columns, rectangle) {
+// The archive panel verifies its original rectangle against the remote
+// history. Live and inline selections copy only what was painted.
+const rawCellText = cell => cell.width === 0 ? '' : cell.text;
+export function visibleCellText(cell) {
+  return cell.style & CELL_CONCEALED ? ' '.repeat(cell.width) : rawCellText(cell);
+}
+
+export function rectangleText(rows, columns, rectangle, copyCell = rawCellText) {
   let text = '';
   for (let row = rectangle.top; row <= rectangle.bottom; row++) {
     if (row > rectangle.top) text += '\n';
     const cells = rows[row], {left, right} = rectangleRow(cells, columns, rectangle);
     for (let column = left; column < right; column++) {
       const cell = rowCell(cells, column);
-      if (cell?.width !== 0) text += cell?.text ?? ' ';
+      text += cell ? copyCell(cell) : ' ';
     }
   }
   return text;
@@ -167,7 +174,7 @@ function sameSelectionSource(previous,next,range,previousWraps,nextWraps,copyRow
 function selectedText(frame, range, joinWrappedRows, copyRowText) {
   const rows = admittedRows(frame.rows);
   if (range.rectangle) {
-    return rectangleText(rows, frame.cols, rectangleRange(frame.cols, range.anchor, range.active));
+    return rectangleText(rows, frame.cols, rectangleRange(frame.cols, range.anchor, range.active), visibleCellText);
   }
   const {top, bottom, left, right} = selectionRows(frame, range, rows);
   // A drag starting inside a Codex reply excludes the two-column bullet
@@ -192,9 +199,7 @@ function selectedText(frame, range, joinWrappedRows, copyRowText) {
     if (projected !== undefined) text += projected;
     else {
       for (let column = first; column < end; column++) {
-        const cell = rowCell(cells,column);
-        if (cell.width !== 0) text += range.copyOnSelect && (cell.style & CELL_CONCEALED)
-          ? ' '.repeat(cell.width) : cell.text;
+        text += visibleCellText(rowCell(cells,column));
       }
     }
     if (row < bottom && !joined) text += '\n';

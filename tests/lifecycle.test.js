@@ -35,7 +35,7 @@ import {installPasteReview} from '../web/paste.js';
 import {installTerminalFocus} from '../web/terminal-focus.js';
 import {installToolPanelFocus} from '../web/tool-panel-focus.js';
 import {installTerminalMouse} from '../web/terminal-mouse.js';
-import {installTerminalSelection,wrappedCopyEnd} from '../web/terminal-selection.js';
+import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from '../web/terminal-selection.js';
 import {installTerminalShell} from '../web/terminal-shell.js';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
@@ -112,7 +112,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('.terminal-toolbar').offsetHeight=37;
  let workspaceId=0;
  const context={directoryCopyAction,installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,installCodexHintOverlay,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
- installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){},editing:()=>false}),
+ installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,visibleCellText,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){},editing:()=>false}),
  installOrganism:()=>({configure(){},updateOwner(){},status(){},act(){},available:()=>false,reminders:()=>false}),
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){},layoutChanged(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
@@ -8531,4 +8531,78 @@ test('copy current directory follows active ownership and refuses a private tab'
  h.click('#workspace-group-private-title');
  assert.equal(action.enabled(),false);await action.run();
  assert.deepEqual(copies,['/work/active directory']);
+});
+
+test('copying the displayed grid and selections conceals only hidden columns and preserves visible spaces',async()=>{
+ const frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const cell=(text,extra)=>({...frame.rows[0][0],text,background:'#ffff00',...extra});
+ const row=[cell('a'),cell('中',{width:2,rendition:1}),cell(' ',{width:0}),
+  cell('e',{grapheme:'e\u0301',rendition:3}),cell('b'),cell('\u00a0'),cell('x',{rendition:1})];
+ frame.rows[0]=Array.from({length:frame.cols},(_,i)=>row[i]??cell(' '));
+ const seen=[];let sent=false;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='poll_shell'){if(sent)return null;sent=true;return frame;}
+  if(name==='copy_terminal_text')seen.push(args.text);
+ },undefined,undefined,undefined,{},undefined,{mouseCanvas:true});
+ await h.click('#open');await h.click('#copy-visible');
+ const output=h.el('#history-output'),canvas=h.el('canvas');
+ assert.equal(output.value.split('\n')[0],'a   b\u00a0');
+ output.select=()=>{};
+ canvas.closest=selector=>selector.includes('#terminal-stage')?canvas:null;
+ for(const [start,end,altKey,expected] of [[0,6,false,'a   b\u00a0 '],[4,2,true,'   b'],[1,3,false,'   ']]){
+  const pointer=(name,col)=>h.pointer(name,{clientX:(col+.5)*600/frame.cols,clientY:1,altKey});
+  pointer('pointerdown',start);pointer('pointermove',end);pointer('pointerup',end);
+  await h.click('#copy-selection');
+  assert.equal(output.value,expected);
+  h.keydown({key:'C',code:'KeyC',target:canvas,ctrlKey:true,shiftKey:true,preventDefault(){this.defaultPrevented=true;}});
+  h.keyup({key:'C',code:'KeyC',target:canvas});
+  await tick();
+  assert.equal(seen.at(-1),expected);
+ }
+ assert.equal(seen.length,3);
+});
+
+test('activating or dismissing the Paste menu never replays its held key into the terminal',async()=>{
+ for(const [key,code,shiftKey] of [['Enter','Enter',false],['Enter','NumpadEnter',true],['Escape','Escape',false],['Escape','Escape',true]]){
+  const sent=[],clipboard=deferred();
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='read_terminal_paste')return clipboard.promise;
+   if(name==='paste_shell')sent.push(args.text);
+   if(name==='key_event_shell'){sent.push(args.event.name);return true;}
+  },undefined,undefined,undefined,{},undefined,{mouseCanvas:true});
+  await h.click('#open');
+  const origin=h.el('#ime-input'),menu=h.el('#terminal-paste-menu');
+  const document=menu.ownerDocument={activeElement:origin,defaultView:{innerWidth:600,innerHeight:400}};
+  origin.isConnected=true;
+  origin.focus=()=>{document.activeElement=origin;};
+  menu.focus=()=>{document.activeElement=menu;};
+  h.pointer('contextmenu',{button:2});
+  assert.equal(document.activeElement,menu);
+  const down=(target,options={})=>{
+   const event={key,code,currentTarget:target,target,preventDefault(){this.defaultPrevented=true;},...options};
+   h.keydown(event);
+   target.handlers.keydown(event);
+   return event;
+  };
+  const first=down(menu,{shiftKey});
+  if(key==='Enter'){
+   assert.ok(!first.defaultPrevented);
+   const read=menu.handlers.click();
+   clipboard.resolve({kind:'text',text:'example only'});
+   await read;
+  }
+  await tick();
+  assert.equal(document.activeElement,origin);
+  if(shiftKey)h.keyup({key:'Shift',code:'ShiftLeft',target:origin});
+  down(origin,{repeat:!shiftKey});
+  await tick();
+  const expected=key==='Enter'?['example only']:[];
+  assert.deepEqual(sent,expected);
+  h.keyup({key,code,target:origin});
+  down(origin);
+  await tick();
+  assert.deepEqual(sent,[...expected,key],'a fresh key after release belongs to the terminal');
+ }
 });

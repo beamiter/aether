@@ -85,7 +85,7 @@ test('a queued choice cannot survive a dismissal, clear or replacement with the 
 });
 
 import {selectedPathAtCell,selectedReferenceAtCell,selectedReferenceAtHistoryCell} from '../web/file-preview.js';
-const frame=text=>({cols:[...text].length,rows:[[...text].map(text=>({text,width:1}))]});
+const frame=text=>({screen:'primary',cols:[...text].length,rows:[[...text].map(text=>({text,width:1}))]});
 test('Ctrl-click candidate lookup matches selected exact tokens only',()=>{
  const f=frame('open `src/App.tsx` and README.md');
  assert.equal(selectedPathAtCell(f,0,8,['src/App.tsx']), 'src/App.tsx');
@@ -276,8 +276,12 @@ function panelHarness(options={},defaultView=undefined){
  const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;documentHandlers.focusin?.({target:this});},contains(node){return !!node&&['#preview-back','#preview-forward','#preview-quick-switch','#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
  const doc={defaultView,querySelector:el,addEventListener(name,fn){documentHandlers[name]=fn;},createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
- const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
- const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
+ const click=(extra={})=>{
+  pointer('pointerdown',{ctrlKey:true,...extra});
+  pointer('pointerup',{ctrlKey:true,...extra});
+  return el('canvas').handlers.click({button:0,ctrlKey:true,isTrusted:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
+ };
+ const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,preventDefault(){},currentTarget:el('canvas'),isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
  return {el,api,click,pointer,doc,documentEvent:(name,event)=>documentHandlers[name](event),activeElement:()=>doc.activeElement,setEpoch:e=>epoch=e,setFrame:f=>current=f};
 }
 test('preview copy uses the displayed snapshot and leaves the action labels intact',async()=>{
@@ -544,10 +548,14 @@ test('plain local terminal click does not open preview; Ctrl-click requires expl
  h.el('#preview-folder').files=[{...file('root/src/App.tsx','one'),arrayBuffer:async()=>{reads++;return bytes('one');}}];
  h.el('#preview-folder').handlers.change();
  assert.equal(h.api.terminalReferenceAt(pointer)?.path,'src/App.tsx');
- h.pointer('pointerdown');h.pointer('pointerup');h.click({ctrlKey:false,isTrusted:true});
+ h.click({ctrlKey:false});
  assert.equal(h.el('#file-preview').hidden,true,'plain single-click must not accidentally open preview');
+ h.pointer('click',{ctrlKey:true});
+ assert.equal(h.el('#file-preview').hidden,true,'an orphan click cannot open a local preview');
+ h.click({isTrusted:false});
+ assert.equal(h.el('#file-preview').hidden,true,'an untrusted pointer sequence cannot open a local preview');
  assert.equal(reads,0);
- h.pointer('pointerdown',{ctrlKey:true});h.pointer('pointerup',{ctrlKey:true});h.click({ctrlKey:true,isTrusted:true});
+ h.click();
  assert.equal(h.el('#preview-title').textContent,'src/App.tsx');
  assert.equal(h.el('#preview-confirm-local').focused,true);
  assert.equal(reads,0);
@@ -607,6 +615,9 @@ test('a peer file gesture requires Ctrl-click and keeps the exact frame and sele
  gesture('pointerdown');displayed={...parked,revision:'8'};gesture('pointerup');gesture('click');
  assert.equal(intent,null,'a different painted frame cannot inherit the click');
  assert.equal(click(),true);assert.equal(activate({...parked,revision:'8'}),false,'activation advanced the frame');
+ assert.equal(click(),true);
+ const changed={...parked,rows:parked.rows.map(row=>row.map((cell,i)=>i===0?{...cell,style:256}:cell))};
+ assert.equal(activate(changed),false,'the newly active grid must still display the original path');
  assert.equal(click(),true);select();assert.equal(activate(parked),false,'reselecting the same name invalidates the older folder');
  assert.equal(click(),true);h.documentEvent('keydown',{key:'Escape'});assert.equal(activate(parked),false);
  assert.equal(click(),true);assert.equal(reads,0);assert.equal(h.el('#file-preview').hidden,true);
@@ -1601,4 +1612,55 @@ test('repeated source misses and a single repeated hit leave unchanged display l
  assert.equal(mark.textContent,'value');
  assert.equal(body.children[1],mark);
  assert.equal(underlay.children,highlights);
+});
+
+test('painted references require the same unambiguous path and location without concealed clusters',()=>{
+ const paths=['src/a.md','hid/src/a.md','src/a.md:12'];
+ for(const [text,part] of [
+  ['hid/src/a.md','hid/'],['src/a.md:12',':12'],['src/a.md:7',':7'],['src/a.md/','/'],
+  ['[x](<hid/src/a.md>)','hid/'],['hid src/a.md','hid'],
+ ]){
+  const grid=frame(text),start=text.lastIndexOf(part),at=text.indexOf('a.md');
+  for(const cell of grid.rows[0].slice(start,start+part.length))cell.style=256;
+  const page={...grid,text,offsets:[Array.from({length:text.length+1},(_,i)=>i)],
+    referenceStartComplete:true,uncertainReferenceRows:[false]};
+  const selected=[...paths,'hid src/a.md'];
+  assert.equal(selectedReferenceAtCell(grid,0,at,selected),null,text);
+  assert.equal(selectedReferenceAtHistoryCell(page,0,at,selected),null,text);
+ }
+ const head=Object.assign([{text:'🧪',width:2,style:256},{text:' ',width:0},...frame(' src/').rows[0]],{wrapped:true});
+ const next=[{text:'界',width:2},{text:' ',width:0},...frame('.md:2').rows[0]];
+ const grid={version:8,cols:7,rows:[head,next]};
+ const page={...grid,text:'🧪 src/界.md:2',offsets:[[0,2,2,3,4,5,6,7],[7,8,8,9,10,11,12,13]],
+  referenceStartComplete:true,uncertainReferenceRows:[false,false]};
+ const selected=['src/界.md'],reference={path:selected[0],line:2,column:null};
+ assert.deepEqual(selectedReferenceAtCell(grid,1,1,selected),reference);
+ assert.deepEqual(selectedReferenceAtHistoryCell(page,1,1,selected),reference);
+ next[0].style=256;
+ assert.equal(selectedReferenceAtCell(grid,1,1,selected),null);
+ assert.equal(selectedReferenceAtHistoryCell(page,1,1,selected),null);
+});
+
+test('active Ctrl-click keeps explicit links, remote and alternate output out of local previews and checks the press target',()=>{
+ let local=true;
+ const h=panelHarness({isLocalTerminal:()=>local});
+ h.el('#preview-folder').files=[file('root/src/a.md','a'),file('root/src/b.md','b')];
+ h.el('#preview-folder').handlers.change();
+ const view=(text='src/a.md')=>({...frame(text),session:'pty-demo',epoch:1,screen:'primary'});
+ const hidden=view(),linked=view();
+ hidden.rows[0][4].style=256;linked.rows[0][2].hyperlink_id=1;
+ const gesture=(start,end=start)=>{
+  h.api.dismiss();h.setFrame(start);
+  h.pointer('pointerdown',{ctrlKey:true});h.setFrame(end);
+  h.pointer('pointerup',{ctrlKey:true});h.pointer('click',{ctrlKey:true});
+  return !h.el('#preview-confirmation').hidden;
+ };
+ local=false;assert.equal(gesture(view()),false);
+ local=true;assert.equal(gesture({...view(),screen:'alternate'}),false);
+ assert.equal(gesture(linked),false);
+ assert.equal(gesture(hidden,view()),false);
+ assert.equal(gesture(view(),hidden),false);
+ assert.equal(gesture(view(),view('src/b.md')),false);
+ assert.equal(gesture(view(),view()),true,'unrelated frames do not interrupt an unchanged reference');
+ assert.equal(h.el('#preview-title').textContent,'src/a.md');
 });

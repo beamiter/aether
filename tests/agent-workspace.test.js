@@ -513,3 +513,31 @@ test('idle Workspace polls retain status text and publish each changed status on
     await h.act('detach');
   }
 });
+
+test('Workspace visible snapshots copy painted columns on attachment and subsequent frame updates',async()=>{
+  const owner={session:'b'.repeat(32),epoch:4,generation:4};
+  const identity={conversation:first,owner};
+  const cell=(text,extra)=>({text,foreground:'#000000',background:'#ffff00',width:1,style:0,...extra});
+  const cells=[cell('L',{style:4}),cell('中',{width:2,rendition:1}),cell(' ',{width:0}),
+    cell('e',{grapheme:'e\u0301',rendition:3}),cell('R'),cell('\u00a0'),cell('x',{rendition:1})];
+  const frame={version:3,session:owner.session,epoch:owner.epoch,revision:1,layout:1,cols:7,
+    rows:[cells,Array(7).fill(cell(' '))],cursor_row:0,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  const next=[cell('界',{width:2}),cell(' ',{width:0}),cell('y',{rendition:1}),cell('Z'),...Array(3).fill(cell(' '))];
+  const delta={kind:'delta',frame:{...frame,base_revision:1,revision:2,rows:[{index:1,cells:next}]}};
+  const h=catalogHarness((command,args)=>{
+    if(command==='workspace_catalog')return {generation:1,rows:[row(first)],next_before:null};
+    if(command==='workspace_attach')return {identity,frame};
+    if(args.operation.operation==='poll')return {kind:'polled',update:{frame:delta,writable:false,status:'Done',finished:true}};
+    return {kind:'receipt'};
+  });
+  const ink=[],canvas=h.button('canvas'),context=canvas.getContext();
+  context.fillText=text=>ink.push(text);
+  canvas.getContext=()=>context;
+  await h.act('refresh');
+  await h.act('attach');
+  try{
+    await h.act('copy-visible');
+    assert.equal(ink.join(''),'LR\u00a0界Z');
+    assert.equal(h.button('output').value,'L   R\u00a0\n界 Z');
+  }finally{await h.act('detach');}
+});

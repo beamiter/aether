@@ -41,9 +41,11 @@ function harness(draws){
  }
  const panel=installFilePreviewPanel(doc,{getFrame:()=>outerFrame,getEpoch:()=>epoch});
  function click(text,offset){
-  outerFrame={session:'pty-demo',epoch,cols:text.length,rows:[[...text].map(text=>({text,width:1}))]};
-  let prevented=false;el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:offset+.5,clientY:.5,
-   preventDefault(){prevented=true;}});
+  outerFrame={session:'pty-demo',epoch,screen:'primary',cols:text.length,rows:[[...text].map(text=>({text,width:1}))]};
+  let prevented=false;
+  const event={button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:offset+.5,clientY:.5,
+   isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,preventDefault(){prevented=true;}};
+  for(const phase of ['pointerdown','pointerup','click'])el('canvas').handlers[phase](event);
   return prevented;
  }
  return {el,click,panel,nextEpoch(){epoch++;panel.dismiss();}};

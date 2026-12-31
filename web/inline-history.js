@@ -2,7 +2,7 @@ import {cssColor} from './cell-colors.js';
 import {acceptHistoryProjection, channelCounter, CHANNEL_RENDITION_VERSION, historySourceIndex} from './frames-v4.js';
 import {CELL_HEIGHT, clearPaint, paint} from './frames.js';
 import {MAX_LOCAL_SHELLS} from './local-layout.js';
-import {installTerminalSelection, wrappedCopyEnd} from './terminal-selection.js';
+import {installTerminalSelection, visibleCellText, wrappedCopyEnd} from './terminal-selection.js';
 import {terminalCellAt} from './viewport.js';
 
 // Arithmetic at a row boundary must not manufacture an extra painted row.
@@ -65,9 +65,16 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
         if (!painted || painted.frame !== frame) return '';
         if (row >= painted.archived) return undefined;
         const {page, top, first} = painted;
-        const bounds = page.offsets[top - first + row];
-        const limit = Math.min(frame.cols, bounds.length - 1);
-        return page.text.slice(bounds[Math.min(left,limit)], bounds[Math.min(right,limit)]);
+        const index = top - first + row;
+        const bounds = page.offsets[index];
+        const end = Math.min(right, frame.cols, bounds.length - 1);
+        // Nonempty offsets match the admitted cell text exactly. Skip
+        // structural padding without copying hidden text from the archive.
+        let text = '';
+        for (let col = left; col < end; col++) {
+          if (bounds[col] !== bounds[col+1]) text += visibleCellText(page.rows[index][col]);
+        }
+        return text;
       },
     }) : null;
 
@@ -131,8 +138,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   }
 
   async function render(current) {
-    if (current.loading) return;
-    current.loading = true;
+    if (current.loading && !current.painted) return;
     const isCurrent = () => reader === current && getOwner() === current.owner;
     try {
       while (isCurrent()) {
@@ -159,7 +165,9 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           const translate = -fraction * CELL_HEIGHT;
           const end = Math.min(current.edge, top + shownHeight);
           if (top >= first && top < first + page.rows.length &&
-              (end <= first + page.rows.length || current.requestedTop === top)) {
+              (end <= first + page.rows.length || !current.loading && current.requestedTop === top)) {
+            // A reversal into the cached rows doesn't depend on the remote read.
+            if (current.loading) current.loading.retired = true;
             const previous = current.painted;
             if (surface?.style && surfaceOverflow === undefined) {
               surfaceOverflow = surface.style.overflow;
@@ -201,21 +209,39 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             selection?.present(shown, current.owner.generation);
             return;
           }
-          if (current.requestedTop === top) {
+          if (current.loading) return;
+          // Leave room on both sides of an upward scroll. Anchoring the
+          // first requested row at the top would fetch a page per wheel row.
+          const spare = Math.floor((page.rows.length - shownHeight) / 2);
+          const reserve = top < first && first - top <= spare && current.oldest === oldest ? spare : 0;
+          const start = Math.max(0, top - reserve);
+          if (current.requestedTop === start) {
             reset();
             return;
           }
-          current.requestedTop = top;
+          current.requestedTop = start;
           const painted = current.painted;
           const anchorIndex = current.oldest !== oldest && painted?.page === page
             ? Math.max(retainedIndex, painted.top - first) : retainedIndex;
-          position = {anchor: page.sources[anchorIndex], shift: top - first - anchorIndex};
+          position = {anchor: page.sources[anchorIndex], shift: current.requestedTop - first - anchorIndex};
         }
         const requestedOldest = oldest;
-        const value = await fetchHistory(current.owner, {
-          frameVersion: CHANNEL_RENDITION_VERSION, compactOffsets: true, offset: 0, ...position,
-        });
+        const request = current.loading = {};
+        let value;
+        try {
+          value = await fetchHistory(current.owner, {
+            frameVersion: CHANNEL_RENDITION_VERSION, compactOffsets: true, offset: 0, ...position,
+          });
+        } catch (error) {
+          if (!request.retired) throw error;
+        } finally {
+          current.loading = false;
+        }
         if (!isCurrent()) return;
+        if (request.retired) {
+          current.requestedTop = undefined;
+          continue;
+        }
         // A resize drag may deliver multiple layouts while the request is
         // outstanding. Only fetch the latest one after this reply.
         if (current.resume && frame !== current.frame) continue;
@@ -246,7 +272,9 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           const index = next.sources.findIndex(source => source.row === position.anchor.row && source.column === position.anchor.column);
           const first = pageStart(next);
           const requested = index < 0 ? 0 : index + position.shift;
-          const top = first + Math.max(0, Math.min(next.rows.length - 1, requested));
+          // Pruning may clip the reserved rows. Reapply the exact
+          // scroll distance before clamping at the retained edge.
+          const top = first + Math.min(next.rows.length - 1, requested);
           const moved = current.edge - current.distance - current.requestedTop;
           current.edge = next.total_rows;
           current.distance = Math.max(0, current.edge - top - moved);
@@ -259,8 +287,6 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       }
     } catch {
       if (isCurrent()) reset();
-    } finally {
-      current.loading = false;
     }
   }
 
@@ -352,6 +378,12 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   }, {capture: true, passive: false});
   canvas.addEventListener('pointerdown', event => {
     stopMotion();
+    if (reader?.loading && reader.painted) {
+      // A drag owns the displayed rows, including their subpixel offset.
+      const {top, fraction} = reader.painted;
+      reader.distance = reader.edge - top - fraction;
+      reader.loading.retired = true;
+    }
     event.preventDefault();
     focus();
   });

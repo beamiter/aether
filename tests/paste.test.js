@@ -1,8 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {installPasteReview} from '../web/paste.js';
-function harness(options={}){
+function harness(options={},ownerDocument){
  const el=()=>({value:'',hidden:false,disabled:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;}});
  const panel=el(),preview=el(),escaped=el(),confirm=el(),cancel=el(),sent=[],errors=[];let epoch=1;
+ panel.ownerDocument=ownerDocument;
  const lineOnly=el(),summary=el(),warning=el();
  const review=installPasteReview({panel,preview,escaped,confirm,cancel,lineOnly,summary,warning,getEpoch:()=>epoch,send:(text,owner)=>sent.push({text,owner}),onError:m=>errors.push(m),...options});
  return {panel,preview,escaped,confirm,cancel,lineOnly,summary,warning,sent,errors,...review,setEpoch:value=>epoch=value};
@@ -162,10 +163,10 @@ test('single-line format characters retain existing direct paste policy',()=>{
  const h=harness(),text='עברית\u202e\u200d';h.offer(text);assert.deepEqual(h.sent,[{text,owner:1}]);assert.equal(h.panel.hidden,true);
 });
 
-function focusHarness(options){
- const h=harness(options),document={activeElement:null};let focused=0;
+function focusHarness(options,document={activeElement:null}){
+ const h=harness(options,document);let focused=0;
  const origin={isConnected:true,focus(){focused++;document.activeElement=this;}};
- h.panel.ownerDocument=document;h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel,h.lineOnly].includes(target);
+ h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel,h.lineOnly].includes(target);
  return {...h,document,origin,focused:()=>focused};
 }
 function menuHarness(read){
@@ -360,5 +361,116 @@ test('a Return queued before a rejected native paste consumes only that press an
    assert.equal(h.errors.length,1);
    assert.deepEqual(h.sent,[]);
   }
+ }
+});
+
+test('Tab starts each readonly review at the first line without changing the payload',()=>{
+ const h=harness(),focus=[],selection=[];
+ h.preview.focus=()=>focus.push('preview');
+ h.preview.setSelectionRange=(start,end)=>selection.push([start,end,h.preview.value]);
+ const text='Text with an intentionally long line. '.repeat(80)+'\r\nLast.';
+ h.offer(text);
+ assert.deepEqual(selection,[[0,0,text]]);
+ assert.deepEqual(focus,[]);
+ h.confirm.handlers.click();
+ assert.equal(h.sent.length,1);
+ assert.equal(h.sent[0].text,text);
+ h.offer('Replacement\n');
+ assert.deepEqual(selection.at(-1),[0,0,'Replacement\n']);
+});
+
+test('escaped original distinguishes invisible Unicode, blank glyphs and nonstandard spaces',()=>{
+ const h=harness();
+ for(const cp of [0x034f,0xfe0f,0xe0100,0x115f,0x3164,0x2800,0xa0,0x2007,0x3000]){
+  const ch=String.fromCodePoint(cp),distinct=new Set();
+  for(const text of ['note'+ch+'book\r\n','notebook'+ch+'\r\n']){
+   h.offer(text);
+   assert.equal(h.preview.value,text);
+   assert.equal(h.escaped.textContent.includes(ch),false);
+   assert.match(h.escaped.textContent,/\\u/);
+   assert.equal(JSON.parse(h.escaped.textContent),text);
+   assert.match(h.warning.textContent,/hidden characters/);
+   assert.equal(h.lineOnly.hidden,true);
+   distinct.add(h.escaped.textContent);
+   h.confirm.handlers.click();
+   assert.equal(h.sent.at(-1).text,text);
+  }
+  assert.equal(distinct.size,2);
+  const single='note'+ch+'book';
+  h.offer(single);
+  assert.equal(h.panel.hidden,true);
+  assert.equal(h.sent.at(-1).text,single);
+ }
+ const readable='  Note  中文  \n';
+ h.offer(readable);
+ assert.equal(h.escaped.textContent,JSON.stringify(readable));
+ assert.doesNotMatch(h.warning.textContent,/hidden characters/);
+ assert.equal(h.lineOnly.hidden,false);
+});
+
+test('inline prompts reveal the preview only when the originating input retains focus',()=>{
+ const h=harness(),origin={},seen=[];
+ h.panel.ownerDocument={activeElement:origin};
+ h.preview.scrollIntoView=options=>seen.push(options);
+ h.offer('First\nSecond',origin);
+ assert.deepEqual(seen,[{block:'nearest',inline:'nearest'}]);
+ h.panel.ownerDocument.activeElement={};
+ h.offer('Replaced\n',origin);
+ h.offer('No origin\n');
+ assert.equal(seen.length,1);
+ assert.equal(h.sent.length,0);
+});
+
+test('the Paste menu leaves IME and handled keys alone and waits for a fresh activation',async()=>{
+ let reads=0;
+ const h=menuHarness(async()=>{reads++;return {kind:'text',text:'first\nsecond'};});
+ h.open();
+ function stroke(key,extra={}){
+  const event={key,code:key,preventDefault(){this.defaultPrevented=true;},...extra};
+  h.button.handlers.keydown(event);
+  return event;
+ }
+ for(const props of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true}]){
+  stroke('Escape',props);
+  assert.equal(h.button.hidden,false);
+ }
+ assert.equal(stroke('Enter',{repeat:true}).defaultPrevented,true);
+ assert.ok(!stroke('ArrowLeft').defaultPrevented);
+ assert.equal(reads,0);
+ assert.ok(!stroke('Enter').defaultPrevented);
+ await h.button.handlers.click();
+ assert.equal(reads,1);
+ assert.equal(h.panel.hidden,false);
+ assert.deepEqual(h.sent,[]);
+ h.confirm.handlers.click();
+ assert.deepEqual(h.sent,[{text:'first\nsecond',owner:1}]);
+});
+
+test('Workspace and Vim keep held review actions out of the returning input without terminal shortcuts',()=>{
+ for(const action of ['escape','confirm','cancel','origin']){
+  const hooks={};
+  const doc={activeElement:null,defaultView:{addEventListener(name,fn){hooks[name]=fn;}}};
+  const h=focusHarness({},doc);
+  const target=action==='escape'?h.preview:h[action];
+  doc.activeElement=target;
+  h.offer('first\nsecond',h.origin);
+  const key=action==='escape'||action==='origin'?'Escape':'Enter';
+  const original={key,code:key,target,currentTarget:target,shiftKey:key==='Enter',
+    preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
+  if(action==='origin')assert.ok(h.handleOriginKey(original));
+  else reviewKey(h,original);
+  if(key==='Enter')target.handlers.click();
+  assert.equal(doc.activeElement,h.origin);
+  const repeats=(extra={})=>{
+   const event={...original,defaultPrevented:false,currentTarget:doc.defaultView,target:h.origin,...extra};
+   hooks.keydown(event);
+   return event.defaultPrevented;
+  };
+  assert.ok(repeats({repeat:true}));
+  hooks.keyup({key:'Shift',code:'ShiftLeft'});
+  assert.ok(repeats({repeat:false,shiftKey:false}));
+  hooks.keyup(original);
+  assert.ok(!repeats({shiftKey:false}));
+  assert.equal(h.sent.length,action==='confirm'?1:0);
  }
 });

@@ -50,6 +50,22 @@ export function createHeldKeys() {
   return {hold, holdComposition, blocks, release, clear:() => held.clear()};
 }
 
+// Focus can move across tools before keyup. Catch the held key before
+// document-level shortcuts or the newly focused terminal can use it.
+export function captureHeldKeys(document, held = createHeldKeys()) {
+  const win = document.defaultView;
+  const capture = win?.addEventListener ? win : document;
+  capture.addEventListener?.('keydown', event => {
+    if (held.blocks(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+  capture.addEventListener?.('keyup', held.release, true);
+  win?.addEventListener?.('blur', held.clear);
+  return held;
+}
+
 export function shortcutBindings(actions, overrides = []) {
   const byId = new Map(actions.filter(action => action.id).map(action => [action.id, action]));
   const bindings = new Map();

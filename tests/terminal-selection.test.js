@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {acceptFull, acceptUpdate} from '../web/frames.js';
-import {installTerminalSelection,visibleGridText} from '../web/terminal-selection.js';
+import {installTerminalSelection,rectangleText,visibleGridText} from '../web/terminal-selection.js';
 import {acceptChannelFrame,acceptChannelPayload,decodeLocalChannelEvent} from '../web/frames-v4.js';
 import {admittedRows,DenseChannelRow} from '../web/channel-rows.js';
 import {binaryChannelEvent,packedRow} from './fixtures/packed-channel.js';
@@ -555,4 +555,30 @@ test('an icon adjoining a wrapped CJK path remains outside the word on ordinary 
     h.event('pointerup',point(0,1));
     assert.equal(h.selection.snapshot().text,icon);
   }
+});
+
+test('concealed wide and combining clusters take only their painted columns across packed and dense soft wraps',()=>{
+ const owner={session:'selection',epoch:1};
+ const cell=(text,width=1,style=0)=>({text,width,style,background:'#ffdf00',foreground:'#111111'});
+ const logical=[
+  {wrapped:true,cells:[cell('A'),cell('界',2,4),cell(' ',0),cell('e\u0301',1,4)]},
+  {wrapped:false,cells:[cell('中',2),cell(' ',0),cell('b'),cell('x',1,4)]},
+ ];
+ for(const version of [8,9]){
+  const stamp={version,session:owner.session,epoch:'1',resource_generation:'1',revision:'1',layout:'1',
+   screen:'primary',cursor_row:1,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  const rows=logical.map(row=>version===8?packedRow(row):{wrapped:row.wrapped,columns:4,
+   text:row.cells.map(cell=>cell.text).join(''),cell_bytes:Buffer.from(row.cells.flatMap(cell=>[
+    17,17,17,255,223,0,cell.style,cell.width,cell.text.length])).toString('base64')});
+  const current=acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:4,rows}),owner);
+  const h=harness({left:0,top:0,width:40,height:40});
+  h.selection.present(current);
+  for(const altKey of [false,true]){
+   h.event('pointerdown',point(1,3,{altKey}));
+   h.event('pointerup',point(0,0,{altKey}));
+   assert.equal(h.selection.snapshot().text,altKey?'A   \n中b ':'A   中b ');
+  }
+  assert.equal(rectangleText(current.rows,4,{top:0,bottom:1,left:0,right:4}),'A界e\u0301\n中bx',
+   'the archive verification path still receives exact original clusters');
+ }
 });

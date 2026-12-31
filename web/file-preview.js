@@ -1,5 +1,6 @@
 import {MAX_IMAGE_BYTES,rasterInfo,decodeRaster} from './raster-preview.js';
 import {admittedRows,rowCell} from './channel-rows.js';
+import {CELL_CONCEALED} from './frames-v4.js';
 // Host-owned, opt-in local snapshot preview. No terminal output grants access:
 // only File objects supplied by the user's directory picker may be read.
 const MAX_FILES=2048, MAX_TEXT_BYTES=256*1024;
@@ -113,6 +114,24 @@ function referenceLocation(text,offset){
  return {end:offset+match[0].length,line,byteColumn};
 }
 
+export function sameFileReference(a,b){
+ return !!a&&!!b&&a.path===b.path&&a.line===b.line&&a.column===b.column;
+}
+
+function paintedReference(text,at,paths,explicitOnly,hidden){
+ // Preserve ambiguity checks against the original, including literal colon
+ // names. Cutting hidden clusters must never select a different sibling.
+ const original=selectedReferenceAtText(text,at,paths,explicitOnly);
+ if(!original||!hidden.length)return original;
+ let masked='',offset=0;
+ for(const [start,end] of hidden){
+  masked+=text.slice(offset,start)+'\0'.repeat(end-start);
+  offset=end;
+ }
+ const visible=selectedReferenceAtText(masked+text.slice(offset),at,paths,explicitOnly);
+ return sameFileReference(original,visible)?original:null;
+}
+
 function referenceTextAtCell(frame,row,column){
  const rows=admittedRows(frame.rows);
  let first=row,last=row,explicitOnly=false,cutBefore=false,cutAfter=false;
@@ -133,6 +152,7 @@ function referenceTextAtCell(frame,row,column){
   if(!explicitOnly&&rows[last].wrapped===true)return null;
  }
  // No selected local path or delimiter can contain this cut marker.
+ const hidden=[];
  let text=cutBefore?'\0':'',at=-1;
  for(let index=first;index<=last;index++){
   const cells=rows[index];
@@ -151,10 +171,13 @@ function referenceTextAtCell(frame,row,column){
   for(let col=0;col<end;col++){
    const cell=rowCell(cells,col);
    if(index===row&&col===column)at=cell.width===0?Math.max(0,text.length-1):text.length;
-   if(cell.width!==0)text+=cell.text;
+   if(cell.width!==0){
+    if(cell.style&CELL_CONCEALED)hidden.push([text.length,text.length+cell.text.length]);
+    text+=cell.text;
+   }
   }
  }
- return at<0?null:{text:cutAfter?text+'\0':text,at,explicitOnly};
+ return at<0?null:{text:cutAfter?text+'\0':text,at,explicitOnly,hidden};
 }
 
 function angleDestinationAt(text,at){
@@ -170,7 +193,7 @@ export function selectedReferenceAtCell(frame,row,column,paths){
  if(!frame||!Number.isInteger(row)||!Number.isInteger(column)||row<0||column<0||column>=frame.cols||!frame.rows[row])return null;
  const reference=referenceTextAtCell(frame,row,column);
  if(!reference)return null;
- return selectedReferenceAtText(reference.text,reference.at,paths,reference.explicitOnly);
+ return paintedReference(reference.text,reference.at,paths,reference.explicitOnly,reference.hidden);
 }
 
 export function selectedReferenceAtHistoryCell(page,row,column,paths){
@@ -185,7 +208,16 @@ export function selectedReferenceAtHistoryCell(page,row,column,paths){
  const cell=cells[lead],bounds=page.offsets[row];
  if(!cell||cell.hyperlink_id!==undefined||lead+1>=bounds.length||bounds[lead+1]<=bounds[lead])return null;
  const start=page.offsets[first][0],end=page.offsets[last].at(-1),at=bounds[lead]-start;
- return at>=0&&at<end-start?selectedReferenceAtText(page.text.slice(start,end),at,paths):null;
+ if(at<0||at>=end-start)return null;
+ const hidden=[];
+ for(let i=first;i<=last;i++){
+  const offsets=page.offsets[i];
+  for(let col=0;col+1<offsets.length;col++){
+   if(offsets[col]<offsets[col+1]&&(page.rows[i][col].style&CELL_CONCEALED))
+    hidden.push([offsets[col]-start,offsets[col+1]-start]);
+  }
+ }
+ return paintedReference(page.text.slice(start,end),at,paths,false,hidden);
 }
 
 // Completed cards expose literal spans of their captured text. Keep the

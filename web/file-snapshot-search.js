@@ -1,4 +1,4 @@
-import {createHeldKeys} from './shortcut-settings.js';
+import {captureHeldKeys} from './shortcut-settings.js';
 import {indexSourceText, nextSourceMatch, parseSourcePosition, sourceMatchStatus} from './file-preview-source.js';
 import {bindFilterInput} from './filter-input.js';
 import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.js';
@@ -6,8 +6,9 @@ import {plainTextRange, revealTextRange, setPreText} from './preformatted-text.j
 // Each reader owns just its displayed text. Find and Go to never fetch a
 // new file or replace a document's version, revision or download pin.
 export function installSnapshotSearch(document, {
-  prefix = 'files', sectionId = 'snapshot', textId = 'text', onExit, held = createHeldKeys(),
+  prefix = 'files', sectionId = 'snapshot', textId = 'text', onExit, held: sharedKeys,
 } = {}) {
+  const held = captureHeldKeys(document, sharedKeys);
   const get = id => document.getElementById(prefix + '-' + id);
   const section = get(sectionId), text = get(textId), status = get('find-status');
   const query = get('find'), sensitive = get('match-case'), word = get('whole-word');
@@ -97,17 +98,6 @@ export function installSnapshotSearch(document, {
     field.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
   }
 
-  // A held key can reach another control after focus moves. Suppress its
-  // repeats before document-level custom shortcuts get the event.
-  const capture = win?.addEventListener ? win : document;
-  capture.addEventListener?.('keydown', event => {
-    if (held.blocks(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-  }, true);
-  capture.addEventListener?.('keyup', held.release, true);
-  win?.addEventListener?.('blur', held.clear);
   section.addEventListener('keydown', event => {
     if (!source || event.defaultPrevented) return;
     const {key, ctrlKey, shiftKey} = event;

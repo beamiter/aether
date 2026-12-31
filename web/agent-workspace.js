@@ -1,6 +1,7 @@
 import {notifyWorkspaceChange,registerWorkspaceView} from './workspace-views.js';
 import {viewportDimensions} from './viewport.js';
 import {acceptFull,acceptUpdate,clearPaint,paint} from './frames.js';
+import {visibleCellText} from './terminal-selection.js';
 import {installIme} from './ime.js';
 import {installPasteReview} from './paste.js';
 import {terminalKeyName} from './terminal-keys.js';
@@ -503,8 +504,7 @@ export function installWorkspace(document,invoke){
   });
   byId('workspace-copy-visible').addEventListener('click',()=>{
     if(!active?.frame)return;
-    output.value=active.frame.rows.map(row=>row.filter(cell=>cell.width!==0)
-      .map(cell=>cell.text).join('').replace(/ +$/,'')).join('\n');
+    output.value=active.frame.rows.map(row=>row.map(visibleCellText).join('').replace(/ +$/,'')).join('\n');
     output.hidden=false;
   });
   controls();

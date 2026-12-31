@@ -891,7 +891,7 @@ dialog .buttons {
 #cursor-status {font: 12.5px ui-monospace, monospace;}
 
 #paste-escaped, #workspace-paste-escaped {
-  white-space: pre-wrap;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
   max-height: 12em;
   overflow: auto;
@@ -902,7 +902,7 @@ dialog .buttons {
   font-family: var(--terminal-font-family, ui-monospace, monospace);
   font-size: .96rem;
 }
-#paste-escaped:focus-visible, #workspace-paste-escaped:focus-visible {outline: 2px solid var(--accent); outline-offset: 2px;}
+#paste-escaped:focus-visible, #workspace-paste-escaped:focus-visible, #vim9-paste-escaped:focus-visible {outline: 2px solid var(--accent); outline-offset: 2px;}
 
 /* Local File Preview Drawer */
 #file-preview {
@@ -1495,7 +1495,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #vim9-input:focus-visible {box-shadow: none; outline: none;}
 #vim9-preedit {z-index: 1; width: max-content; white-space: pre; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, var(--accent-2) 28%, var(--panel)); color: var(--ui-text); text-decoration: underline;}
 #vim9-paste-review {padding: 12px; margin-top: 10px; border: 1px solid var(--warning-border); border-radius: var(--radius-md); background: var(--warning-soft);}
-#vim9-paste-review pre {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto;}
+#vim9-paste-review pre {white-space: break-spaces; overflow-wrap: anywhere; max-height: 16em; overflow: auto;}
 
 #ssh-files, #ssh-workspace {max-width: 1080px; margin: 0 auto 20px; padding: 0 20px;}
 #ssh-files > summary, #ssh-workspace > summary {cursor: pointer; font-weight: 650;}
@@ -2558,7 +2558,8 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   position: fixed;
   display: flex;
   flex-direction: column;
-  z-index: 9;
+  /* Keep the review above both the workspace rail and the file drawer. */
+  z-index: 18;
   inset: calc(var(--header-height) + 10px) 14px auto auto;
   box-sizing: border-box;
   width: min(42rem, calc(100% - 28px));
@@ -2609,6 +2610,22 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 }
 @media (max-width: 470px) {
   #paste-line-only {width: 100%;}
+}
+@media (max-height: 360px), (max-width: 380px) {
+  #paste-review {
+    top: calc(var(--header-height) + 3px);
+    right: 5px;
+    width: min(42rem, calc(100% - 10px));
+    max-height: calc(100vh - var(--header-height) - 8px);
+  }
+  #paste-review .paste-actions {padding: 6px 8px; gap: 4px;}
+  #paste-review .paste-actions button {padding: 4px 6px;}
+  #paste-review .paste-content {min-height: 2.5rem; padding: 5px 8px;}
+  #paste-review h2 {font-size: 1rem;}
+  #paste-review h2 .ui-icon {display: none;}
+  #paste-review .paste-heading {gap: 2px 6px;}
+  #paste-summary {font-size: .86rem;}
+  #paste-warning {margin: 4px 0 6px; line-height: 1.3;}
 }
 
 /* ===================== Spotlight Command Palette, Tab Picker & Shortcuts ===================== */

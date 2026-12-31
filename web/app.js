@@ -41,7 +41,7 @@ import {installTerminalMouse} from './terminal-mouse.js';
 import {installTerminalFocus} from './terminal-focus.js';
 import {installToolPanelFocus} from './tool-panel-focus.js';
 import {installTerminalCursor} from './terminal-cursor.js';
-import {installTerminalSelection,wrappedCopyEnd} from './terminal-selection.js';
+import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from './terminal-selection.js';
 import {installWorkbench} from './workbench.js';
 import {installTerminalShell} from './terminal-shell.js';
 import {installTerminalTabPicker} from './terminal-tab-picker.js';
@@ -4438,7 +4438,7 @@ document.querySelector('#copy-visible').addEventListener('click',()=>{
     const wrapped=joinWrappedRows&&(frame.row_wrapped?.[index]??row.wrapped);
     const boundary=wrapped&&index+1<frame.rows.length?wrappedCopyEnd(frame,index):undefined;
     const end=Math.min(frame.cols,boundary??frame.cols);
-    const text=(end>=row.length?row:row.slice(0,end)).filter(cell=>cell.width!==0).map(cell=>cell.text).join('');
+    const text=(end>=row.length?row:row.slice(0,end)).map(visibleCellText).join('');
     return wrapped
       ? text : text.replace(/ +$/,'')+(index+1<frame.rows.length?'\n':'');
   }).join('');
