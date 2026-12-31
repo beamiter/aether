@@ -1350,15 +1350,16 @@ def exercise_hyperlinks(driver, owned):
         finally:
             driver.command("DELETE", "/actions")
 
-    write_link(target + "/hidden", "VISIBLE_SUFFIX", concealed=True)
-    verify_hint(None)
-    hover(pressed=True)
     write_link(target, "VALID_LINK")
     verify_hint(target)
-    assert not opened.exists(), "a concealed cell or plain hover opened a URI"
+    assert not opened.exists(), "hover opened the URI without a click"
     hover(pressed=True)
     wait_for(lambda: opened.is_file() and opened.read_text().splitlines() == [target],
              "explicit hyperlink did not reach the native default handler")
+    write_link(target + "/hidden", "VISIBLE_SUFFIX", concealed=True)
+    verify_hint(None)
+    hover(pressed=True)
+    assert opened.read_text().splitlines() == [target], "a concealed cell opened a URI"
     write_link("https://user@aether-hyperlink.test/rejected", "REFUSED_LINK")
     verify_hint(None)
     hover(pressed=True)
