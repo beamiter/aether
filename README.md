@@ -1192,16 +1192,19 @@ terminal. Aether loads TOML and YAML from the shared workflow format. It reads
 the user configuration directory's `aether/workflows` first, then directories
 in `AETHER_WORKFLOW_DIR`, followed by the user and system data directories'
 `aether/workflows`. The first workflow with a given name wins. Search by name,
-description, or tag. In the list or sidebar, `Page Up` and `Page Down` move
-by the visible height and `Ctrl+F` returns to the search field. Press Enter
+description, or tag. Tab visits just the selected workflow in the list
+or sidebar. Use ↑ and ↓ to change the selection, `Page Up` and `Page Down`
+to move by the visible height, and `Ctrl+F` to return to search. Press Enter
 in the search field to preview a workflow. Release Enter before the next step.
 Fill in its arguments and press Enter in an argument field or choose **Insert at
 cursor** to put the rendered line into the original jsh editor. Review the line
 there and press Enter to run it.
 
-**Back to workflows** keeps the most recent edited set of arguments in
-memory for this picker, up to 65,536 UTF-16 code units across all fields.
-Reopen the same workflow to resume editing.
+In the preview, press Esc or choose **Back to workflows** to return to
+the selected row. Aether keeps the most recent argument draft in this
+picker, up to 65,536 UTF-16 code units across all fields. Reopen the same
+workflow to resume editing. In the list, Esc dismisses the setup instructions
+if open, then closes the picker on the next press.
 **Reset arguments** restores its defaults. Closing the picker, reloading
 the library or inserting the command clears the draft.
 

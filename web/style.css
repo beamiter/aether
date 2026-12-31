@@ -768,47 +768,6 @@ dialog .buttons {
 }
 #terminal-chat-send:hover:enabled {background: var(--accent-mid);}
 
-/* Workflow picker */
-#workflow-picker {
-  margin: 10px 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--panel);
-  box-shadow: var(--shadow-sm);
-}
-.workflow-controls, #workflow-results li {display: flex; align-items: center; flex-wrap: wrap; gap: 8px;}
-.workflow-controls label {display: flex; align-items: center; gap: 8px; min-width: min(100%, 16rem);}
-#workflow-search {flex: 1;}
-#workflow-status:empty {display: none;}
-#workflow-results {padding: 0; margin: 10px 0 0; list-style: none;}
-#workflow-results li {
-  margin: 5px 0;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-input) 55%, transparent);
-}
-#workflow-title {margin: .4em 0; font-size: 16px;}
-#workflow-command {
-  max-height: 8em;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  unicode-bidi: isolate;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-input);
-}
-#workflow-args {display: grid; gap: 8px; margin: 10px 0;}
-#workflow-args label {display: grid; gap: 4px;}
-#workflow-insert:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-color: transparent;
-}
-
 /* Agent Workspace, Native Tasks, Missions, Tools, Queue */
 #agent-workspace {max-width: 1080px; margin: 0 auto 20px; padding: 0 20px;}
 #agent-workspace > summary {cursor: pointer; font-weight: 650;}

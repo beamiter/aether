@@ -682,19 +682,26 @@
 </div>
 <section id="workflow-picker" hidden aria-label="Shell workflows">
   <div class="workflow-controls">
-    <label>Find workflows <input id="workflow-search" type="search" maxlength="4096" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F Control+N Control+P Control+Home Control+End PageUp PageDown"></label>
-    <button id="workflow-close" type="button">Close workflows</button>
+    <label>
+      <svg class="ui-icon" aria-hidden="true"><use href="#icon-workflow"></use></svg><span>Workflows</span>
+      <input id="workflow-search" type="search" placeholder="Name, description or tag" aria-label="Find workflows" aria-controls="workflow-results" aria-describedby="workflow-status" maxlength="4096" autocomplete="off" spellcheck="false" aria-keyshortcuts="Control+F Control+N Control+P Control+Home Control+End PageUp PageDown">
+    </label>
+    <button id="workflow-reload" type="button" aria-label="Reload workflows" title="Rescan workflow files and keep this search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-refresh"></use></svg><span>Reload</span></button>
+    <button id="workflow-help" type="button" aria-controls="workflow-location" aria-expanded="false" aria-label="Add workflows" title="How to add workflows"><svg class="ui-icon" aria-hidden="true"><use href="#icon-plus"></use></svg><span>Add workflows</span></button>
+    <button id="workflow-back" type="button" aria-label="Back to workflows" title="Back to workflows (Esc)" aria-keyshortcuts="Escape"><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg><span>Back<span> to workflows</span></span></button>
+    <button id="workflow-insert" type="button" title="Insert at the shell prompt for review without running the command">Insert at cursor</button>
+    <button id="workflow-close" type="button" title="Close workflows" aria-label="Close workflows"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
-  <p id="workflow-status" role="status"></p>
-  <ul id="workflow-results"></ul>
-  <div id="workflow-fields" hidden>
+  <p id="workflow-location" tabindex="0" hidden></p>
+  <div class="workflow-info">
     <h2 id="workflow-title"></h2>
-    <pre id="workflow-command"></pre>
+    <p id="workflow-status" role="status"></p>
+  </div>
+  <ul id="workflow-results" aria-label="Matching workflows"></ul>
+  <div id="workflow-fields" hidden>
+    <p id="workflow-origin"></p>
+    <pre id="workflow-command" tabindex="0" aria-label="Command template"></pre>
     <div id="workflow-args"></div>
-    <div class="workflow-controls">
-      <button id="workflow-insert" type="button">Insert at cursor</button>
-      <button id="workflow-back" type="button">Back to workflows</button>
-    </div>
   </div>
 </section>
 <section id="codex-ide-panel" hidden role="dialog" aria-label="Codex IDE">

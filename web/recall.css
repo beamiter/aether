@@ -192,80 +192,138 @@
   outline-offset: 1px;
 }
 
-#workflow-status {overflow-wrap: anywhere; color: var(--muted); margin: 10px 0 0; font-size: .94em;}
-
-/* Browsing workflows must not resize the PTY under the form. The command
-   title and argument list scroll independently of the insertion controls. */
+/* Keep the PTY size fixed while browsing. Both views share an action
+   bar above the results so a second click on a row cannot insert it. */
 #terminal-panel[data-workbench] #workflow-picker {
   position: fixed;
   z-index: 5;
   top: calc(var(--center-top) + var(--toolbar-height) + 6px);
   left: calc(var(--center-left) + 8px);
   width: calc(var(--center-width) - 16px);
-  box-sizing: border-box;
   margin: 0;
-  max-height: max(8rem,calc(var(--center-height) - var(--toolbar-height) - 24px));
+  max-height: max(8rem, calc(var(--center-height) - var(--toolbar-height) - 24px));
   box-shadow: var(--shadow-lg);
 }
 #workflow-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 12px;
+  padding: 10px 12px;
+  box-sizing: border-box;
   min-width: 0;
   max-height: 48vh;
   overflow: auto;
   overscroll-behavior: contain;
-  scroll-padding-block: 4px 4.5rem;
-  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel);
 }
-#workflow-picker > .workflow-controls label {flex: 1 1 17rem; min-width: 0;}
-#workflow-search, #workflow-args input {min-width: 0; width: 100%;}
-#workflow-location, #workflow-origin, #workflow-results small {
-  color: var(--muted);
-  overflow-wrap: anywhere;
-  unicode-bidi: isolate;
-  font-size: .92em;
+.workflow-controls, .workflow-controls :is(button, label) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
+.workflow-controls {flex: none;}
+.workflow-controls label {font-weight: 650;}
+.workflow-controls label .ui-icon {color: var(--accent); width: 1.25em; height: 1.25em;}
+#workflow-search, #workflow-args input {min-width: 0; width: 100%; text-overflow: ellipsis;}
+#workflow-search {flex: 1; font-weight: 400;}
+#workflow-picker:has(#workflow-fields[hidden]) :is(#workflow-back, #workflow-insert),
+#workflow-status:empty, #workflow-results:empty, #workflow-origin:empty {display: none;}
+#workflow-help[aria-expanded=true] {background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);}
+#workflow-close, #workflow-back {background: transparent; color: var(--muted); border-color: transparent; padding: 7px;}
+#workflow-close:hover, #workflow-back:hover:enabled {background: var(--surface-control-hover); color: var(--ui-text);}
+#workflow-back {margin-right: auto;}
+#workflow-insert:enabled {background: var(--accent); color: var(--accent-ink); border-color: transparent;}
+#workflow-insert:enabled:hover {background: var(--accent-2);}
+#workflow-picker :is(p, li, h2, label, button) {overflow-wrap: anywhere; unicode-bidi: isolate;}
+#workflow-picker p {margin: 0; color: var(--muted); font-size: .94em; line-height: 1.4;}
+#workflow-location, .workflow-info, #workflow-results, #workflow-fields {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workflow-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  align-items: baseline;
+  flex: none;
+  max-height: min(6em, 20vh);
+}
+#workflow-title {margin: 0; font-size: 1.08rem;}
+#workflow-title:empty {display: none;}
 #workflow-location {
+  flex: none;
+  max-height: min(10em, 20vh);
   padding: 8px 10px;
-  margin: 8px 0;
   border-radius: var(--radius-sm);
   background: var(--surface-input);
   user-select: text;
 }
-#workflow-origin {margin: 0; user-select: text;}
-#workflow-origin:empty {display: none;}
-#workflow-results small {display: block; margin-top: 3px; color: var(--accent);}
+#workflow-origin {user-select: text;}
 #workflow-results {
-  max-height: min(48vh,28rem);
-  overflow: auto;
-  overscroll-behavior: contain;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: min(48vh, 28rem);
+}
+#workflow-results li {
+  display: grid;
+  grid-template-columns: minmax(12rem, 30%) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 3px;
+  border-top: 1px solid var(--border-subtle);
 }
 #workflow-results button, #sidebar-workflow-list button {
   overflow-wrap: anywhere;
   white-space: normal;
   text-align: start;
 }
-#workflow-results li > span {color: var(--muted); flex: 1 1 15rem;}
-#workflow-results li > span, #workflow-fields, #workflow-fields label {
-  min-width: 0;
+#workflow-results button {padding: 9px 10px; background: var(--surface-input);}
+#workflow-results button:enabled:hover {background: var(--accent-mid);}
+#workflow-results li > span {min-width: 0; color: var(--muted);}
+#workflow-results small {display: block; margin-top: 2px; color: var(--accent); font-size: .9em;}
+#workflow-fields {padding: 3px; min-width: 0; scroll-padding-block: 5px;}
+#workflow-command {
+  max-height: 8em;
+  overflow: auto;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: isolate;
+  padding: 10px 12px;
+  margin: 8px 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-input);
 }
-#workflow-args {grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr));}
-#workflow-args label {align-content: start;}
+#workflow-args {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+}
+#workflow-args input {scroll-margin-block: 2em;}
+#workflow-args label {display: grid; align-content: start; gap: 4px; min-width: 0;}
 #workflow-args button {grid-column: 1 / -1; justify-self: start;}
-#workflow-fields > .workflow-controls {
-  position: sticky;
-  bottom: -10px;
-  background: var(--panel);
-  border-top: 1px solid var(--border);
-  padding-block: 9px;
-  margin-bottom: -9px;
-}
-#workflow-picker:has(#workflow-fields:not([hidden])) > .workflow-controls {float: right;}
-#workflow-command {clear: both;}
 #workflow-args small {color: var(--muted);}
-@container workbench (width < 30rem) {
-  #workflow-picker {margin: 4px; padding: 8px;}
-  #workflow-picker > .workflow-controls label {flex-direction: column; align-items: stretch;}
+@container workbench (width < 48rem) {
+  .workflow-controls label span, #workflow-reload span, #workflow-back span span {display: none;}
+  #workflow-reload {padding: 7px;}
+}
+@container workbench (width < 33rem) {
+  #workflow-picker {gap: 6px; padding: 8px;}
+  .workflow-controls, .workflow-controls :is(button, label) {gap: 4px;}
+  #workflow-help span, .workflow-controls label .ui-icon {display: none;}
+  #workflow-help, #workflow-insert {padding-inline: 7px;}
+  #workflow-results li {grid-template-columns: minmax(0, 1fr);}
+  #workflow-results button {padding: 6px 8px;}
+  #workflow-results li > span {font-size: .92em; padding-inline: 4px;}
+  #workflow-location {padding: 5px 7px;}
+}
+@container workbench (width < 19rem) {
+  #workflow-back span {display: none;}
 }
 @media (max-width: 620px), (max-height: 560px) {
   #command-history {top: 2vh; padding: 10px; max-height: 96vh;}

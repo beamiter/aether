@@ -1312,6 +1312,15 @@ def exercise_bundled_workflows(driver):
         document.querySelectorAll('#workflow-results button').length === 6 &&
         document.querySelector('#workflow-results').textContent.includes('Create feature branch')
     """, "the shared workflow examples were missing in a fresh profile")
+    driver.type("#workflow-search", "\ue009\ue010\ue000")  # Ctrl+End
+    check(driver, "!!document.querySelector('#workflow-results li:last-child button:focus')",
+          "Ctrl+End did not select the last workflow")
+    driver.keys("\ue008", "\ue004")  # Shift+Tab
+    check(driver, "document.activeElement.id === 'workflow-close'",
+          "Shift+Tab visited an unselected workflow")
+    driver.keys("\ue004")
+    check(driver, "!!document.querySelector('#workflow-results li:last-child button:focus')",
+          "Tab lost the selected workflow")
     driver.click("#workflow-help")
     check(driver, """
         !document.querySelector('#workflow-location').hidden &&
@@ -1333,6 +1342,17 @@ def exercise_bundled_workflows(driver):
         document.querySelector('#workflow-insert').getBoundingClientRect().bottom <= innerHeight &&
         document.querySelector('#terminal-size').textContent === arguments[0]
     """, f"workflow preview lost the defaults, obscured the action or resized the terminal from {grid}", grid)
+    driver.type("#workflow-args input", "x\ue00c")
+    check(driver, """
+        document.querySelector('#workflow-fields').hidden &&
+        !!document.querySelector('#workflow-results button:focus') &&
+        document.querySelector('#workflow-search').value === 'find large files'
+    """, "Escape closed Workflows or lost the original result")
+    driver.keys(ENTER)
+    check(driver, """
+        document.activeElement === document.querySelector('#workflow-args input') &&
+        document.activeElement.value.includes('x')
+    """, "returning to a workflow lost the argument draft")
     driver.click("#workflow-close")
     check(driver, "document.activeElement.id === 'ime-input'", "workflow preview did not restore terminal focus")
     print(json.dumps({"shared_workflows": 6, "workflow_reload_and_preview": True}), flush=True)

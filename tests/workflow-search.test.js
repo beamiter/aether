@@ -11,7 +11,7 @@ test('an unchanged workflow title is not selectable until the current query rend
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
     addEventListener(name, listener) { this.listeners[name] = listener; },
-    setAttribute() {}, focus() {},
+    setAttribute() {}, removeAttribute() {}, focus() {},
   });
   const elements = new Map();
   const element = selector => {
@@ -81,8 +81,6 @@ function setup(invoke, confirm = receipt => receipt(null)) {
   const elements = new Map(), insertions = [], requests = [];
   const makeElement = () => ({
     dataset: {}, attributes: {}, children: [], listeners: {}, parentElement: {},
-    before(...children) { for (const child of children) elements.set('#' + child.id, child); },
-    after(...children) { this.before(...children); },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
     addEventListener(name, listener) {
@@ -124,6 +122,7 @@ function setup(invoke, confirm = receipt => receipt(null)) {
     key(key, extra = {}, target = get('picker')) {
       const event = {key, currentTarget: target, target: document.activeElement,
         preventDefault() { this.defaultPrevented = true; }, ...extra};
+      if (target !== document) document.listeners.keydown?.(event);
       target.listeners.keydown(event);
       return Boolean(event.defaultPrevented);
     },
@@ -485,6 +484,8 @@ test('pending insertion freezes the submitted arguments and rejection resumes th
   assert(input.readOnly && h.get('back').disabled && h.get('args').children[2].disabled);
   h.key('Enter');
   h.get('back').listeners.click();
+  assert(h.key('Escape'));
+  assert(!h.get('picker').hidden && !h.get('fields').hidden);
   assert.equal(h.insertions.length, 1);
   reject();
   await turn();
@@ -741,4 +742,145 @@ test('a repeat reaching workflows first stays blocked until release or window bl
   assert(h.workflows.consumeEnterRepeat(press));
   h.document.defaultView.listeners.blur();
   assert(!h.workflows.consumeEnterRepeat(press));
+});
+
+test('Tab returns to the chosen workflow in either list without visiting every other row', async () => {
+  const h = setup(request => request.action === 'search' ? list('Report', 'Branch') : list('Branch', 'Files', 'Report'));
+  h.workflows.toggle();
+  await turn();
+  const stops = () => [h.get('results').children.map(row => row.children[0]), h.sidebar.children]
+    .map(buttons => buttons.filter(button => button.tabIndex === 0).map(button => button.textContent));
+  assert.deepEqual(stops(), [['Branch'], ['Branch']]);
+  assert(h.key('End', {ctrlKey: true}));
+  assert.deepEqual(stops(), [['Report'], ['Report']]);
+  h.sidebar.children[0].focus();
+  assert.deepEqual(stops(), [['Branch'], ['Branch']]);
+  assert(h.key('ArrowUp', {}, h.sidebar));
+  const toggle = h.document.querySelector('#sidebar-workflows');
+  assert.equal(h.focus(), toggle);
+  assert(h.key('ArrowDown', {}, toggle));
+  assert.equal(h.focus(), h.sidebar.children[0]);
+  assert(h.key('f', {ctrlKey: true}, h.sidebar));
+  h.type('r');
+  await turn();
+  assert.deepEqual(stops(), [['Branch'], ['Branch']]);
+  assert(!h.key('Tab'), 'an inline picker must permit native Tab navigation');
+});
+
+test('Escape goes back with the argument draft, then hides help, then closes without sending repeats to the PTY', async () => {
+  const h = setup(request => request.action === 'select' ? fields(request.name) : list('First', 'Report'));
+  const esc = {key: 'Escape', code: 'Escape'};
+  const release = () => h.document.listeners.keyup(esc);
+  h.workflows.toggle();
+  await turn();
+  h.get('help').listeners.click();
+  await h.button(1).listeners.click();
+  h.focus().value = '中文草稿';
+  assert(h.key('Escape', esc));
+  assert(!h.get('picker').hidden && h.get('fields').hidden);
+  assert.equal(h.focus(), h.button(1));
+  assert(!h.get('location').hidden);
+  assert(h.key('Escape', {...esc, repeat: true}));
+  assert(h.key('Escape', {...esc, repeat: false}));
+  assert(!h.get('location').hidden);
+  release();
+  h.get('location').focus();
+  assert(h.key('Escape', esc));
+  assert.equal(h.focus(), h.get('help'));
+  assert(h.get('location').hidden);
+  assert.equal(h.get('help').attributes['aria-expanded'], 'false');
+  release();
+  await h.button(1).listeners.click();
+  assert.equal(h.focus().value, '中文草稿');
+  h.get('back').listeners.click();
+  assert(h.key('Escape', esc));
+  assert(h.get('picker').hidden);
+  assert(h.key('Escape', {...esc, repeat: true}, h.document));
+  release();
+  assert(!h.key('Escape', esc, h.document));
+  assert.equal(h.insertions.length, 0);
+});
+
+test('IME confirmation and cancellation stay in the workflow editor until the physical key comes up', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const [key, code] of [['Enter', 'Enter'], ['Enter', 'NumpadEnter'], ['Escape', 'Escape']]) {
+    const h = setup(request => request.action === 'select' ? fields(request.name) : list('Report'));
+    h.workflows.toggle();
+    await turn();
+    await h.button(0).listeners.click();
+    h.focus().listeners.compositionstart();
+    assert(!h.key('Process', {code, shiftKey: true, isComposing: true, keyCode: 229}));
+    h.focus().listeners.compositionend({data: ''});
+    h.document.listeners.keyup({key: 'Shift', code: 'ShiftLeft'});
+    t.mock.timers.tick(200);
+    assert(!h.get('insert').disabled);
+    assert(h.key(key, {code, repeat: false}));
+    assert(!h.get('fields').hidden && !h.get('picker').hidden);
+    assert.equal(h.insertions.length, 0);
+    h.document.listeners.keyup({key: 'Process', code});
+    assert(h.key(key, {code}));
+    assert.equal(h.insertions.length, key === 'Enter' ? 1 : 0);
+    if (key === 'Escape') assert(h.get('fields').hidden);
+  }
+});
+
+test('fresh workflows reveal the retained name and never inherit an old result or preview scroll', async () => {
+  const h = setup(request => request.action === 'select' ? fields(request.name) : list('First', 'Second', 'Last'));
+  const results = h.get('results');
+  results.clientHeight = 90;
+  results.rect = {top: 110, bottom: 200};
+  const replace = results.replaceChildren;
+  results.replaceChildren = function(...rows) {
+    replace.call(this, ...rows);
+    rows.forEach((item, i) => { item.children[0].rect = {top: 120 + 60 * i, bottom: 155 + 60 * i}; });
+  };
+  h.workflows.toggle();
+  await turn();
+  h.button(2).focus();
+  h.get('reload').listeners.click();
+  await turn();
+  assert.equal(h.focus(), h.search);
+  assert.equal(h.button(2).attributes['aria-current'], 'true');
+  assert(results.scrollTop >= 75 && results.scrollTop <= 130);
+  h.get('close').listeners.click();
+  h.workflows.toggle();
+  await turn();
+  assert.equal(results.scrollTop, 0);
+  await h.button(0).listeners.click();
+  h.get('fields').scrollTop = 180;
+  h.get('command').scrollTop = 70;
+  h.get('back').listeners.click();
+  await h.button(1).listeners.click();
+  assert.equal(h.get('fields').scrollTop, 0);
+  assert.equal(h.get('command').scrollTop, 0);
+});
+
+test('a refused Insert retains keyboard navigation without taking focus back from another panel', async () => {
+  for (const missing of [true, false]) {
+    let reject;
+    const h = setup(request => request.action !== 'select' ? list('One') :
+      missing ? fields('One') : {name: 'One', command: 'pwd', args: []},
+      receipt => new Promise(resolve => { reject = () => { receipt('Rejected'); resolve(); }; }));
+    h.workflows.toggle();
+    await turn();
+    await h.button(0).listeners.click();
+    h.get('insert').focus();
+    const enter = {key: 'Enter', code: 'Enter'};
+    assert(!h.key('Enter', enter));
+    const pending = h.get('insert').listeners.click();
+    const expected = missing ? h.get('args').children[0].children[1] : h.get('command');
+    assert.equal(h.focus(), expected);
+    assert(h.key('Enter', {...enter, repeat: false}));
+    h.document.listeners.keyup(enter);
+    const elsewhere = h.document.querySelector('#other-panel');
+    if (!missing) elsewhere.focus();
+    reject();
+    await pending;
+    assert.equal(h.focus(), missing ? expected : elsewhere);
+    assert.equal(h.insertions.length, 1);
+    if (missing) {
+      assert(h.key('Escape'));
+      assert.equal(h.focus(), h.button(0));
+    }
+  }
 });
