@@ -440,6 +440,10 @@ fn terminal_paste_text(text: Option<&str>) -> Result<TerminalPaste, String> {
 #[tauri::command]
 pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
+    owner: Option<Attachment>,
+    ssh_view: Option<String>,
+    sessions: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    terminal: tauri::State<'_, Arc<Mutex<crate::ssh_terminal::SshTerminal>>>,
 ) -> Result<TerminalPaste, String> {
     crate::require_terminal_window(&window)?;
     let target = window.clone();
@@ -496,10 +500,59 @@ pub(crate) async fn read_terminal_paste<R: tauri::Runtime>(
             );
         })
         .map_err(|error| error.to_string())?;
-    receiver
+    let paste = receiver
         .recv()
         .await
-        .ok_or_else(|| "Terminal paste callback was cancelled.".to_owned())?
+        .ok_or("Terminal paste callback was cancelled.")??;
+    let Some(owner) = owner.filter(|_| paste == TerminalPaste::Image) else {
+        return Ok(paste);
+    };
+    if !window.is_focused().unwrap_or(false) {
+        return Err("Terminal lost focus".into());
+    }
+    let sessions = sessions.inner().clone();
+    let terminal = terminal.inner().clone();
+    // Keep the network operation off the UI thread and outside both registries.
+    // Only the trusted generated file path crosses the WebView boundary.
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        use jterm_core::ssh_image::{read_clipboard, upload_to_endpoint};
+        let image = || read_clipboard()?.ok_or_else(|| "Clipboard image changed".to_owned());
+        if let Some(view) = ssh_view {
+            let lease = terminal
+                .lock()
+                .map_err(|_| "SSH clipboard unavailable")?
+                .clipboard_lease(&view)?;
+            let Some(target) = lease.image_target(&owner)? else {
+                return Ok(TerminalPaste::Image);
+            };
+            let text = upload_to_endpoint(&target.0, target.1, &image()?)?;
+            if lease.image_target(&owner)?.as_ref() != Some(&target) {
+                return Err("SSH image paste target changed".to_owned());
+            }
+            Ok(TerminalPaste::Text { text })
+        } else {
+            let observe = || {
+                sessions
+                    .lock()
+                    .map_err(|_| "Terminal unavailable")?
+                    .image_target(&owner)
+            };
+            let Some(target) = observe()? else {
+                return Ok(TerminalPaste::Image);
+            };
+            let text = target.0.upload(&image()?)?;
+            if observe()?.as_ref() != Some(&target) {
+                return Err("SSH image paste target changed".to_owned());
+            }
+            Ok(TerminalPaste::Text { text })
+        }
+    })
+    .await
+    .map_err(|_| "SSH image worker stopped")??;
+    if !window.is_focused().unwrap_or(false) {
+        return Err("Terminal lost focus".into());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -1332,7 +1332,9 @@ fn try_text_runs<'a, I: Iterator<Item = (usize, &'a str)>>(
         flags
     };
     for (column, cell) in row.cells.iter().enumerate() {
-        if !cell.hyperlink_id.is_none() {
+        // Inverse wide glyphs need the preceding cell's resolved paint on
+        // their continuation. A run head alone cannot supply that context.
+        if !cell.hyperlink_id.is_none() || (cell.flags.wide() && cell.flags.inverse()) {
             return Ok(None);
         }
         let isolated = heads.next_if(|&(at, _)| at == column).is_some()
@@ -1911,6 +1913,16 @@ impl<'a> Projection<'a> {
             } else {
                 cells.push(self.paint_cell(cell, text, width, underline_color, hyperlink_id, None));
             }
+            // Codex draws selections with SGR 7. The engine stores the
+            // inverse flag on the glyph but writes an erase blank for its
+            // second column. Extend only the background of that pair,
+            // preserving independently painted tails and the blank text.
+            if width == 0 && column > 0 && !flags.inverse() {
+                let lead = &row.cells[column - 1];
+                if lead.flags.wide() && lead.flags.inverse() && lead.background == cell.background {
+                    cells[column].background = cells[column - 1].background;
+                }
+            }
         }
         Ok(cells)
     }
@@ -2360,6 +2372,37 @@ mod tests {
             Some("terminal frame exceeds text limit")
         );
         assert_eq!(rejected.text_bytes, 0);
+    }
+
+    #[test]
+    fn codex_reverse_video_covers_both_columns_of_selected_text() {
+        let mut terminal = jterm_engine::terminal::Terminal::new(3, 80).unwrap();
+        terminal.enable_grapheme_clusters();
+        terminal
+            .feed("\x1b[?1049h\x1b[7m中A\x1b[31m文\x1b[27m尾".as_bytes())
+            .unwrap();
+        let frame = terminal.frame().unwrap();
+        let projection = || Projection {
+            colors: frame.paint_colors(),
+            ..Projection::default()
+        };
+        let row = wire_row(&frame, 0, &mut projection()).unwrap();
+        let cells = &row.cells;
+        for col in [0, 3] {
+            assert_eq!(cells[col].width, 2);
+            assert_eq!(cells[col + 1].width, 0);
+            assert_eq!(cells[col].background, cells[col + 1].background);
+            assert_ne!(cells[col].background, cells[5].background);
+        }
+        assert_eq!(cells[0].background, cells[2].background);
+        assert_ne!(cells[0].background, cells[3].background);
+        assert_eq!(cells[5].background, cells[6].background);
+        if let Some(direct) = try_direct_row(&frame, 0, &mut projection(), None, None).unwrap() {
+            assert_eq!(
+                serde_json::to_vec(&direct).unwrap(),
+                serde_json::to_vec(&pack_row(row)).unwrap()
+            );
+        }
     }
 
     #[test]

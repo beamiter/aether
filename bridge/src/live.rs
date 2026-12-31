@@ -1591,6 +1591,16 @@ impl LiveBridge {
         })
     }
 
+    /// Only the interactive Codex screen can consume an image path as paste.
+    pub fn codex_image_context(&self, epoch: u32) -> Result<Option<(u16, u64)>, String> {
+        self.check(epoch)?;
+        let term = self.session.as_ref().unwrap().terminal();
+        Ok(
+            (term.codex_state().is_some() && term.bracketed_paste_active())
+                .then(|| term.keyboard_report_state()),
+        )
+    }
+
     /// Check the live child identity on both sides of the host's PTY test.
     pub fn matches_live_child(&self, matches: impl FnOnce(i32) -> bool) -> bool {
         let Some(session) = self.session.as_ref().filter(|s| !s.is_exited()) else {

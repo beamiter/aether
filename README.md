@@ -277,9 +277,9 @@ be read or parsed. Shortcut chords use the same aliases as the other terminals.
 The dialog, `--check-config`, `--doctor` and backup recovery validate action
 names and reserve Ctrl+V, Ctrl+Shift+V, Super+V and Shift+Insert for paste.
 In the terminal, Ctrl+V pastes a single line directly and opens a review for
-multiline text. When the clipboard contains an image, Aether forwards Ctrl+V
-so a CLI such as Codex can read the image from the same desktop clipboard.
-This shortcut does not transfer image data to a remote host.
+multiline text. For images, local applications receive Ctrl+V so they can
+read the desktop clipboard. In a recognized fullscreen Codex session over
+SSH, the shortcut uploads a clipboard image to the connected host.
 Ctrl+Alt+V stays available to terminal applications. Vim keeps plain Ctrl+V
 for block selection inside the workbench. Invalid entries
 are skipped during live reload. A backup with any invalid entry is rejected.
@@ -2140,6 +2140,15 @@ button cancels queued finger movement. In local terminal Vim, the input
 method follows the visible cursor on the alternate screen, including
 when composing after Chinese characters.
 
+In local fullscreen Codex CLI, drag to select and copy as usual. Selection
+highlighting covers both columns of a Chinese character. In a recognized
+fullscreen Codex session over SSH, Aether copies the visible text to the
+local clipboard when you release the left mouse button. A single click still
+goes to Codex. With a selection, Ctrl+C or Enter copies and Esc clears it.
+Without a selection, Ctrl+C reaches the foreground program. Ctrl+V pastes
+into the focused terminal, with review for multiline text. No OSC 52 grant
+is needed. For older SSH hosts, hold Shift while dragging and press Ctrl+Shift+C.
+
 When you drag across a terminal Vim split, Aether pairs the button
 release with the original press even if Vim repaints several times.
 The selection ends at the current pointer position, and you can click
@@ -2155,6 +2164,15 @@ and `wl-copy` on Wayland.
 Press `Ctrl+Shift+V` or `Shift+Insert` to paste text or attach a screenshot.
 Press `Shift+Enter` to start another line without submitting the draft.
 These shortcuts were verified with Codex CLI 0.179.0.
+
+To attach a local screenshot over SSH, press **Ctrl+V** in the fullscreen
+Codex prompt. Check for `[Image #1]` before submitting. This works with
+Codex CLI 0.180.0 without remote X11. Aether reads pure PNG, JPEG, WebP
+or GIF offers up to 8 MiB using `xclip` or `wl-paste`. It needs a shared
+SSH connection or noninteractive login to an already trusted host. Images
+remain in a private `/tmp/jterm-codex-<random>/` directory on the host
+until you or the system remove them. Managed SSH views also need the
+updated remote `aether-terminal-host` to identify the Codex screen.
 
 Codex CLI can treat very fast typing as a paste and keep an immediate
 Return in the draft. Check that the draft is complete and still unsent

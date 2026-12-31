@@ -33,7 +33,7 @@ function sameMotion(left, right) {
   return samePosition && left.button === right.button && left.alt === right.alt && left.ctrl === right.ctrl;
 }
 
-export function installTerminalMouse({canvas, getFrame, send, focus, canRelease = () => false, getWindowBackend = () => null}) {
+export function installTerminalMouse({canvas, getFrame, send, focus, selectText, canRelease = () => false, getWindowBackend = () => null}) {
   let drag = null;
   let suppressClick = false;
   let fastFlight = null;
@@ -185,6 +185,19 @@ export function installTerminalMouse({canvas, getFrame, send, focus, canRelease 
     if (!frame || !button) return;
     const point = pointAt(canvas.getBoundingClientRect(), frame, event);
     if (!point) return;
+    // A remote Codex drag belongs to the local selection. Only a completed
+    // click on the same displayed frame may send a press/release pair.
+    if (!drag && frame.remoteCodex && button === 'left' && !event.ctrlKey && !event.altKey &&
+        selectText?.(event, () => {
+          const current = pointerOwner();
+          if (!sameOwner(frame, current) || current.revision !== frame.revision ||
+              current.remoteCodex !== frame.remoteCodex) return;
+          void send(report(current, 'press', point, button, event));
+          if (current.mouse.tracking !== 'press_only') void send(report(current, 'release', point, button, event));
+        })) {
+      focus();
+      return;
+    }
     event.preventDefault();
     suppressClick = true;
     if (drag) return;

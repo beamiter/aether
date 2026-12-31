@@ -170,13 +170,22 @@ function selectedText(frame, range, joinWrappedRows, copyRowText) {
     return rectangleText(rows, frame.cols, rectangleRange(frame.cols, range.anchor, range.active));
   }
   const {top, bottom, left, right} = selectionRows(frame, range, rows);
+  // A drag starting inside a Codex reply excludes the two-column bullet
+  // gutter. Exclude the same gutter on subsequent lines, not code indents.
+  const gutter = range.copyOnSelect && left >= 2 &&
+    ['•','›'].includes(rowCell(rows[top],0).text) && rowCell(rows[top],1).text === ' ';
   let text = '';
   for (let row = top; row <= bottom; row++) {
-    const cells = rows[row], first = row === top ? left : 0;
+    const cells = rows[row];
+    let first = row === top ? left : 0;
+    if (gutter && row !== top && rowCell(cells,0).text === ' ' && rowCell(cells,1).text === ' ') first = 2;
     // Match slice's end clipping without copying row references or creating
     // the public array view of a native dense row.
     const joined = row < bottom && joinsNextRow(frame,row,cells,joinWrappedRows);
-    const end = Math.min(row === bottom ? right : (copyEnd(frame,row,joined) ?? frame.cols), cells.length);
+    let end = Math.min(row === bottom ? right : (copyEnd(frame,row,joined) ?? frame.cols), cells.length);
+    if (range.copyOnSelect && !joined) {
+      while (end > first && rowCell(cells,end-1).width === 1 && rowCell(cells,end-1).text === ' ') end--;
+    }
     // A projected history row carries exact UTF-16 boundaries for its paint
     // cells. Use them even when the selected span is entirely blank padding.
     const projected = copyRowText?.(frame, row, first, end);
@@ -184,7 +193,8 @@ function selectedText(frame, range, joinWrappedRows, copyRowText) {
     else {
       for (let column = first; column < end; column++) {
         const cell = rowCell(cells,column);
-        if (cell.width !== 0) text += cell.text;
+        if (cell.width !== 0) text += range.copyOnSelect && (cell.style & CELL_CONCEALED)
+          ? ' '.repeat(cell.width) : cell.text;
       }
     }
     if (row < bottom && !joined) text += '\n';
@@ -263,9 +273,9 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     drawSelection();
   }
 
-  function finish(keep, cancelClick = false) {
+  function finish(keep, cancelClick = false, release) {
     if (!drag) return;
-    const {pointerId, range, moved} = drag;
+    const {pointerId, range, moved, gesture} = drag;
     if(!keep||moved)clicks.reset();
     drag = null;
     suppressClick = moved || cancelClick;
@@ -276,9 +286,13 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       onSelection(true);
     }
     showLatest();
+    if (keep && gesture && release?.isTrusted) {
+      if (!moved) gesture.click();
+      else if (selection?.text) gesture.copy(selection.text);
+    }
   }
 
-  canvas.addEventListener('pointerdown', event => {
+  function begin(event, gesture) {
     if (drag || !event.isPrimary || event.button !== 0) return;
     suppressClick = false;
     if (!visible || event.defaultPrevented || event.pointerType !== 'mouse' ||
@@ -293,6 +307,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
     if (rectangle) canvas.focus?.({preventScroll:true});
     drag = {
       pointerId: event.pointerId,
+      gesture,
       generation,
       x: event.clientX,
       y: event.clientY,
@@ -300,10 +315,13 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
       range: word ? {...word,rectangle:false} : {anchor, active: anchor, rectangle},
       moved: !!word,
     };
+    if (gesture) drag.range.copyOnSelect = true;
     selection = null;
     onSelection(false);
     drawSelection();
-  });
+    return true;
+  }
+  canvas.addEventListener('pointerdown', event => begin(event));
   function update(event) {
     if (drag?.pointerId !== event.pointerId) return;
     const active = cellAt(visible, canvas, event, true, !drag.range.rectangle);
@@ -328,7 +346,7 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   canvas.addEventListener('pointerup', event => {
     if (drag?.pointerId !== event.pointerId || event.button !== 0) return;
     update(event);
-    finish(true);
+    finish(true, false, event);
   });
   for (const name of ['pointercancel', 'lostpointercapture']) {
     canvas.addEventListener(name, event => {
@@ -343,6 +361,11 @@ export function installTerminalSelection({canvas, overlay, document, onFrame, on
   globalThis.addEventListener?.('blur', () => finish(false, true));
 
   return {
+    begin,
+    hasCopyOnSelect: () => !!selection?.range?.copyOnSelect,
+    retireCopyOnSelect() {
+      if (drag?.gesture || selection?.range?.copyOnSelect) this.clearSelection();
+    },
     present(frame, attachmentGeneration) {
       if (visible && (!frame||!sameSurface(visible,frame)||generation!==attachmentGeneration)) clicks.reset();
       latest = frame;

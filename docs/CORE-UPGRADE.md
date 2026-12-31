@@ -1,5 +1,12 @@
 # Shared core upgrades
 
+## d509e59 · 2026-12-31
+
+The session, bridge and desktop use the published core revision `d509e59b7ce65097f976fb7180fffb2fb7045609`.
+The desktop uploads an explicitly pasted image over SSH when Codex is in
+the foreground. Managed SSH views use a matching terminal host to check
+the screen generation before and after the transfer.
+
 ## 6c1f792 · 2026-12-31
 
 The session, bridge and desktop use `6c1f7928df133afc2b342ca418326286ade2d6d0`.

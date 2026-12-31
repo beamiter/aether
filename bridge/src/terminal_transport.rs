@@ -381,6 +381,9 @@ fn terminal_status(bridge: &LiveBridge, epoch: u32) -> Result<Value, String> {
     status["projected_history_version"] = history::VERSION.into();
     status["history_oldest_row"] = reply_value(bridge.history_oldest_row(epoch)?)?;
     status["inline_codex_history"] = bridge.inline_codex_history(epoch)?.into();
+    if let Some((_, generation)) = bridge.codex_image_context(epoch)? {
+        status["codex_image_generation"] = generation.to_string().into();
+    }
     status["focus_reporting"] = Value::Bool(true);
     status["mouse_reporting"] = Value::Bool(true);
     status["keypad_reporting"] = Value::Bool(true);
@@ -1379,6 +1382,41 @@ mod tests {
         });
         assert!(reply.result.is_err());
         assert!(host.sessions.is_empty());
+    }
+
+    #[test]
+    fn ssh_image_generation_only_tracks_an_interactive_codex_screen() {
+        let mut bridge = LiveBridge::default();
+        let argv = [
+            "/bin/sh",
+            "-c",
+            r#"read -r first
+               printf '\033[?1049h\033[?2004h\033]7501;state=idle:app=codex\007'
+               read -r second
+               printf '\033[?2004l'
+               read -r last"#,
+        ]
+        .map(std::ffi::OsString::from);
+        let epoch = bridge
+            .open_prepared_editor(4, 80, &argv, std::path::Path::new("/"), &[])
+            .unwrap();
+        let advertised = |bridge: &LiveBridge| {
+            terminal_status(bridge, epoch).unwrap()["codex_image_generation"]
+                .as_str()
+                .and_then(|value| value.parse::<u64>().ok())
+        };
+        assert!(advertised(&bridge).is_none());
+        assert!(bridge.codex_image_context(epoch + 1).is_err());
+        for active in [true, false] {
+            bridge.key(epoch, "Enter", false, false, false).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while advertised(&bridge).is_some() != active {
+                assert!(Instant::now() < deadline);
+                bridge.pump_attached_retry(epoch).unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        bridge.close_shell_fixture(epoch).unwrap();
     }
 
     #[test]

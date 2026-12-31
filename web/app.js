@@ -400,6 +400,7 @@ const terminalMouse = typeof canvas.setPointerCapture === 'function'
   ? installTerminalMouse({
     canvas,
     getWindowBackend:()=>nativeWindowBackend,
+    selectText:(event,click)=>event.isTrusted && liveSelection?.begin(event,{click,copy:copyTerminalText}),
     getFrame(pendingWheel = false) {
       if (input.disabled || changingTab || recovery || inlineHistory.active() || !canReportMouse(owner)) return null;
       const frame = visibleLiveFrame();
@@ -412,7 +413,8 @@ const terminalMouse = typeof canvas.setPointerCapture === 'function'
       if (!view || view.owner !== owner || !matchesMouseCanvas(view.mouse) ||
           String(frame.layout) !== view.mouse.layout ||
           (!canWait && String(frame.revision) !== view.mouse.revision)) return null;
-      return {...frame, mouse: view.mouse, attachment: owner};
+      return {...frame, mouse: view.mouse, attachment: owner,
+        remoteCodex:frame.screen==='alternate' && !view.mouse.pixels && view.remoteCodex};
     },
     canRelease(frame) {
       return !input.disabled && !changingTab && !recovery &&
@@ -848,6 +850,9 @@ function renderTerminalStage(){
   const size=state?`${state.cols} × ${state.rows.length}`:'';
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
   renderTerminalLocation();
+  renderTerminalTabs();
+}
+function renderTerminalTabs(){
   const entries=terminalTabs();
   renderSshTabs(entries);renderWorkspaceGroupTabs(entries);
 }
@@ -2099,7 +2104,13 @@ function showShellStatus(info,mode){
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
   if (mouse || !owner || fullscreenCodexOwner !== owner) pendingWheelView = null;
   else if (mouseView?.owner === owner) pendingWheelView = {...mouseView, until:performance.now() + 120};
-  mouseView = canReportMouse(owner) && mouse ? {owner, mouse} : null;
+  // Local Codex already owns its desktop clipboard. An SSH client only
+  // sees Codex's alternate-screen marker. Keep its drag on the visible
+  // grid without enabling OSC 52 writes or local-only Codex actions.
+  const remoteCodex = !fullscreenCodexOwner && typeof info.codex_image_generation==='string'
+    ? info.codex_image_generation : null;
+  if(mouseView?.remoteCodex && mouseView.remoteCodex!==remoteCodex)liveSelection?.retireCopyOnSelect();
+  mouseView = canReportMouse(owner) && mouse ? {owner, mouse, remoteCodex} : null;
   terminalMouse?.frameChanged();
   organism?.status(info);
   evaLayoutChanged();
@@ -4291,12 +4302,30 @@ function enqueuePasteShortcut(readPaste){
     terminalKeys.up(shortcut);
   }else enqueueLogical('key_shell',{name:'v',shift:false,alt:false,ctrl:true},undefined,{readPaste});
 }
+let selectionShortcut=null;
 function keydown(event){
   terminalKeys.clearText();
   // Respect an earlier control or capture handler that already owns this key.
   if(event.defaultPrevented||(sshSession!==null&&recovery))return;
   if(epoch===null||input.disabled||ime.isComposing()||event.isComposing||event.keyCode===229||event.getModifierState?.('AltGraph')||event.key==='Dead'||event.key==='Process')return;
   if(pasteReview.handleOriginKey(event))return;
+  // A held copy key must not turn into an interrupt or submit the draft
+  // after the first keydown cleared the local Codex selection.
+  if(event.repeat && selectionShortcut && selectionShortcut===event.code){event.preventDefault();return;}
+  if(!event.repeat)selectionShortcut=null;
+  if(historyCanvas.hidden && liveSelection?.hasCopyOnSelect() && !modifierKey(event.key)){
+    const plain=!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey;
+    const copy=event.ctrlKey&&!event.altKey&&!event.metaKey&&event.key.toLowerCase()==='c' ||
+      plain&&event.key==='Enter';
+    if(copy||plain&&event.key==='Escape'){
+      event.preventDefault();
+      selectionShortcut=event.code;
+      if(copy&&!event.repeat)void copyTerminalSelection();
+      liveSelection.clearSelection();
+      return;
+    }
+    liveSelection.clearSelection();
+  }
   if(workflows.consumeEnterRepeat(event)){event.preventDefault();return;}
   if(event.key==='Enter'&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&
       terminalChat.currentSurface()==='prompt')blocks.followOnSubmit();
@@ -4312,7 +4341,7 @@ function keydown(event){
     if(typeof invoke!=='function'){pasteReview.guardSubmit();return;}
     event.preventDefault?.();
     if(event.repeat)return;
-    const readPaste=pasteReview.readNative(invoke('read_terminal_paste'),event.currentTarget,!desktopPaste);
+    const readPaste=pasteReview.readNative(invoke('read_terminal_paste',{owner,sshView:sshClipboardView()}),event.currentTarget,!desktopPaste);
     if(desktopPaste)enqueuePasteShortcut(readPaste);
     else if(keyboardView()){
       terminalKeys.down(event,false,(key,receipt)=>enqueueLogical('key_event_shell',{event:key},receipt,{readPaste}));
@@ -4341,7 +4370,10 @@ function keydown(event){
   if(event.currentTarget===imeInput&&!namedKey&&!keypad&&!event.ctrlKey&&!event.altKey)return;
   event.preventDefault();enqueueLogical('key_shell',{name,shift:event.shiftKey,alt:event.altKey,ctrl:event.ctrlKey,...(keypad?{keypad}:{})});
 }
-function keyup(event){terminalKeys.up(event);}
+function keyup(event){
+  if(selectionShortcut===event.code)selectionShortcut=null;
+  terminalKeys.up(event);
+}
 canvas.addEventListener('keydown',keydown);imeInput.addEventListener('keydown',keydown);
 canvas.addEventListener('keyup',keyup);imeInput.addEventListener('keyup',keyup);
 function paste(event){
@@ -4679,7 +4711,10 @@ const historyActions=document.querySelector('#history-actions');
 const sessionTools=document.querySelector('#session-tools');
 const workspaceTools=document.querySelector('#terminal-tools');
 workspaceTools.addEventListener('aether-center-change',renderTerminalLocation);
-new document.defaultView.MutationObserver(renderTerminalLocation).observe(terminalPanel,{attributes:true,attributeFilter:['hidden']});
+new document.defaultView.MutationObserver(()=>{
+  renderTerminalLocation();
+  resumeTerminalTabs();
+}).observe(terminalPanel,{attributes:true,attributeFilter:['hidden']});
 const historyQuery=document.querySelector('#history-find-query');
 const toolPanelFocus=installToolPanelFocus({
   panels:[sessionTools,workspaceTools],
@@ -4795,6 +4830,14 @@ function canNavigateTabs(){
   return !!invoke&&!document.hidden&&document.hasFocus?.()!==false&&!terminalPanel.hidden&&!pendingTerminalClose&&!changingTab&&!recovery&&
     !settingSplit&&!switchingSshView&&!restoringLocalLayout&&!ime.isComposing()&&(!sshSession||!!owner&&activeSshView!==null);
 }
+// A background frame can leave the sidebar buttons disabled indefinitely
+// when the shell goes quiet. WebKit can restore focus and visibility in
+// either order. Refresh the live roster without focusing or switching panes.
+function resumeTerminalTabs(){
+  if(canNavigateTabs())renderTerminalTabs();
+}
+globalThis.addEventListener?.('focus',resumeTerminalTabs);
+document.addEventListener('visibilitychange',resumeTerminalTabs);
 function workspaceGroupName(group,order,selected){
   if(privateGroup(group)){
     order??=paneGroups.list().findIndex(entry=>entry.id===group.id);
@@ -5392,10 +5435,13 @@ document.querySelector('#history-replace').addEventListener('click',selectionRep
 document.querySelector('#block-replace-regions').addEventListener('click',selectionReplace.open);
 async function copyTerminalSelection(){
   if(historyCanvas.hidden&&blocks.regions.hasSelection())return blocks.regions.copySelection();
-  const attachment=owner, selection=visibleGridSelection()?.snapshot();
-  if(!attachment||!selection?.text)return;
+  return copyTerminalText(visibleGridSelection()?.snapshot()?.text);
+}
+async function copyTerminalText(text){
+  const attachment=owner;
+  if(!attachment||!text)return;
   try{
-    await invoke('copy_terminal_text',{text:selection.text});
+    await invoke('copy_terminal_text',{text});
     if(owner===attachment)status.textContent='Terminal selection copied.';
   }catch(error){
     if(owner===attachment)status.textContent=String(error?.message??error);

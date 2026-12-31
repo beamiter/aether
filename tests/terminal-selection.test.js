@@ -79,6 +79,27 @@ function harness(bounds={left:0,top:0,width:40,height:60}) {
   };
 }
 
+test('remote Codex copy drops the reply gutter and blank padding, preserving code indentation and masking concealed cells',()=>{
+  const h=harness({left:0,top:0,width:100,height:60});
+  const rows=[cells('• reply   '),cells('          '),cells('    x=1!ok')];
+  rows[2][7].style=256;
+  h.selection.present(frame(1,{cols:10,rows,row_wrapped:[false,false,false]}));
+  const copied=[];
+  const gesture={click:()=>assert.fail('unexpected click'),copy:text=>copied.push(text)};
+  h.selection.begin(point(2,9),gesture);
+  h.event('pointerup',point(0,2,{isTrusted:true}));
+  assert.deepEqual(copied,['reply\n\n  x=1 ok']);
+  assert.equal(h.selection.snapshot().text,copied[0]);
+  h.selection.begin(point(0,2),gesture);
+  h.event('pointerup',point(1,9)); // Synthetic releases cannot publish clipboard data.
+  assert.equal(copied.length,1);
+  h.selection.begin(point(0,2),gesture);
+  h.selection.retireCopyOnSelect();
+  h.event('pointerup',point(2,9,{isTrusted:true}));
+  assert.equal(copied.length,1);
+  assert.equal(h.selection.snapshot(),null);
+});
+
 test('reverse drag holds the painted frame, snaps a wide glyph, and copies hard and soft line boundaries', () => {
   const h = harness();
   h.selection.present(frame(1));

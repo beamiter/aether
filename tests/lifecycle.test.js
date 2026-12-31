@@ -102,7 +102,11 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const document={querySelector:el,querySelectorAll:()=>[],createElement:element,body:element(),documentElement:element(),
   activeElement:null,hidden:false,hasFocus:()=>true,addEventListener:listen(pageEvents),dispatchEvent(){}};
  document.getElementById=id=>Object.assign(el('#'+id),{ownerDocument:document});
- document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},setTimeout,clearTimeout,ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}};
+ const hiddenObservers=new Map();
+ document.defaultView={addEventListener:listen(windowEvents),scrollTo(){},setTimeout,clearTimeout,ResizeObserver:class{observe(){}},MutationObserver:class{
+  constructor(callback){this.callback=callback;}
+  observe(node,options){if(options?.attributeFilter?.includes('hidden'))listen(hiddenObservers)(node,this.callback);}
+ }};
  el('#terminal-content').clientWidth=1000;
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
@@ -123,6 +127,10 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
   displayScale(scale){context.devicePixelRatio=scale;fire(windowEvents,'resize');},
   nativeRefreshEvent(rate){for(const fn of windowEvents.get("aether-display-refresh")??[])fn({detail:rate});},
   visibility(hidden){document.hidden=hidden;fire(pageEvents,'visibilitychange');},
+  panelHidden(hidden){
+   const panel=el('#terminal-panel');panel.hidden=hidden;
+   for(const callback of hiddenObservers.get(panel)??[])callback([{target:panel,attributeName:'hidden'}]);
+  },
   pointer(name,extra={}){
    const event={isPrimary:true,pointerType:'mouse',pointerId:1,clientX:1,clientY:1,button:0,
     preventDefault(){this.defaultPrevented=true;},...extra};
@@ -876,6 +884,66 @@ test('SSH focus requires an explicit capability for each writable attachment',as
  h.focus('#ime-input');await tick();
  assert.deepEqual(signals,[[1,true],[1,false],[1,true],[2,true]]);
  assert.equal(h.el('#input').disabled,true);
+});
+
+test('SSH Codex copies visible wide glyphs locally and only forwards completed clicks',async()=>{
+ const owner={session:'b'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const row=raw.rows[0];
+ for(const [i,text] of ['中','文'].entries()){
+  row[2*i]={...row[2*i],text,width:2};
+  row[2*i+1]={...row[2*i+1],text:' ',width:0};
+ }
+ const reports=[],copies=[],keys=[],pastes=[];
+ let receive;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+  if(name==='copy_terminal_text')copies.push(args.text);
+  if(name==='mouse_shell')reports.push(args.report.kind);
+  if(name==='key_event_shell')keys.push(args.event.name);
+  if(name==='read_terminal_paste')return {kind:'text',text:copies.at(-1)};
+  if(name==='paste_shell')pastes.push(args.text);
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
+ await h.click('#open');
+ const deliver=async(n,local=false)=>{
+  const revision=String(n),layout=String(raw.layout);
+  const frame=JSON.parse(channelSnapshot({...raw,session:owner.session,revision}));
+  frame.stamp.screen='alternate';
+  await receive({owner,kind:'update',sequence:revision,frame:JSON.stringify(frame),
+   status:{...channelHealth(1),fullscreen_codex:local,codex_image_generation:'3',
+    mouse:{revision,layout,generation:2,tracking:'drag'}}});
+ };
+ const mouse=(name,col)=>h.pointer(name,{isTrusted:true,clientX:(col+.5)*600/raw.cols});
+ const input=h.el('#ime-input');
+ const key=async(key,ctrlKey=true,repeat=false)=>{
+  input.handlers.keydown({key,ctrlKey,repeat,code:'Key'+key.toUpperCase(),currentTarget:input,target:input,preventDefault(){}});
+  await tick();
+ };
+ await deliver(1);
+ mouse('pointerdown',1);mouse('pointermove',3);mouse('pointerup',3);
+ await tick();
+ assert.deepEqual(copies,['中文']);
+ assert.deepEqual(reports,[]);
+ await key('c');
+ await key('c',true,true);
+ assert.deepEqual(copies,['中文','中文']);
+ assert.deepEqual(keys,[]);
+ await key('v');
+ assert.deepEqual(pastes,['中文']);
+ await key('c');
+ assert.deepEqual(keys,['c'],'no selection leaves Ctrl+C with the foreground program');
+ mouse('pointerdown',7);mouse('pointerup',7);await tick();
+ assert.deepEqual(reports,['press','release']);
+ mouse('pointerdown',2);mouse('pointermove',0);mouse('pointercancel',0);
+ mouse('pointerdown',1);await deliver(2);mouse('pointerup',1);await tick();
+ assert.deepEqual(copies,['中文','中文']);
+ assert.deepEqual(reports,['press','release'],'do not click through a repaint or cancelled drag');
+ await deliver(3,true);
+ mouse('pointerdown',1);mouse('pointermove',3);mouse('pointerup',3);await tick();
+ assert.deepEqual(reports.slice(2),['press','motion','release'],'local Codex keeps native selection');
+ assert.equal(copies.length,2);
 });
 
 test('SSH mouse requires a negotiated writable owner and its matching visible frame',async()=>{
@@ -6283,6 +6351,43 @@ test('releasing a modifier first cannot type held tab shortcuts into the new PTY
   assert.equal(switches.length,before);
  }
 });
+
+for(const order of [['focus'],['visibility'],['focus','visibility'],['visibility','focus'],['focus','panel']]){
+ test('sidebar tabs accept the first click after background output and '+order.join(' then '),async()=>{
+  const {h,switches}=await workspaceNavigation();
+  await h.click('#new-local-tab');
+  const list=h.el('#workspace-group-tab-list'),[first,second]=list.options;
+  const doc=list.ownerDocument;
+  let focused=true;
+  doc.hasFocus=()=>focused;
+  const change={
+   focus(value){focused=value;h.windowFocus(value);},
+   visibility(value){h.visibility(!value);},
+   panel(value){h.panelHidden(!value);},
+  };
+  h.focus('#terminal-filter');
+  for(const event of order)change[event](false);
+  // A title/PTY update while away can be the final frame for this shell.
+  h.renderStage();
+  await first.handlers.click();
+  assert.deepEqual(switches,[2],'no navigation while away');
+  for(const event of order)change[event](true);
+  await tick();
+  assert.equal(doc.activeElement,h.el('#terminal-filter'));
+  assert.equal(list.options[0],first);
+  assert.equal(list.options[1],second);
+  assert.equal(second.getAttribute('aria-current'),'true');
+  assert.equal(first.disabled,false);
+  assert.equal(second.disabled,false);
+  assert.equal(h.el('#tab-list-open').disabled,false);
+  assert.equal(h.el('#find-terminal-tab').disabled,false);
+  assert.equal(h.el('#workspace-group-pin').disabled,false);
+  assert.deepEqual(switches,[2],'refocusing must not switch terminals');
+  await first.click();
+  assert.deepEqual(switches,[2,1]);
+  assert.equal(first.getAttribute('aria-current'),'true');
+ });
+}
 
 test('workspace tab activation reveals the selected button without overriding manual scroll on output',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));

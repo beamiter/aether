@@ -74,6 +74,11 @@ impl Endpoint {
         Self::helper(destination, helper, "files", None)
     }
 
+    pub fn ssh_address(&self) -> Result<(String, Option<u16>), String> {
+        let (host, port) = address(&self.destination)?;
+        Ok((host.into_owned(), port))
+    }
+
     pub fn destination(&self) -> &str {
         &self.destination
     }

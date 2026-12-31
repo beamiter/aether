@@ -21,6 +21,8 @@ pub(crate) struct LocalShellStatus {
     inline_agy_history: bool,
     fullscreen_codex: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    codex_image_generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pane_history_id: Option<String>,
 }
 
@@ -77,6 +79,12 @@ impl LocalShellStatus {
             inline_agy_history: matches!(surface, "running" | "passthrough")
                 && bridge.inline_agy_history(epoch)?,
             fullscreen_codex: activity.alternate_screen && bridge.fullscreen_codex(epoch)?,
+            // A shell running ssh has no local Codex process. Publish the
+            // same alternate-screen marker as the managed SSH host, without
+            // granting any of the local foreground-process capabilities.
+            codex_image_generation: bridge
+                .codex_image_context(epoch)?
+                .map(|(_, generation)| generation.to_string()),
             pane_history_id: bridge.completed_pane_id().map(str::to_owned),
             chat: TerminalChatStatus {
                 surface,

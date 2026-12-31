@@ -4,6 +4,25 @@ use std::sync::{atomic::AtomicBool, Arc};
 use tauri_terminal_frame_bridge::semantic::Attachment;
 
 impl LocalSessions {
+    pub(crate) fn image_target(
+        &mut self,
+        owner: &Attachment,
+    ) -> Result<Option<(jterm_core::ssh_image::Target, (u16, u64))>, String> {
+        let bridge = &self.registry.reader(&owner.session)?.bridge;
+        let epoch = bridge.validate_logical_input(owner)?;
+        let Some(context) = bridge.codex_image_context(epoch)? else {
+            return Ok(None);
+        };
+        let mut target = None;
+        if !bridge.matches_live_child(|pid| {
+            target = jterm_core::ssh_image::Target::observe(pid);
+            true
+        }) {
+            return Err("Image paste session ended".into());
+        }
+        Ok(target.map(|target| (target, context)))
+    }
+
     pub(crate) fn begin_clipboard_scope(&mut self) -> String {
         for owned in self.registry.sessions.values_mut() {
             owned.bridge.retire_clipboard_write();

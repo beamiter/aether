@@ -10,6 +10,32 @@ pub(crate) struct Lease {
     pub(super) forgotten: Arc<AtomicBool>,
 }
 impl Lease {
+    pub(crate) fn image_target(
+        &self,
+        owner: &Attachment,
+    ) -> Result<Option<(String, Option<u16>, u64)>, String> {
+        let mut actor = self.actor.lock().map_err(|_| "SSH clipboard unavailable")?;
+        if !self.allowed() || actor.pending_reload.is_some() {
+            return Err("SSH view is no longer active".into());
+        }
+        let session = actor
+            .session
+            .as_mut()
+            .filter(|s| &s.owner == owner && !s.detached && s.input_allowed() && s.relay.is_some())
+            .ok_or("SSH image paste target changed")?;
+        let status = session.exchange(
+            super::Command::Status {
+                owner: owner.clone(),
+            },
+            false,
+        )?;
+        let (host, port) = session.endpoint.ssh_address()?;
+        Ok(status["codex_image_generation"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .map(|generation| (host, port, generation)))
+    }
+
     pub(crate) fn allowed(&self) -> bool {
         self.input.load(Ordering::Acquire) && !self.forgotten.load(Ordering::Acquire)
     }
