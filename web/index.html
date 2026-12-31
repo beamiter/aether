@@ -383,10 +383,13 @@
     <h2 id="organism-title">ASCII companion</h2>
     <button id="organism-close" type="button" aria-label="Close companion inspector">Close</button>
   </div>
-  <p id="organism-profile"></p>
-  <h3 id="organism-disposition"></h3>
-  <p id="organism-description"></p>
-  <p id="organism-reply" role="status"></p>
+  <div id="organism-details" tabindex="0" role="region" aria-label="Companion status and reply">
+    <p id="organism-profile"></p>
+    <h3 id="organism-disposition"></h3>
+    <p id="organism-description"></p>
+    <p id="organism-reply" role="status"></p>
+    <p class="organism-note">Prewritten replies stay in this window. Nothing is sent to the shell or an AI service.</p>
+  </div>
   <div class="organism-actions">
     <button id="organism-hello" type="button">Say hello</button>
     <button id="organism-company" type="button">Keep me company</button>
@@ -397,7 +400,6 @@
     <button id="organism-care-toggle" type="button" aria-pressed="false">Gentle break reminders</button>
     <button id="organism-snooze" type="button" hidden>Later · 20 min</button>
   </div>
-  <p class="organism-note">Replies are written in advance and stay in this window. These controls never send input to a shell or AI service.</p>
 </dialog>
 <dialog id="remote-hosts" aria-labelledby="remote-host-title">
   <header>

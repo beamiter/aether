@@ -1240,10 +1240,11 @@ One window-local companion uses spare space beside or below the welcome card,
 then below the transcript. When space is tight or in Shell view, it appears
 as a compact glyph in the status bar. Ordinary typing and short clicks on
 terminal output hold the current pose still. Dragging or holding the mouse
-button down moves the companion out of the way. When space opens up again,
-it waits a quarter of a second before expanding. It steps aside for text
-selection, input method composition, full-screen applications, private tabs
-and remote sessions.
+button down moves the companion out of the way. It normally waits 250 ms
+for space to settle before expanding. Between commands it waits 700 ms
+to avoid flashing during short command bursts. It steps aside for text
+selection, input method composition, full-screen applications, private
+tabs and remote sessions.
 
 If the desktop launcher forces Shared Eva on, run `EVA_COMPANION_MODE=off aether`
 to use the local companion for that launch. Reinstalling with
@@ -1251,6 +1252,8 @@ to use the local companion for that launch. Reinstalling with
 
 Hovering changes the glyph color and leaves the background clear. Click the
 companion for a pose explanation, a greeting or a rotating offline story.
+You can also focus the companion and press Enter. Holding Enter triggers
+one action. Escape closes the inspector and returns focus to the terminal.
 **Automatic** follows the system motion preference. **Full**, **Calm**
 and **Static** override it. Optional break reminders count only foreground
 time with recent input, wait for a quiet moment after 45 minutes, and can be
@@ -1271,7 +1274,9 @@ launcher. Reinstalling preserves this override, and `--no-shared-eva`
 restores the saved startup choice.
 
 Eva roams through empty space in the active local terminal, including the
-space below completed commands. Eva avoids highlighted cells, even blank ones.
+space below completed commands. Eva stays clear of the file preview and
+avoids highlighted cells, even blank ones. On light terminal themes,
+Eva uses darker characters while keeping the background transparent.
 The overlay lets clicks through and takes no terminal rows. Ordinary typing
 keeps Eva visible while space permits. Eva steps aside during input method
 composition, selection, scrolling, full-screen programs and when the pointer
@@ -1287,8 +1292,10 @@ as space decreases, then hides when no portrait fits or the window is
 narrower than 480 logical pixels. The work card remains available.
 With Static or reduced motion, Eva stays still or follows the pointer directly.
 
-Open **Ask Eva** in the toolbar or the command palette. The work card keeps a
-draft for each conversation and shows the status of the reply. To include local
+Open **Ask Eva** in the toolbar or the command palette. You can start typing
+while the work card refreshes. The card keeps a draft for each conversation.
+While a message is being sent, you can keep editing the draft. Pressing Enter
+again during that time won't send a duplicate. To include local
 terminal text, select it on the active canvas and choose **Review selected
 terminal text**. Eva displays the exact UTF-8 text read by Rust. **Send and
 analyze** applies your choice to share it once or for this conversation when

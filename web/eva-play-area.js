@@ -90,6 +90,8 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame,
   const byId = id => document.getElementById(id);
   const list = byId('command-block-list');
   const welcome = byId('startup-welcome');
+  const wallpaper = byId('workspace-wallpaper');
+  const preview = byId('file-preview');
   const canvas = viewport.querySelector('canvas');
   const tools = byId('command-block-tools');
   const show = byId('eva-show-body'), expand = byId('eva-expand'), follow = byId('eva-follow-mouse');
@@ -145,10 +147,20 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame,
     const box = viewport.getBoundingClientRect();
     return stableRegion(frame, box, freeGridBounds(frame, canvas.getBoundingClientRect(), box, terminalPaper?.()));
   }
+  // GTK draws over the WebView. A fixed source drawer can cover a
+  // terminal without changing its viewport or any of its cells.
+  function clearPreview(box) {
+    if (!box || preview?.hidden !== false) return box;
+    const cover = preview.getBoundingClientRect();
+    if (cover.left >= box.right || cover.right <= box.left || cover.top >= box.bottom || cover.bottom <= box.top) return box;
+    const visible = {...box, right:cover.left};
+    return fits(visible) ? visible : null;
+  }
   function publish() {
     scheduled = null;
-    const area = evaPlayArea(bounds(), win.innerWidth, win.innerHeight);
-    const layout = {area, enabled:show.checked, expanded:expand.checked, follow:follow.checked};
+    const area = evaPlayArea(clearPreview(bounds()), win.innerWidth, win.innerHeight);
+    const light = wallpaper?.dataset?.light === 'true';
+    const layout = {area, enabled:show.checked, expanded:expand.checked, follow:follow.checked, light};
     const key = JSON.stringify(layout);
     if (key === previous) return;
     previous = key;
@@ -179,6 +191,10 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame,
   const changes = new win.MutationObserver(schedule);
   changes.observe(document.body, {subtree:true, attributes:true, attributeFilter:['open','inert','data-chat-surface','data-presentation']});
   const commands = new win.MutationObserver(schedule);
+  if (preview) {
+    resize.observe(preview);
+    commands.observe(preview, {attributes:true, attributeFilter:['hidden']});
+  }
   commands.observe(list, {childList:true, subtree:true, attributes:true, attributeFilter:['hidden','open']});
   for (const node of [welcome, byId('block-region-controls'), byId('paste-review'), byId('terminal-paste-menu')]) {
     commands.observe(node, {attributes:true, attributeFilter:['hidden']});

@@ -135,6 +135,21 @@ test('workspace keyboard activity retains a static sample, output cannot delay r
   assert.ok(pulse.currentTime>0,'normal output does not renew the keyboard hold');
 });
 
+test('a cancelled keyframe stays cancelled between a layout change and the next scene refresh', () => {
+  const {resize,next,pulse}=sceneClock();
+  resize(720);
+  assert.ok(pulse.paused);
+  // A responsive welcome symbol can disappear before ResizeObserver
+  // refreshes the list of animations. Setting currentTime restarts it.
+  pulse.playState='idle';
+  pulse.currentTime=null;
+  next();
+  assert.equal(pulse.currentTime,null);
+  pulse.playState='paused';
+  resize(940);
+  assert.ok(Number.isFinite(pulse.currentTime));
+});
+
 test('one clock serves SVG and canvas and drops its wakeups and hidden buffers', () => {
   const {tasks,document,win,reduced,resize,refresh,next,canvases,pulse}=sceneClock();
   resize(720);

@@ -126,7 +126,8 @@ test('terminal gestures update only the selection control while Eva is open',asy
 function fixture({activateConversationPane, onAction, getSelection=()=>null} = {}) {
   const elements = new Map(), actions = [], expressions = [];
   let current = initialView, acceptEdit;
-  const document = {createElement: element, addEventListener() {}};
+  const listeners = new Map();
+  const document = {createElement: element, addEventListener(name, handler) { listeners.set(name, handler); }};
   function element() {
     const handlers = new Map(), styles = new Map(), classes = new Set();
     return {
@@ -147,7 +148,8 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null} = {
       querySelectorAll() { return []; },
       focus() { document.activeElement = this; },
       addEventListener(name, handler) { handlers.set(name, handler); },
-      fire(name) { return handlers.get(name)?.({preventDefault() {}}); },
+      fire(name, event = {preventDefault() {}}) { return handlers.get(name)?.(event); },
+      closest() { return null; },
     };
   }
   function get(id) {
@@ -176,6 +178,17 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null} = {
   });
   return {
     card, actions, expressions, document,
+    key(name, key, options = {}) {
+      const target = document.activeElement;
+      const event = {key, code: key, target, preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; }, ...options};
+      listeners.get(name)(event);
+      if (!event.stopped && target === get('eva-message')) {
+        target.fire(name, event);
+        get('eva-card').fire(name, event);
+      }
+      return event;
+    },
     input: get('eva-message'),
     send: get('eva-send-form'),
     edit: (row = 0) => get('eva-replies').children[row].children.find(child => child.textContent === 'Edit and resend'),
@@ -188,6 +201,196 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null} = {
     },
   };
 }
+
+test('opening Eva takes keyboard focus before a delayed snapshot and leaves a later focus choice alone', async () => {
+  let release;
+  const snapshot = new Promise(resolve => { release = resolve; });
+  const {card, document, input} = fixture({onAction: () => snapshot});
+  const terminal = document.getElementById('ime-input');
+  terminal.focus();
+  const opening = card.open();
+  assert.equal(document.activeElement, input);
+  input.value = 'typed during startup';
+  input.fire('input');
+  terminal.focus();
+  release(initialView);
+  await opening;
+  assert.equal(document.activeElement, terminal);
+  assert.equal(input.value, 'typed during startup');
+});
+
+test('opening on a new pane restores the right draft before focus, including panes without a conversation', async () => {
+  const {card, setView, input} = fixture();
+  await card.open();
+  input.value = 'first';
+  card.close();
+  setView({...initialView, pane: 'other', conversation_id: null});
+  await card.act({operation: 'snapshot'});
+  const opening = card.open();
+  assert.equal(input.value, '');
+  input.value = 'other';
+  await opening;
+  setView({...initialView, pane: 'other', conversation_id: 'new'});
+  await card.act({operation: 'snapshot'});
+  assert.equal(input.value, 'other');
+  setView(initialView);
+  await card.act({operation: 'snapshot'});
+  assert.equal(input.value, 'first');
+});
+
+test('holding Escape to close Eva cannot send repeats to the restored terminal', async () => {
+  const {card, document, key} = fixture();
+  const terminal = document.getElementById('ime-input');
+  terminal.isConnected = true;
+  terminal.focus();
+  await card.open();
+  assert.ok(key('keydown', 'Escape').defaultPrevented);
+  assert.equal(document.activeElement, terminal);
+  assert.ok(key('keydown', 'Escape', {repeat:true}).stopped);
+  key('keyup', 'Escape');
+  assert.ok(!key('keydown', 'Escape').stopped);
+});
+
+test('Eva keeps held IME commits, consumed Enter and submit repeats out of messages', async () => {
+  const {card, actions, input, key} = fixture();
+  await card.open();
+  input.value = '待发送';
+  input.fire('input');
+  input.fire('compositionstart');
+  assert.ok(!key('keydown', 'Process', {code:'Enter', shiftKey:true}).defaultPrevented);
+  input.fire('compositionend');
+  key('keyup', 'Shift', {code:'ShiftLeft'});
+  assert.ok(key('keydown', 'Enter').stopped);
+  key('keyup', 'Enter');
+  assert.ok(!key('keydown', 'Enter', {shiftKey:true}).defaultPrevented, 'keep the newline native');
+  key('keyup', 'Shift', {code:'ShiftLeft'});
+  assert.ok(key('keydown', 'Enter').stopped);
+  key('keyup', 'Enter');
+  key('keydown', 'Enter', {defaultPrevented:true});
+  key('keyup', 'Enter');
+  await flush();
+  assert.equal(actions.filter(action => action.operation === 'send').length, 0);
+  assert.ok(key('keydown', 'Enter').defaultPrevented);
+  assert.ok(key('keydown', 'Enter', {repeat:true}).stopped);
+  key('keyup', 'Enter');
+  await flush();
+  assert.deepEqual(actions.filter(action => action.operation === 'send').map(action => action.text), ['待发送']);
+});
+
+test('a message queued while reopening can only be dispatched to the same conversation and scope', async () => {
+  for (const changed of [null, {pane:'other'}, {conversation_id:'new'}, {scope_revision:5}]) {
+    let pending, release;
+    const {card, key, input, actions} = fixture({onAction: action => action.operation === 'snapshot' && pending});
+    await card.open();
+    input.value = 'first pane draft';
+    input.fire('input');
+    card.close();
+    pending = new Promise(resolve => { release = resolve; });
+    const opening = card.open();
+    for (let i = 0; i < 3; i++) {
+      key('keydown', 'Enter');
+      key('keyup', 'Enter');
+    }
+    input.value = 'edited while waiting';
+    input.fire('input');
+    release({...initialView, ...changed});
+    await opening;
+    await flush();
+    assert.equal(actions.filter(action => action.operation === 'send').length, changed ? 0 : 1);
+    if (changed?.pane || changed?.conversation_id) assert.equal(input.value, '');
+    pending = null;
+    await card.act({operation:'snapshot'});
+    assert.equal(input.value, 'edited while waiting', 'the original conversation retains the newer draft');
+  }
+});
+
+test('a Send receipt switching panes or conversations leaves an identical draft there untouched', async () => {
+  for (const source of [{pane: 'other'}, {conversation_id: 'other'}, {conversation_id: null}]) {
+    for (const edited of [false, true]) {
+      const pending = Promise.withResolvers();
+      const {card, input, send, setView} = fixture({onAction: action => action.operation === 'send' && pending.promise});
+      await card.open();
+      input.value = 'same question';
+      input.fire('input');
+      setView({...initialView, ...source});
+      await card.act({operation: 'snapshot'});
+      assert.equal(input.value, '');
+      input.value = 'same question';
+      input.fire('input');
+      send.fire('submit');
+      await flush();
+      if (edited) {
+        input.value = 'my next question';
+        input.fire('input');
+      }
+      pending.resolve(initialView);
+      await flush();
+      assert.equal(input.value, 'same question');
+      await card.act({operation: 'snapshot'});
+      assert.equal(input.value, edited ? 'my next question' : '');
+    }
+  }
+});
+
+test('assigning a conversation on first Send moves only unsent edits off the temporary draft', async () => {
+  for (const edited of [false, true]) {
+    const pending = Promise.withResolvers();
+    const {card, input, send, setView} = fixture({onAction: action => action.operation === 'send' && pending.promise});
+    setView({...initialView, conversation_id: null});
+    await card.open();
+    input.value = 'first question';
+    input.fire('input');
+    send.fire('submit');
+    await flush();
+    if (edited) {
+      input.value = 'new draft';
+      input.fire('input');
+    }
+    pending.resolve(initialView);
+    await flush();
+    assert.equal(input.value, edited ? 'new draft' : '');
+    await card.act({operation: 'snapshot'});
+    assert.equal(input.value, '', 'a new conversation must not resurrect the old temporary draft');
+    setView(initialView);
+    await card.act({operation: 'snapshot'});
+    assert.equal(input.value, edited ? 'new draft' : '');
+  }
+});
+
+test('a failed Send keeps edits and focus, and a late failure cannot report into a reopened pane', async () => {
+  for (const reopen of [false, true]) {
+    let reject;
+    const pending = new Promise((resolve, fail) => { reject = fail; });
+    const {card, document, input, send, setView} = fixture({onAction: action => action.operation === 'send' && pending});
+    const button = document.getElementById('eva-send');
+    await card.open();
+    input.value = 'question';
+    input.fire('input');
+    button.focus();
+    send.fire('submit');
+    assert.equal(document.activeElement, input);
+    assert.equal(button.disabled, true);
+    await flush();
+    input.value = 'keep these edits';
+    input.fire('input');
+    if (reopen) {
+      card.close();
+      setView({...initialView, pane:'other', status:'Another pane'});
+      await card.open();
+    }
+    reject(Error('Send failed'));
+    await flush();
+    assert.equal(document.getElementById('eva-status').textContent, reopen ? 'Another pane' : 'Send failed');
+    if (reopen) {
+      assert.equal(input.value, '');
+      setView(initialView);
+      await card.act({operation:'snapshot'});
+    }
+    assert.equal(input.value, 'keep these edits');
+    assert.equal(document.activeElement, input);
+    assert.equal(button.disabled, false);
+  }
+});
 
 test('compacted context shows its exact source IDs and clears with the next source receipt', async () => {
   const {card, document, setView} = fixture();

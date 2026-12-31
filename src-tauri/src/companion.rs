@@ -183,6 +183,7 @@ struct Companion {
     revision: u64,
     scene: Option<Paint>,
     play_area: Option<Rect>,
+    light: bool,
     hidden: bool,
     expanded: bool,
     roam: roam::Roam,
@@ -363,6 +364,7 @@ impl Companion {
                 self.scene.as_mut().is_some_and(|paint| paint.advance(now))
             };
         if let Some(paint) = self.scene.as_mut() {
+            paint_changed |= paint.set_light(self.light);
             paint_changed |= paint.resize(
                 f64::from(area.allocated_width()),
                 f64::from(area.allocated_height()),
@@ -825,6 +827,7 @@ pub(crate) fn eva_play_area<R: tauri::Runtime>(
     enabled: bool,
     expanded: bool,
     follow: bool,
+    light: Option<bool>,
 ) -> Result<(), String> {
     crate::require_terminal_window(&window)?;
     window
@@ -834,6 +837,7 @@ pub(crate) fn eva_play_area<R: tauri::Runtime>(
                     let mut state = driver.state.borrow_mut();
                     state.hidden = !enabled;
                     state.play_area = area;
+                    state.light = light.unwrap_or(false);
                     state.expanded = expanded;
                     state.roam.set_follow(follow);
                     driver.wake.notify();

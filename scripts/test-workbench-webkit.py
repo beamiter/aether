@@ -1716,20 +1716,33 @@ def exercise_local_companion(driver, binary):
     driver.click('#organism-full')
     check(driver, """
         document.querySelector('#organism-inspector').open &&
+        document.activeElement.id === 'organism-hello' &&
         document.querySelector('#organism-profile').textContent.includes('Static motion') &&
         !!document.querySelector('#organism-description').textContent
     """, "companion has no motion profile or explanation")
+    position = """const button = document.querySelector('#organism-story');
+        return [button.offsetLeft, button.offsetTop];"""
+    story_position = driver.execute(position)
     stories = []
     for _ in range(2):
         old = driver.execute("return document.querySelector('#organism-reply').textContent")
         driver.click('#organism-story')
         check(driver, "document.querySelector('#organism-reply').textContent !== arguments[0]",
               "offline story did not advance", old)
+        assert driver.execute(position) == story_position, "story button moved with the reply"
         stories.append(driver.execute("return document.querySelector('#organism-reply').textContent"))
     assert stories[0] != stories[1]
-    driver.click('#organism-care-toggle')
-    check(driver, """!document.querySelector('#organism-care-toggle').disabled &&
+    driver.execute("document.querySelector('#organism-close').focus()")
+    driver.keys("\ue008", "\ue004")  # Shift+Tab
+    check(driver, "document.activeElement.id === 'organism-care-toggle'",
+          "backward navigation left the inspector")
+    driver.keys(ENTER)
+    check(driver, """document.activeElement.id === 'organism-care-toggle' &&
+        document.activeElement.getAttribute('aria-busy') === 'false' &&
+        document.activeElement.getAttribute('aria-pressed') === 'true' &&
+        !document.activeElement.disabled &&
         !document.querySelector('#organism-snooze').hidden""", "reminder opt-in did not persist")
+    assert driver.execute(position) == story_position, "saving reminder preference moved story actions"
     driver.click('#organism-snooze')
     check(driver, "document.querySelector('#organism-reply').textContent.includes('20 minutes')",
           "snoozing the reminder did not report the delay")

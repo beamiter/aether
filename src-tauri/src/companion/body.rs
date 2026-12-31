@@ -25,6 +25,7 @@ pub(super) struct Paint {
     frame: atlas::Frame,
     next: Option<Instant>,
     grid: BodyGrid,
+    light: bool,
     layouts: Vec<CachedLayout>,
 }
 
@@ -49,6 +50,7 @@ impl Paint {
             frame,
             next,
             grid: BodyGrid::Compact,
+            light: false,
             layouts: Vec::new(),
         }
     }
@@ -98,6 +100,28 @@ impl Paint {
         }
         self.frame = frame;
         true
+    }
+
+    // The layouts contain foreground colors. Rebuild them on a theme switch
+    // while retaining the current pose, its deadline and its ownership.
+    pub fn set_light(&mut self, light: bool) -> bool {
+        if self.light == light {
+            return false;
+        }
+        self.light = light;
+        self.layouts.clear();
+        true
+    }
+
+    fn palette(&self) -> atlas::Palette {
+        let mut palette = self.scene.skin.palette(false);
+        if self.light {
+            // Keep each skin's hues and cap every channel at 85 on pale paper.
+            for channel in palette.colors.iter_mut().flatten() {
+                *channel /= 3;
+            }
+        }
+        palette
     }
 
     pub fn resize(&mut self, width: f64, height: f64, now: Instant) -> bool {
@@ -165,7 +189,7 @@ impl Paint {
             let layout = area.create_pango_layout(None);
             layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 9")));
             let mut markup = String::new();
-            let palette = self.scene.skin.palette(false);
+            let palette = self.palette();
             let mut glyphs = String::with_capacity(self.frame.width);
             for (index, row) in self.frame.cells.chunks(self.frame.width).enumerate() {
                 if index > 0 {
@@ -276,6 +300,31 @@ mod tests {
         assert_eq!(running.started, now);
         assert!(running.layouts.is_empty());
     }
+
+    #[test]
+    fn changing_paper_preserves_the_pose_and_restores_original_skin_colors() {
+        let now = Instant::now();
+        for skin in atlas::Skin::ALL {
+            let mut idle = scene(None);
+            idle.skin = skin;
+            let mut paint = Paint::new(idle, now);
+            paint.advance(paint.deadline().expect("animated idle"));
+            let deadline = paint.deadline();
+            let cells = paint.frame.cells.clone();
+            assert_eq!(paint.palette(), skin.palette(false));
+            assert!(paint.set_light(true));
+            assert!(!paint.set_light(true));
+            let colors = paint.palette().colors;
+            assert!(colors.iter().flatten().all(|channel| *channel <= 85));
+            assert!(colors.iter().all(|color| *color != [0; 3]));
+            assert!(paint.set_light(false));
+            assert_eq!(paint.palette(), skin.palette(false));
+            assert_eq!(paint.started, now);
+            assert_eq!(paint.deadline(), deadline);
+            assert_eq!(paint.frame.cells, cells);
+        }
+    }
+
     #[test]
     fn resident_size_selects_fixed_grid_without_restarting_the_pose() {
         let now = Instant::now();

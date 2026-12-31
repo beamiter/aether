@@ -1,3 +1,4 @@
+import {createHeldKeys} from './shortcut-settings.js';
 import {observePlayArea} from './eva-play-area.js';
 import {viewportDimensions} from './viewport.js';
 import {installEvaPlans} from './eva-plans.js';
@@ -23,7 +24,7 @@ function sameEditScope(scope, view) {
 }
 
 export function shouldSendEva(event, sendMode = 'enter') {
-  return event.key === 'Enter' && !event.shiftKey && !event.altKey && !!event.ctrlKey === (sendMode === 'ctrl_enter') &&
+  return !event.defaultPrevented && event.key === 'Enter' && !event.shiftKey && !event.altKey && !!event.ctrlKey === (sendMode === 'ctrl_enter') &&
     !event.metaKey && !event.isComposing && event.keyCode !== 229 && !event.repeat;
 }
 
@@ -51,7 +52,7 @@ export function installEvaWorkCard(document, {
   const signatures = new Map();
   const replyRows = new Map();
   let coveredScroll = null;
-  let view = null, busy = false, active = false, opener = null, composing = false;
+  let view = null, busy = false, active = false, opener = null, composing = false, sending = false;
   let key = null, editId = null, openGeneration = 0;
   let reviewAvailability = null;
   let draftEditScope = null;
@@ -155,6 +156,30 @@ export function installEvaWorkCard(document, {
     }
   }
 
+  function restoreDraft() {
+    const newKey = view.pane && `${view.pane}:${view.conversation_id ?? ''}`;
+    if (newKey && key !== newKey) {
+      // The cached snapshot can change while the card is closed. Carry
+      // text into a newly assigned conversation only on this draft's pane.
+      const carryCurrentDraft = key === `${view.pane}:` && !drafts.has(newKey);
+      if (carryCurrentDraft) {
+        // The temporary draft now belongs to the assigned conversation.
+        drafts.delete(key);
+      } else {
+        saveDraft();
+        const saved = drafts.get(newKey);
+        input.value = saved?.text ?? (key ? '' : input.value);
+        draftEditScope = saved?.editScope ?? null;
+        clearMemoryEditor();
+      }
+      key = newKey;
+    }
+    if (draftEditScope && !sameEditScope(draftEditScope, view)) {
+      input.value = '';
+      draftEditScope = null;
+    }
+  }
+
   function canEditAndResend() {
     return active && !!editScopeOf(view) && !busy && !projectBusy && !composing && input.value === '' &&
       !view.selection && !view.selection_pending && !view.conversation_reset_pending &&
@@ -234,7 +259,7 @@ export function installEvaWorkCard(document, {
     const resetting = view?.conversation_reset_pending;
     const returning = view?.project_conversation_pending;
     control('eva-message', resetting || returning);
-    control('eva-send', !view?.connected || busy || projectBusy || pending || resetting || returning || view?.selection_pending ||
+    control('eva-send', !view?.connected || sending || busy || projectBusy || pending || resetting || returning || view?.selection_pending ||
       view?.memory_sources_pending || !input.value.trim());
     control('eva-cancel', !view?.connected || busy || !pending);
     control('eva-presence-follow', !view?.connected || busy);
@@ -532,22 +557,7 @@ export function installEvaWorkCard(document, {
     if (previous?.scope_revision !== view.scope_revision || previous?.conversation_id !== view.conversation_id) {
       memorySourcesChanged = false;
     }
-    const newKey = view.pane && `${view.pane}:${view.conversation_id ?? ''}`;
-    if (newKey && key !== newKey) {
-      const carryCurrentDraft = previous?.pane === view.pane && !previous.conversation_id;
-      saveDraft();
-      if (!carryCurrentDraft) {
-        const saved = drafts.get(newKey);
-        input.value = saved?.text ?? (key ? '' : input.value);
-        draftEditScope = saved?.editScope ?? null;
-        clearMemoryEditor();
-      }
-      key = newKey;
-    }
-    if (draftEditScope && !sameEditScope(draftEditScope, view)) {
-      input.value = '';
-      draftEditScope = null;
-    }
+    restoreDraft();
     const owner = view.owner_wait;
     if (!owner && previous?.owner_wait) localError = '';
     label('eva-status', localError || owner?.status || view.status);
@@ -692,11 +702,19 @@ export function installEvaWorkCard(document, {
       const result = await inFlight;
       if (!admissible(result)) return false;
       if (action.operation !== 'snapshot') localError = '';
+      // The receipt can switch panes or conversations. Clear the sent
+      // draft before render restores another draft with identical text.
+      if (action.operation === 'send' && result?.available === true && input.value === action.text) {
+        input.value = '';
+        draftEditScope = null;
+        byId('eva-model-role').value = 'work';
+        saveDraft();
+      }
       render(result);
       onReceipt?.(result);
       return result?.available === true;
     } catch (error) {
-      if (active && action.operation !== 'snapshot') {
+      if (active && action.operation !== 'snapshot' && admissible()) {
         localError = String(error?.message ?? error);
         label('eva-status', localError);
       }
@@ -857,22 +875,29 @@ export function installEvaWorkCard(document, {
 
   async function open({focusAttention = false, explain = false} = {}) {
     if (!invoke) return;
-    if (!active) {
+    const opening = !active;
+    if (opening) {
       active = true;
       openGeneration++;
       opener = document.activeElement;
       main.classList.add('eva-open');
       root.hidden = false;
+      if (view) restoreDraft();
       updateLayout();
       toggle.setAttribute('aria-expanded', 'true');
-      await refresh();
-      void refreshAttention(true);
     }
-    if (!active) return;
+    // In docked mode the PTY remains writable. Move focus before the
+    // snapshot request, and never take it back when the reply arrives.
     if (focusAttention) {
       byId('eva-attention').open = true;
       byId('eva-attention-heading').focus();
-    } else input.focus({preventScroll: true});
+    } else (input.disabled ? byId('eva-close') : input).focus({preventScroll: true});
+    if (opening) {
+      const generation = openGeneration;
+      await refresh();
+      if (!active || generation !== openGeneration) return;
+      void refreshAttention(true);
+    }
     if (explain) {
       if (!input.value) input.value = 'Explain this selected terminal output.';
       await reviewSelection();
@@ -931,6 +956,7 @@ export function installEvaWorkCard(document, {
   }
 
   async function submit() {
+    if (sending || !view?.connected) return;
     const text = input.value;
     if (utf8.encode(text).byteLength > 8192) {
       label('eva-status', 'Enter a message of at most 8192 UTF-8 bytes.');
@@ -941,11 +967,20 @@ export function installEvaWorkCard(document, {
     const generation = openGeneration;
     const action = {operation: 'send', text, share, role};
     if (draftEditScope) action.edit_scope = draftEditScope;
-    if (await act(action) && openGeneration === generation && input.value === text) {
-      input.value = '';
-      draftEditScope = null;
-      byId('eva-model-role').value = 'work';
-      saveDraft();
+    // Enter may queue behind the opening snapshot. Only dispatch this
+    // draft if the refreshed target is still the one the user saw.
+    const {pane, conversation_id, scope_revision} = view;
+    const current = () => active && openGeneration === generation && view?.connected && view.pane === pane &&
+      view.conversation_id === conversation_id && view.scope_revision === scope_revision;
+    // The queue can wait for a snapshot before it sets busy. Don't let
+    // another Enter or click enqueue the same draft during that gap.
+    sending = true;
+    if (document.activeElement === byId('eva-send')) input.focus({preventScroll: true});
+    control('eva-send', true);
+    try {
+      await act(action, undefined, current);
+    } finally {
+      sending = false;
       updateControls();
     }
   }
@@ -1062,10 +1097,26 @@ export function installEvaWorkCard(document, {
   byId('eva-failed-execution-id').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat && !event.isComposing) byId('eva-review-failed-execution').click(); }
   });
+  // Escape restores focus to a live terminal. Keep its repeats there
+  // from becoming PTY input, including GTK restarts after modifier changes.
+  const held = createHeldKeys();
+  document.addEventListener('keydown', event => {
+    if (held.blocks(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+  document.addEventListener('keyup', held.release, true);
+  document.defaultView?.addEventListener?.('blur', held.clear);
   root.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing) return;
+    if (composing || event.isComposing || event.keyCode === 229 || event.key === 'Process') {
+      held.holdComposition(event);
+      return;
+    }
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
     if (event.repeat) return;
+    held.hold(event);
     if (event.target.closest('#eva-selection')) {
       void act({operation: 'discard_selection'});
       input.focus({preventScroll: true});
@@ -1095,6 +1146,9 @@ export function installEvaWorkCard(document, {
     setSendShortcut();
   });
   input.addEventListener('keydown', event => {
+    // Keep the first Shift+Enter newline native. Releasing Shift while
+    // Enter is still held must not turn it into a send.
+    if (event.key === 'Enter' && !event.repeat && !event.defaultPrevented) held.hold(event);
     if (composing || !shouldSendEva(event, sendMode.value)) return;
     event.preventDefault();
     if (!byId('eva-send').disabled) void submit();

@@ -1,3 +1,5 @@
+import {createHeldKeys} from './shortcut-settings.js';
+
 // One button is painted at a time. The larger surface is confined to
 // unused transcript space, never to the live grid or the selection layer.
 export function freeTranscriptSpace(list, panel, size, welcome = null) {
@@ -35,13 +37,17 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
   let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = null;
-  let expandAt = null;
+  let expandAt = null, settleMs = 0;
   let saving = false, notice = '', enabledListeners = null;
+  let inspection = null;
+  const actionKeys = createHeldKeys();
   const active = () => settings && !document.hidden && document.hasFocus() ? getOwner() : null;
   const available = () => !!active();
   const reminders = () => available() && settings.care;
   const modal = () => document.querySelector('dialog[open]:not(#organism-inspector)');
   const text = (node, value) => {if (node.textContent !== value) node.textContent = value;};
+  const attribute = (node, key, value) => {if (node.getAttribute(key) !== value) node.setAttribute(key, value);};
+  const currentInteraction = source => !source || (source === inspection && inspector.open);
 
   function hide() {
     if (!full.hidden) full.hidden = true;
@@ -65,10 +71,11 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     // Withdraw as soon as a command needs this space, but keep the compact
     // pose through short gaps while blocks resize or a transcript reloads.
     if (!room()) {expandAt = null;return false;}
-    if (!last || last.expanded) return true;
-    expandAt ??= now() + 250;
+    if (!settleMs && (!last || last.expanded)) return true;
+    expandAt ??= now() + (settleMs || 250);
     if (now() < expandAt) return false;
     expandAt = null;
+    settleMs = 0;
     return true;
   }
   function obscured() {
@@ -79,17 +86,27 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     return now() < retreatUntil || obscured();
   }
   function updateInspector(view = last) {
-    if (!inspector.open || !view) return;
+    if (!inspector.open) return;
+    const care = find('care-toggle'), snooze = find('snooze');
+    attribute(care, 'aria-pressed', String(settings.care));
+    // Preserve keyboard focus while the preference is being saved.
+    attribute(care, 'aria-disabled', String(saving));
+    attribute(care, 'aria-busy', String(saving));
+    if (snooze.hidden !== !settings.care) snooze.hidden = !settings.care;
+    if (!view) {text(find('reply'), 'Waiting for the companion…');return;}
     text(find('profile'), view.temperament + ' · ' + view.motion + ' motion · ' + view.life);
     text(find('disposition'), view.label);
     text(find('description'), view.explanation);
-    text(find('reply'), notice || view.reply || 'Ask for a story or just say hello.');
-    find('care-toggle').setAttribute('aria-pressed', String(settings.care));
-    find('care-toggle').disabled = saving;
-    find('snooze').hidden = !settings.care;
+    const reply = find('reply'), message = notice || view.reply || 'Ask for a story or just say hello.';
+    if (reply.textContent !== message) {
+      text(reply, message);
+      const details = find('details');
+      details.scrollTop = Math.min(reply.offsetTop,
+        Math.max(0, reply.offsetTop + reply.offsetHeight - details.clientHeight));
+    }
   }
-  function paint(view, action) {
-    if (action !== 'observe' && action !== 'hover') {
+  function paint(view, action, source) {
+    if (action !== 'observe' && action !== 'hover' && currentInteraction(source)) {
       notice = action === 'snooze' ? 'Reminders paused for 20 minutes.' : '';
       if (!inspector.open) report(notice || view.reply || view.label);
     }
@@ -100,7 +117,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     updateInspector(view);
     if (obscured()) {hide();return;}
     if (now() < retreatUntil) return;
-    if (view.expanded && !room()) {
+    if (view.expanded && (settleMs || !room())) {
       if (!full.hidden) hide();
       pending = true;
       return;
@@ -115,7 +132,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     // A multiline title becomes a native GTK tooltip over the terminal.
     // Keep the explanation available to assistive technology and Inspect.
     const description = [view.label, view.explanation, notice || view.reply].filter(Boolean).join('\n');
-    if (node.getAttribute('aria-description') !== description) node.setAttribute('aria-description', description);
+    attribute(node, 'aria-description', description);
     if (node.hidden) node.hidden = false;
   }
 
@@ -133,7 +150,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
           continue;
         }
         pending = false;
-        const owner = target, serial = version, action = intent || 'observe';
+        const owner = target, serial = version, gesture = intent, action = gesture?.action || 'observe';
         intent = null;
         const request = owner ? {owner, action, reduced:reduced(), room:requestRoom(),
           input:inputPending, engaged:now() - lastInput < 60_000,
@@ -142,7 +159,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         const view = await invoke('organism_event', {request});
         if (!owner || serial !== version || owner !== active()) continue;
         if (!view) {hide();schedule(1000);continue;}
-        paint(view, action);
+        paint(view, action, gesture?.source);
         const resume = retreatUntil - now();
         schedule(Math.min(view.wake_ms ?? Infinity, resume > 0 ? resume + 20 : Infinity,
           expandAt === null ? Infinity : expandAt - now()));
@@ -159,9 +176,11 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (next === target) return false;
     version++;
     target = next;last = intent = null;stamp = notice = '';
-    inputPending = false;pointer = null;lastInput = -Infinity;retreatUntil = 0;expandAt = null;
+    inputPending = false;pointer = null;lastInput = -Infinity;retreatUntil = 0;expandAt = null;settleMs = 0;
     stopTimer();hide();
+    inspection = null;
     if (inspector.open) inspector.close();
+    for (const name of ['profile','disposition','description','reply']) text(find(name), '');
     pending = true;
     void drain();
     return true;
@@ -169,7 +188,10 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   function refresh() {
     if (updateOwner() || !target) return;
     if (obscured()) hide();
-    const resume = retreatUntil - now();
+    // A command can finish while input is still settling. If its former
+    // body had to leave, do not flash a compact pose just before returning.
+    const returning = last?.expanded && full.hidden && compact.hidden ? expandAt : null;
+    const resume = Math.max(retreatUntil, returning ?? 0) - now();
     if (resume > 0 && !intent && !inspector.open) {schedule(resume + 20);return;}
     pending = true;
     void drain();
@@ -184,36 +206,83 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   function status(info) {
     if (!settings || updateOwner() || !target) return;
     const next = [info.chat?.surface, info.chat?.newest_completed, info.exited].join('/');
-    if (next !== stamp) {stamp = next;refresh();}
+    if (next !== stamp) {
+      // A short command can leave only a passthrough frame between
+      // OSC 133 markers. Preserve the faster first appearance on startup.
+      const leftPrompt = stamp.startsWith('prompt/') && info.chat?.surface === 'passthrough' && !info.exited;
+      stamp = next;
+      if (settings.expanded && (info.chat?.surface === 'running' || leftPrompt)) {
+        settleMs = quietMs;
+        expandAt = null;
+      }
+      layout();
+    }
   }
   function act(action) {
     updateOwner();
-    if (!target || intent) return;
+    if (!target) return;
+    // A pointerenter can queue a hover behind a slow observation. Never
+    // let that decoration take the slot needed by the following click.
+    if (intent?.action === 'hover') intent = null;
     if (action === 'inspect') {
-      if (!inspector.open) inspector.showModal();
+      if (!inspector.open) {
+        inspection = {owner:target};
+        inspector.showModal();
+      }
       updateInspector();
       find('hello').focus();
     } else if (action === 'care_toggle') {
       void changeCare();return;
-    } else intent = action;
+    } else if (!intent) intent = {action, source:inspector.open ? inspection : null};
+    else return;
     refresh();
   }
   async function changeCare() {
     if (saving || !target) return;
+    const owner = target, source = inspector.open ? inspection : null;
     saving = true;updateInspector();
+    let result;
     try {
       const enabled = await toggleCare();
-      notice = enabled ? 'Gentle break reminders on.' : 'Break reminders off.';
-    } catch {notice = 'Could not save your reminder preference.';}
-    finally {
-      saving = false;
+      result = enabled ? 'Gentle break reminders on.' : 'Break reminders off.';
+    } catch {result = 'Could not save your reminder preference.';}
+    saving = false;
+    if (owner === target && owner === active() && currentInteraction(source)) {
+      notice = result;
       if (!inspector.open) report(notice);
-      updateInspector();
     }
+    updateInspector();
   }
 
+  function actionKey(event) {
+    if (actionKeys.blocks(event)) {
+      event.preventDefault();event.stopPropagation();
+      return true;
+    }
+    if (event.defaultPrevented || (!inspector.open && event.target !== full && event.target !== compact)) return false;
+    if (event.isComposing || event.keyCode === 229) {
+      actionKeys.holdComposition(event);
+      return true;
+    }
+    if (['Enter',' ','Escape'].includes(event.key)) {
+      actionKeys.hold(event);
+      return true;
+    }
+    if (!inspector.open || event.ctrlKey || event.altKey || event.metaKey) return false;
+    const back = event.key === 'ISOLeftTab' || event.key === 'ISO_Left_Tab';
+    if (!back && event.key !== 'Tab' && event.code !== 'Tab') return false;
+    const first = find('close'), last = find(settings.care ? 'snooze' : 'care-toggle');
+    const reverse = back || event.shiftKey;
+    if (event.target === (reverse ? first : last)) {
+      event.preventDefault();event.stopPropagation();
+      (reverse ? last : first).focus();
+    }
+    return true;
+  }
   function input(event) {
-    if (!event.isTrusted || !target || inspector.open || modal()) return;
+    if (!event.isTrusted || !target) return;
+    if (event.type === 'keydown' && actionKey(event)) return;
+    if (inspector.open || modal()) return;
     lastInput = now();inputPending = true;
     if (event.type === 'pointerdown') {
       if (full.contains(event.target) || compact.contains(event.target)) return;
@@ -240,7 +309,14 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   }
   function layout() {
     if (!settings) return;
-    if (!full.hidden && !room()) hide();
+    if (target && (!full.hidden || settleMs)) {
+      if (!room()) {
+        if (!full.hidden) hide();
+        // Remember the loss even when typing suppressed a compact reply.
+        settleMs = Math.max(settleMs, 250);
+        expandAt = null;
+      } else if (settleMs) expandAt ??= now() + settleMs;
+    }
     refresh();
   }
 
@@ -248,6 +324,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const controller = new AbortController();
     const options = {signal:controller.signal, capture:true};
     for (const name of ['keydown','pointerdown','compositionstart','paste']) document.addEventListener(name, input, options);
+    document.addEventListener('keyup', actionKeys.release, options);
     document.addEventListener('compositionend', () => {
       // Capture still sees the outgoing preedit. Choosing a candidate can
       // outlast the initial retreat, so wait between adjacent phrases too.
@@ -259,7 +336,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','close'])
       document.addEventListener(name, refresh, options);
     win.addEventListener('focus', refresh, {signal:controller.signal});
-    win.addEventListener('blur', updateOwner, {signal:controller.signal});
+    win.addEventListener('blur', () => {actionKeys.clear();updateOwner();}, {signal:controller.signal});
     media?.addEventListener('change', refresh, {signal:controller.signal});
     list.addEventListener('scroll', () => {
       // A scrolled transcript can only use the status glyph. Avoid a host
@@ -287,7 +364,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (JSON.stringify(settings) === JSON.stringify(next)) return;
     settings = next;version++;configurePending = true;
     if (settings && !enabledListeners) enabledListeners = listen();
-    if (!settings) {enabledListeners?.();enabledListeners = null;}
+    if (!settings) {enabledListeners?.();enabledListeners = null;actionKeys.clear();}
     if (!updateOwner()) {pending = !!target;void drain();}
     updateInspector();
   }
@@ -300,6 +377,11 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   for (const name of ['hello','company','story','rest','snooze']) find(name).addEventListener('click', () => act(name));
   find('care-toggle').addEventListener('click', changeCare);
   find('close').addEventListener('click', () => inspector.close());
-  inspector.addEventListener('close', () => {if (target && target === active()) focusTerminal();});
+  inspector.addEventListener('close', () => {
+    if (inspector.open) return;
+    const source = inspection;
+    inspection = null;
+    if (source && source.owner === active() && !modal()) focusTerminal();
+  });
   return {configure, updateOwner, selectionChanged, status, act, available, reminders};
 }

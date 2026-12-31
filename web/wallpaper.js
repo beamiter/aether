@@ -134,7 +134,11 @@ export function installWallpapers(document, surfaces, decoration) {
   }
   function paint() {
     for (const scene of active) scene.draw(time, pointer, win.devicePixelRatio);
-    for (const animation of animations) animation.currentTime = time * 1000;
+    for (const animation of animations) {
+      // A responsive layout can cancel a keyframe before ResizeObserver
+      // runs. Seeking an idle animation would recreate it on a hidden node.
+      if (animation.playState !== 'idle') animation.currentTime = time * 1000;
+    }
   }
   function schedule(delay) {
     timer = win.setTimeout(() => { raf = win.requestAnimationFrame(tick); }, delay);

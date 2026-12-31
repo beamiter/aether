@@ -68,14 +68,18 @@ async function companion(t, expanded = true) {
         hidden:selector.startsWith('#organism-'), children:[], querySelector:find,
         getBoundingClientRect:()=>({top:0,bottom:300,width:500}),
         getAttribute:key=>attrs.get(key), setAttribute:(key,value)=>attrs.set(key,value),
-        addEventListener(name, handler) {this[name] = handler;},
-        contains:node=>node===list, focus() {}, showModal() {this.open = true;},
+        addEventListener(name, handler) {
+          if (name === 'close') this.onclose = handler;
+          else this[name] = handler;
+        },
+        contains:node=>node===list, focus() {document.activeElement = this;},
+        showModal() {this.open = true;}, close() {this.open = false;this.onclose();},
       });
     }
     return nodes.get(selector);
   }
   const list = find('#command-block-list');
-  const state = {owner:{epoch:1}, busy:false, selected:false};
+  const state = {owner:{epoch:1}, busy:false, selected:false, reports:[], focuses:0, saves:0};
   const document = {
     defaultView:win, querySelector:find, querySelectorAll:()=>[], hasFocus:()=>true,
     getSelection:()=>({isCollapsed:!state.selected}),
@@ -83,13 +87,21 @@ async function companion(t, expanded = true) {
   };
   const organism = installOrganism(document, {
     getOwner:()=>state.owner, protectedInput:()=>state.busy,
+    report:message=>state.reports.push(message), focusTerminal:()=>state.focuses++,
+    toggleCare:async()=>{
+      state.saves++;
+      await state.save;
+      organism.configure({enabled:true, expanded, care:true});
+      return true;
+    },
     async invoke(name,{request}) {
       assert.equal(name,'organism_event');
       if (request.action === 'configure' || !request.owner) return null;
       requests.push(request);
       const pose = 'frame '+requests.length;
       await state.hold;
-      return {pose, label:'Relaxing', explanation:'Idle', motion:'Static', expanded:request.room, wake_ms:null};
+      return {pose, label:'Relaxing', explanation:'Idle', motion:state.motion ?? 'Static',
+        reply:request.action === 'story' ? 'A story' : null, expanded:request.room, wake_ms:null};
     },
   });
   organism.configure({enabled:true, expanded, care:false});
@@ -102,8 +114,111 @@ async function companion(t, expanded = true) {
     watchers.get(target)([{target,attributeName:'hidden',oldValue:visible ? '' : null}]);
   };
   return {full:find('#organism-full'),compact:find('#organism-compact'),requests,fire,flush,tick,state,list,find,
-    panelVisible,selectionChanged:organism.selectionChanged};
+    document,organism,watchers,status:organism.status,panelVisible,selectionChanged:organism.selectionChanged};
 }
+
+test('a queued hover cannot swallow a click or delay opening the inspector',async t=>{
+  const {state,full,fire,flush,organism,requests,find} = await companion(t);
+  state.motion = 'Full';
+  fire('selectionchange');
+  await flush();
+  const delayed = Promise.withResolvers();
+  state.hold = delayed.promise;
+  fire('selectionchange');
+  full.pointerenter({isTrusted:true});
+  full.click();
+  assert.equal(find('#organism-inspector').open,true);
+  organism.act('story');
+  delayed.resolve();
+  await flush();
+  assert.deepEqual(requests.map(r=>r.action),['observe','observe','observe','story']);
+  assert.equal(find('#organism-reply').textContent,'A story');
+});
+
+test('inspector navigation wraps and held actions stay away from the next focused control or PTY',async t=>{
+  const {fire,document,full,find} = await companion(t);
+  const key = (key,target,extra={}) => {
+    let prevented = false, stopped = false;
+    fire('keydown',{key,target,code:key,preventDefault(){prevented=true;},stopPropagation(){stopped=true;},...extra});
+    assert.equal(prevented,stopped);
+    return prevented;
+  };
+  const close = find('#organism-close'), care = find('#organism-care-toggle'), hello = find('#organism-hello');
+  assert.equal(key('Enter',full),false);
+  full.click();
+  assert.equal(document.activeElement,hello);
+  assert.equal(key('Enter',hello,{repeat:true}),true);
+  fire('keyup',{key:'Enter',code:'Enter'});
+  assert.equal(key('ISO_Left_Tab',close),true);
+  assert.equal(document.activeElement,care);
+  assert.equal(key('Tab',care),true);
+  assert.equal(document.activeElement,close);
+  assert.equal(key('Enter',close,{isComposing:true,shiftKey:true}),false);
+  fire('keyup',{key:'Shift',code:'ShiftLeft'});
+  assert.equal(key('Enter',close),true);
+  fire('keyup',{key:'Enter',code:'Enter'});
+  assert.equal(key('Escape',close),false);
+  close.click();
+  const terminal = find('#ime-input');
+  assert.equal(key('Escape',terminal,{repeat:true}),true);
+  fire('keyup',{key:'Escape',code:'Escape'});
+  assert.equal(key('Escape',terminal),false);
+});
+
+test('reminder saves keep their focus and clear busy state even after reconfiguration',async t=>{
+  const {state,document,full,find} = await companion(t);
+  full.click();
+  const pending = Promise.withResolvers(), button = find('#organism-care-toggle');
+  state.save = pending.promise;
+  button.focus();
+  const saving = button.click();
+  await button.click();
+  assert.equal(state.saves,1);
+  assert.equal(button.getAttribute('aria-busy'),'true');
+  assert.equal(button.getAttribute('aria-disabled'),'true');
+  assert.equal(!!button.disabled,false);
+  pending.resolve();
+  await saving;
+  assert.equal(document.activeElement,button);
+  assert.equal(button.getAttribute('aria-busy'),'false');
+  assert.equal(button.getAttribute('aria-pressed'),'true');
+  assert.equal(find('#organism-snooze').hidden,false);
+  assert.match(find('#organism-reply').textContent,/reminders on/);
+});
+
+test('an old reminder completion cannot report to another pane or take its focus',async t=>{
+  const {state,organism,full,find,flush} = await companion(t);
+  full.click();
+  const pending = Promise.withResolvers();
+  state.save = pending.promise;
+  const saving = find('#organism-care-toggle').click();
+  state.owner = {epoch:2};
+  organism.updateOwner();
+  pending.resolve();
+  await saving;
+  await flush();
+  assert.equal(state.focuses,0);
+  assert.deepEqual(state.reports,[]);
+  assert.equal(find('#organism-inspector').open,false);
+  assert.equal(find('#organism-reply').textContent,'');
+});
+
+test('dismissed inspector actions stay quiet but palette stories still report',async t=>{
+  const {state,organism,full,find,flush} = await companion(t);
+  full.click();
+  await flush();
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  find('#organism-story').click();
+  find('#organism-close').click();
+  pending.resolve();
+  await flush();
+  assert.equal(state.focuses,1);
+  assert.deepEqual(state.reports,[]);
+  organism.act('story');
+  await flush();
+  assert.deepEqual(state.reports,['A story']);
+});
 
 for (const expanded of [true,false]) test('typing freezes the visible '+(expanded?'body':'glyph')+' even across delayed replies',async t=>{
   const {full,compact,fire,flush,tick,state,requests,find} = await companion(t,expanded);
@@ -311,4 +426,72 @@ test('clearing a canvas selection wakes static motion without promoting a delaye
   selectionChanged();
   await flush();
   assert.equal(requests.length,count);
+});
+
+// running hides the transcript in CSS. Between OSC 133 markers the
+// passthrough surface hides its controls instead. Both measure zero.
+function showSurface({find,list,status,watchers},surface) {
+  const target = find('#active-pane'), attributeName = 'data-chat-surface';
+  const oldValue = target.getAttribute(attributeName);
+  target.setAttribute(attributeName,surface);
+  list.getBoundingClientRect = () => surface === 'prompt'
+    ? {top:0,bottom:300,width:500} : {top:0,bottom:0,width:0};
+  status({chat:{surface}});
+  watchers.get(target)([{target,attributeName,oldValue}]);
+}
+
+for (const away of ['running','passthrough']) for (const enter of [false,true])
+test('short '+away+' gaps do not flash a body between prompts '+(enter?'during input':'while idle'),async t=>{
+  const view = await companion(t);
+  const {full,compact,fire,tick,flush,requests} = view;
+  showSurface(view,'prompt');
+  await flush();
+  for (let i=0; i<3; i++) {
+    if (enter) fire('keydown',{key:'Enter'});
+    showSurface(view,away);
+    await flush();
+    assert(full.hidden);
+    await tick(410);
+    showSurface(view,'prompt');
+    await flush();
+    await tick(340); // Longer than a normal resize and the end of the typing hold.
+    assert(full.hidden);
+    assert.equal(compact.hidden,enter,'avoid inserting a transient status glyph during input');
+    await tick(100);
+  }
+  await tick(310);
+  assert(!full.hidden && compact.hidden);
+  const count = requests.length;
+  await tick(10000);
+  assert.equal(requests.length,count);
+});
+
+test('a late pose from before a short command waits for the prompt to settle',async t=>{
+  const view = await companion(t);
+  const {full,compact,fire,state,tick,flush} = view;
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  fire('selectionchange');
+  showSurface(view,'running');
+  assert(full.hidden);
+  await tick(100);
+  showSurface(view,'prompt');
+  pending.resolve();
+  await flush();
+  assert(full.hidden);
+  await tick(440);
+  assert(full.hidden);
+  await tick(320);
+  assert(!full.hidden && compact.hidden);
+});
+
+test('an initial passthrough keeps the shorter layout delay',async t=>{
+  const view = await companion(t);
+  showSurface(view,'passthrough');
+  await view.flush();
+  assert(view.full.hidden && !view.compact.hidden);
+  showSurface(view,'prompt');
+  await view.flush();
+  await view.tick(260);
+  assert(!view.full.hidden && view.compact.hidden);
 });

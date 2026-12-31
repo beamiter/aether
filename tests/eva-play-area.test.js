@@ -56,10 +56,10 @@ test('window preferences and idle recovery publish bounds without terminal conte
     setTimeout(cb) { timeout = cb; return 1; }, clearTimeout() {}, addEventListener:handlers,
   };
   const node = {checked:false, getBoundingClientRect:()=>bounds, getClientRects:()=>[], addEventListener:handlers, children:[]};
-  const show = {...node, checked:true};
+  const show = {...node, checked:true}, wallpaper = {hidden:true, dataset:{light:'false'}};
   const pane = {...node, dataset:{chatSurface:'prompt'}, closest:()=>null, querySelector:()=>node};
   const document = {
-    defaultView:win, getElementById:id=>id === 'eva-show-body' ? show : node,
+    defaultView:win, getElementById:id=>id === 'eva-show-body' ? show : id === 'workspace-wallpaper' ? wallpaper : node,
     addEventListener:handlers, getSelection:()=>({isCollapsed:true}), querySelector:()=>dialog,
   };
   const schedule = observePlayArea(document, pane, pane, async (name, layout) => {
@@ -68,9 +68,18 @@ test('window preferences and idle recovery publish bounds without terminal conte
   }, () => visible);
   frame();
   const first = calls[0];
-  assert.deepEqual(first, {area:{x:0.2,y:0.2,width:0.8,height:0.5},enabled:true,expanded:false,follow:false});
+  assert.deepEqual(first, {area:{x:0.2,y:0.2,width:0.8,height:0.5},enabled:true,expanded:false,follow:false,light:false});
   schedule(); frame();
   assert.equal(calls.length, 1);
+  // The terminal palette applies even when the wallpaper is disabled.
+  wallpaper.dataset.light = 'true';
+  schedule(); frame();
+  assert.deepEqual(calls.at(-1), {...first, light:true});
+  schedule(); frame();
+  assert.equal(calls.length, 2);
+  wallpaper.dataset.light = 'false';
+  schedule(); frame();
+  assert.deepEqual(calls.at(-1), first);
   events.get('keydown')(); frame();
   assert.equal(calls.at(-1).area, null);
   timeout(); frame();
@@ -124,7 +133,16 @@ function observeGrid() {
   const on = (name, cb) => events.set(name, cb);
   const capture = new Map();
   let pending, paper = 0x111820;
-  class Observer {observe() {}}
+  const preview = {hidden:true, getBoundingClientRect:()=>({...bounds,right:500,left:preview.left})};
+  class Observer {
+    constructor(callback) { this.callback = callback; }
+    observe(target, options) {
+      if (target === preview) {
+        if (options?.attributeFilter.includes('hidden')) preview.changed = this.callback;
+        else if (!options) preview.resized = this.callback;
+      }
+    }
+  }
   const win = {
     innerWidth:500, innerHeight:400, ResizeObserver:Observer, MutationObserver:Observer,
     requestAnimationFrame(cb) {pending = cb; return 1;},
@@ -138,7 +156,7 @@ function observeGrid() {
   const node = {checked:false, getBoundingClientRect:()=>bounds, getClientRects:()=>[], addEventListener:on};
   const pane = {...node, dataset:{}, closest:()=>null, querySelector:()=>node};
   const document = {
-    defaultView:win, getElementById:id=>id === 'eva-show-body' ? {...node,checked:true} : node,
+    defaultView:win, getElementById:id=>id === 'eva-show-body' ? {...node,checked:true} : id === 'file-preview' ? preview : node,
     addEventListener:on, getSelection:()=>({isCollapsed:true}), querySelector:()=>null,
   };
   const frame = {...grid(), rows:Array(10).fill(row())};
@@ -159,8 +177,26 @@ function observeGrid() {
     timers.delete(timer);
     timer(); paint();
   }
-  return {frame, document, events, capture, timers, layouts, render, settle, paint, setPaper(value) { paper = value; }};
+  return {frame, document, events, capture, timers, layouts, render, settle, paint, preview, setPaper(value) { paper = value; }};
 }
+
+test('a fixed source drawer narrows the native play area even when the terminal has not resized', () => {
+  const {preview, layouts, paint} = observeGrid();
+  paint();
+  const start = layouts.at(-1);
+  preview.hidden = false;
+  preview.left = 360;
+  preview.changed(); paint();
+  assert.deepEqual(layouts.at(-1), {...start, width: (360 - 110) / 500});
+  preview.left = 205.5;
+  preview.resized(); paint();
+  assert.equal(layouts.at(-1), null, 'no room for the smallest portrait');
+  preview.hidden = true;
+  preview.changed(); paint();
+  assert.deepEqual(layouts.at(-1), start);
+  preview.resized(); paint();
+  assert.equal(layouts.length, 4, 'the unchanged layout is not republished');
+});
 
 test('the focus change on Alt-drag cannot release Eva over a rectangular selection', () => {
   const {events, capture, document, paint, layouts} = observeGrid();
