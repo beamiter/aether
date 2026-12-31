@@ -608,6 +608,15 @@ function tokenizeMarkup(text, push) {
 
 const MAX_OUTLINE_ITEMS = 160;
 
+// Reading and Outline use the same source line and label. Strip closing
+// hashes separately so a long run of interior spaces is only scanned once.
+export function markdownHeading(line) {
+  const heading = /^ {0,3}(#{1,6})[ \t]+([^\n]+)$/.exec(line);
+  if (!heading) return null;
+  const label = heading[2].trim().replace(/[ \t]#+$/, '').trimEnd();
+  return {level: heading[1].length, label};
+}
+
 // Extract headings (Markdown) or top-level symbols/sections (code/config) with 1-based line numbers.
 export function extractOutline(text, lang) {
   if (!text || !lang) return [];
@@ -623,8 +632,8 @@ export function extractOutline(text, lang) {
       } else if (marker) {
         fence = marker;
       } else {
-        const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
-        if (heading) items.push({line: i + 1, level: heading[1].length, label: heading[2].trim(), kind: 'heading'});
+        const heading = markdownHeading(line);
+        if (heading) items.push({line: i + 1, ...heading, kind: 'heading'});
       }
     }
     return items;

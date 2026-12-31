@@ -1201,7 +1201,12 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
          "could not reopen the source preview for the Find shortcut")
     driver.click("#preview-source")
     wait(lambda: view()["focused"] == "preview-source", "source text did not receive focus")
-    outer = view()["outer"]
+    driver.execute("""
+        const port = document.querySelector('#preview-body-scroll');
+        port.scrollTop = Math.floor((port.scrollHeight - port.clientHeight) / 2);
+    """)
+    reading_position = view()
+    assert reading_position["scroll"] > 0
     driver.execute("""
         window.aetherSourceFindShortcut = [];
         document.querySelector('#file-preview').addEventListener('keydown', event => {
@@ -1220,7 +1225,8 @@ def exercise_local_source_find(driver, owned, *, wayland_env=None):
         keys = driver.execute("return window.aetherSourceFindShortcut")
         assert any(key["source"] and key["trusted"] and key["ctrl"] and key["f"] and not key["composing"]
                    for key in keys), "missing trusted source Ctrl+F event"
-        assert view()["scroll"] == 0 and view()["outer"] == outer
+        focused = view()
+        assert focused["scroll"] == reading_position["scroll"] and focused["outer"] == reading_position["outer"]
     except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError):
         print(json.dumps({"case": "AETHER.LOCAL_PREVIEW.SOURCE_FIND_SHORTCUT_STAGE",
                           "input": input_path, "focused_source": view()["focused"] == "preview-source",
@@ -1272,6 +1278,8 @@ def exercise_local_markdown_reading(driver, owned, *, wayland_env=None):
                     list: pane.querySelector('li')?.textContent,
                     interactive: pane.querySelectorAll('a, img, iframe, script, style').length,
                     button: get('preview-markdown-toggle').getAttribute('aria-pressed'),
+                    font: parseFloat(getComputedStyle(pane).fontSize),
+                    codeFont: parseFloat(getComputedStyle(pane.querySelector('pre') ?? pane).fontSize),
                     find: !get('preview-source-tools').hidden,
                     focused: document.activeElement?.id, outer: window.scrollY};
         """)
@@ -1284,6 +1292,11 @@ def exercise_local_markdown_reading(driver, owned, *, wayland_env=None):
     assert not formatted["textVisible"] and not formatted["find"] and formatted["button"] == "true"
     assert formatted["heading"] == heading and formatted["code"] == image
     assert formatted["list"] == "[Not a link](https://example.invalid)" and formatted["interactive"] == 0
+    driver.click("#preview-font-inc")
+    enlarged = view()
+    assert enlarged["font"] > formatted["font"] and enlarged["codeFont"] > formatted["codeFont"]
+    driver.click("#preview-font-dec")
+    assert view()["font"] == formatted["font"]
     driver.click("#preview-markdown-toggle")
     restored = wait(lambda: (current := view())["textVisible"] and current,
                     "Markdown source view did not return")

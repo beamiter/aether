@@ -3225,7 +3225,27 @@ are excluded. The option starts off.
 
 ## Experimental local source preview
 
-Press `Ctrl+G` in the preview and enter a line or a position such as
+Use the file switcher to move between files in the selected folder.
+When you switch several times during a read, the preview opens your
+last choice. **Back** and **Forward** restore reading positions for up to
+40 visits. Selecting a new folder or file clears that history.
+
+In **Outline**, use arrow keys or `Page Up` and `Page Down` to browse
+headings and declarations. `Home` and `End` take you to either end.
+Press Enter to jump or Escape to return to the toolbar. In Markdown
+reading mode, choosing a rendered heading keeps you in reading mode.
+For long documents, the reader displays the remaining text as source
+once it reaches its formatting limit. Choosing a heading in that part
+opens the corresponding source line. The font size controls work in
+both views.
+
+Drag the left edge to resize the preview. With the divider focused,
+use the left and right arrows to adjust the width, holding Shift for a
+larger step. Use Home and End for the limits. Press Enter or double-click
+the divider to reset the width. Escape during a drag cancels that resize.
+
+Press `Ctrl+F` to select the current query without losing your reading
+position. Press `Ctrl+G` in the preview and enter a line or a position such as
 `12:3` or `12：3`. Columns start at 1 and count Unicode code points in the
 displayed line. A tab counts as one. Find starts from your jump and
 clearing the search returns to it. Manual jumps leave the original terminal

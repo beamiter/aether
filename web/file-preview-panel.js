@@ -2,37 +2,17 @@ import {createFilePreview,selectedReferenceAtCell,selectedReferenceAtHistoryCell
 import {needsHorizontalScroll, nextSourceMatch, parseSourcePosition, sourceDocument, sourceMatchStatus} from './file-preview-source.js';
 import {terminalCellAt} from './viewport.js';
 import {bindFilterInput} from './filter-input.js';
+import {createHeldKeys} from './shortcut-settings.js';
+import {installPreviewResize} from './file-preview-resize.js';
+import {installPreviewOutline} from './file-preview-outline.js';
 import {renderMarkdownPreview} from './file-preview-markdown.js';
 import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from './file-preview-syntax.js';
 
 const RASTER_ZOOM_STEPS = [25, 50, 75, 100, 125, 150, 200, 400];
-const WIDTH_STORAGE_KEY = 'aether.previewPanelWidth';
 const FONT_STORAGE_KEY = 'aether.previewFontSize';
 const DEFAULT_FONT_SIZE = 12.5;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
-
-function readStoredWidth() {
- try {
-  const raw = globalThis.localStorage?.getItem(WIDTH_STORAGE_KEY);
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 300 && value <= 1200 ? value : null;
- } catch {
-  return null;
- }
-}
-
-function saveStoredWidth(width) {
- try {
-  globalThis.localStorage?.setItem(WIDTH_STORAGE_KEY, String(Math.round(width)));
- } catch {}
-}
-
-function clearStoredWidth() {
- try {
-  globalThis.localStorage?.removeItem(WIDTH_STORAGE_KEY);
- } catch {}
-}
 
 function readStoredFontSize() {
  try {
@@ -58,14 +38,14 @@ function revealDelta(start, end, portStart, portSize) {
 
 // Directory selection grants a local snapshot. Terminal output only suggests what to preview.
 export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=>null,getSession=()=>'pty-demo',
- getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,restoreTerminalFocus=()=>false,historySurfaces=[],inactiveSurface=null}={}){
+ getOwner=()=>getEpoch()===null?null:JSON.stringify([getSession(),getEpoch()]),isLocalTerminal=()=>true,openInVim=null,copyText=null,restoreTerminalFocus=()=>false,historySurfaces=[],inactiveSurface=null}={}){
  let paths=[],origin=null,completedOrigin=null,selectionError=false,location=null,snapshot=null,opening=false;
  let pressed=null,released=null,observedIntent=null;
  let escapeFocus=null;
- let historyStack=[],historyIndex=-1,navigatingHistory=false;
+ let historyStack=[],historyIndex=-1,navigation=null;
  let currentItem=null,currentLang=detectLanguage(''),selectedLine=null,wrapEnabled=true,rasterZoom='fit';
  let preferWrap=true;
- let cachedTokens=null,cachedOutline=[],outlineOpen=false,activeGutterBtn=null,gutterButtons=null;
+ let cachedTokens=null,activeGutterBtn=null,gutterButtons=null;
  let previewFontSize=readStoredFontSize();
  const picker=document.querySelector('#preview-folder'),choices=document.querySelector('#preview-files'),panel=document.querySelector('#file-preview'),title=document.querySelector('#preview-title'),body=document.querySelector('#preview-source'),notice=document.querySelector('#preview-notice');
  if(typeof globalThis.__TAURI__?.core?.invoke==='function')picker.accept='application/x-aether-folder-snapshot';
@@ -77,15 +57,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const forwardBtn=document.querySelector('#preview-forward');
  const fontDecBtn=document.querySelector('#preview-font-dec');
  const fontIncBtn=document.querySelector('#preview-font-inc');
- const dockToggle=document.querySelector('#preview-dock-toggle');
- const resizeHandle=document.querySelector('#preview-resize-handle');
  const bodyScroll=document.querySelector('#preview-body-scroll');
  const codeFrame=document.querySelector('#preview-code-frame');
  const gutterEl=document.querySelector('#preview-gutter');
  const highlightEl=document.querySelector('#preview-source-highlight');
  const wrapToggle=document.querySelector('#preview-wrap-toggle');
- const outlineToggle=document.querySelector('#preview-outline-toggle');
- const outlineEl=document.querySelector('#preview-outline');
  const copyPathBtn=document.querySelector('#preview-copy-path');
  const copyTextBtn=document.querySelector('#preview-copy-text');
  const copyLineBtn=document.querySelector('#preview-copy-line');
@@ -103,10 +79,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  const rasterFitPct=document.querySelector('#preview-raster-fit-pct');
  const rasterChecker=document.querySelector('#preview-raster-checker');
 
- const storedWidth=readStoredWidth();
- if(storedWidth && panel.style?.setProperty){
-  panel.style.setProperty('--preview-width', `${storedWidth}px`);
- }
+ const resize=installPreviewResize(document,panel,event=>sourceKeys.hold(event));
  function applyPreviewFontSize(){
   if(panel.style?.setProperty){
    panel.style.setProperty('--preview-font-size', `${previewFontSize}px`);
@@ -137,24 +110,109 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   return bodyScroll?.clientHeight ? bodyScroll : panel;
  }
 
- function updateHistoryButtons(){
-  if(backBtn) backBtn.disabled = historyIndex <= 0;
-  if(forwardBtn) forwardBtn.disabled = historyIndex < 0 || historyIndex >= historyStack.length - 1;
+ // Navigate relative to the requested entry, even if its bytes are still
+ // pending. Only a successful read changes the committed history.
+ function historyCursor(){
+  if(!navigation)return historyIndex;
+  if(navigation.index!=null)return navigation.index;
+  return historyStack[historyIndex]?.path===navigation.path?historyIndex:historyIndex+1;
  }
-
+ function updateHistoryButtons(){
+  const index=historyCursor();
+  const back=index>0&&confirmation.hidden;
+  const branching=navigation&&navigation.index==null&&index!==historyIndex;
+  const forward=!branching&&index>=0&&index<historyStack.length-1&&confirmation.hidden;
+  // Disabling the focused button would drop keyboard input onto the page.
+  if(!panel.hidden&&(!back&&document.activeElement===backBtn||!forward&&document.activeElement===forwardBtn)){
+   (currentItem?.bitmap?rasterViewport:formatted?markdownToggle:body).focus({preventScroll:true});
+  }
+  if(backBtn)backBtn.disabled=!back;
+  if(forwardBtn)forwardBtn.disabled=!forward;
+ }
+ // A drawer resize, font change or wrap toggle in a different file can
+ // move the same text by many screens. Save a text offset, never DOM nodes.
+ function readingPoint(scroller){
+  if(!source||formatted||(!currentReveal&&!scroller.scrollTop)||!document.createRange||!codeFrame?.clientWidth||!scroller.clientHeight)return;
+  const top=scroller.getBoundingClientRect().top;
+  const layout={width:codeFrame.clientWidth,height:scroller.clientHeight,font:previewFontSize,wrap:wrapEnabled};
+  if(currentReveal&&currentReveal.top===scroller.scrollTop){
+   const dy=currentReveal.mark.getBoundingClientRect().top-top;
+   if(dy>=0&&dy<layout.height)return {...layout,offset:currentReveal.start,dy};
+  }
+  // After a manual scroll the old mark no longer represents the reader's
+  // position. Hit-test just inside the text padding, even without a gutter.
+  if(!scroller.scrollTop)return;
+  const left=Math.max(body.getBoundingClientRect().left,codeFrame.getBoundingClientRect().left);
+  const caret=document.caretRangeFromPoint?.(left+16,top+Math.min(16,layout.height/2));
+  if(!caret||!body.contains(caret.startContainer))return;
+  const dy=caret.getBoundingClientRect().top-top;
+  const prefix=document.createRange();
+  prefix.selectNodeContents(body);
+  prefix.setEnd(caret.startContainer,caret.startOffset);
+  return {...layout,offset:prefix.toString().length,dy};
+ }
+ function restoreReadingPoint(point,scroller){
+  if(!point||!source||formatted||!body.firstChild||point.offset>=source.text.length)return;
+  const {width,height,font,wrap,offset,dy}=point;
+  if(width===codeFrame.clientWidth&&height===scroller.clientHeight&&font===previewFontSize&&wrap===wrapEnabled)return;
+  // Called while the fresh source still consists of a single text node.
+  const range=document.createRange();
+  range.setStart(body.firstChild,offset);
+  range.setEnd(body.firstChild,offset+1);
+  const rect=range.getBoundingClientRect();
+  if(!rect.height)return;
+  const target=Math.max(0,Math.min(dy,scroller.clientHeight-rect.height));
+  return scroller.scrollTop+rect.top-scroller.getBoundingClientRect().top-target;
+ }
+ function rememberPosition(){
+  const entry=historyStack[historyIndex];
+  if(!entry||entry.path!==currentItem?.path||(!snapshot&&!currentItem.bitmap))return;
+  const scroller=activeScroller();
+  entry.top=scroller.scrollTop;
+  entry.point=readingPoint(scroller);
+  entry.left=codeFrame?.scrollLeft;
+  entry.formatted=formatted;
+  entry.sourceTop=sourceScroll;
+  if(currentItem.bitmap)entry.image={zoom:rasterZoom,x:rasterViewport.scrollLeft,y:rasterViewport.scrollTop};
+  // Reset a scrolled view while its geometry is still current. Writing
+  // zero on every new document would force layout of both file menus.
+  if(entry.top)scroller.scrollTop=0;
+  if(entry.left)codeFrame.scrollLeft=0;
+ }
  function pushHistory(path){
-  if(!path || navigatingHistory || !paths.includes(path)) return;
-  if(historyStack[historyIndex] === path){ updateHistoryButtons(); return; }
-  historyStack = historyStack.slice(0, historyIndex + 1);
-  historyStack.push(path);
-  if(historyStack.length > 40) historyStack.shift();
-  historyIndex = historyStack.length - 1;
-  updateHistoryButtons();
+  const index=navigation?.index;
+  navigation=null;
+  if(!paths.includes(path))return;
+  if(index!=null&&historyStack[index]?.path===path){
+   historyIndex=index;
+   return historyStack[index];
+  }
+  if(historyStack[historyIndex]?.path===path)return;
+  historyStack.length=historyIndex+1;
+  historyStack.push({path});
+  if(historyStack.length>40)historyStack.shift();
+  historyIndex=historyStack.length-1;
+ }
+ function restorePosition(entry){
+  if(entry?.formatted&&markdown){
+   setMarkdownFormat(true);
+   sourceScroll=entry.sourceTop;
+  }
+  if(entry?.image&&currentItem.bitmap){
+   rasterZoom=entry.image.zoom;syncRasterDisplay();
+   rasterViewport.scrollLeft=entry.image.x;rasterViewport.scrollTop=entry.image.y;
+  }
+  if(entry?.top||entry?.point){
+   const scroller=activeScroller();
+   scroller.scrollTop=restoreReadingPoint(entry.point,scroller)??entry.top;
+  }
+  if(entry?.left&&codeFrame)codeFrame.scrollLeft=entry.left;
  }
 
  function clearHistory(){
   historyStack = [];
   historyIndex = -1;
+  navigation=null;
   updateHistoryButtons();
  }
 
@@ -268,6 +326,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
 
  const confirmation=document.querySelector('#preview-confirmation'),confirm=document.querySelector('#preview-confirm-local'),showButton=document.querySelector('#preview-show');
  const edit=document.querySelector('#preview-vim9');
+ const header = document.querySelector('#file-preview .preview-header');
  const tools = document.querySelector('#preview-source-tools');
  const query = document.querySelector('#preview-source-query');
  const matchCase = document.querySelector('#preview-source-case');
@@ -339,6 +398,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   for(let line = 1; line <= total; line++){
    const btn = document.createElement('button');
    btn.type = 'button';
+   // The pointer gutter is aria-hidden. Ctrl+G is its keyboard equivalent.
+   btn.tabIndex = -1;
    btn.className = line === selectedLine ? 'preview-gutter-line active' : 'preview-gutter-line';
    btn.textContent = String(line);
    btn.dataset.line = String(line);
@@ -350,103 +411,71 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   gutterEl.replaceChildren(...nodes);
  }
 
- function updateOutline(){
-  if(!outlineToggle || !outlineEl?.replaceChildren) return;
-  const available = !!source && cachedOutline.length > 0;
-  outlineToggle.hidden = !available;
-  if(!available){
-   outlineOpen = false;
-   outlineToggle.setAttribute?.('aria-pressed', 'false');
-   outlineEl.hidden = true;
-   outlineEl.replaceChildren();
-   return;
-  }
-  outlineToggle.setAttribute?.('aria-pressed', String(outlineOpen));
-  outlineEl.hidden = !outlineOpen;
-  if(!outlineOpen) return;
-  const nodes = [];
-  for(const item of cachedOutline){
-   const btn = document.createElement('button');
-   btn.type = 'button';
-   btn.className = `preview-outline-item level-${Math.min(item.level, 4)}`;
-   if(btn.dataset) btn.dataset.line = String(item.line);
-   const label = document.createElement('span');
-   label.className = 'preview-outline-label';
-   label.textContent = item.label;
-   const lineBadge = document.createElement('span');
-   lineBadge.className = 'preview-outline-line';
-   lineBadge.textContent = `:${item.line}`;
-   btn.append(label, lineBadge);
-   nodes.push(btn);
-  }
-  outlineEl.replaceChildren(...nodes);
- }
-
- outlineToggle?.addEventListener?.('click',()=>{
-  if(!source || !cachedOutline.length) return;
-  outlineOpen = !outlineOpen;
-  updateOutline();
- });
- outlineEl?.addEventListener?.('click',event=>{
-  const target = event.target?.closest?.('[data-line]') ?? event.target;
-  const line = Number.parseInt(target?.dataset?.line || '', 10);
-  if(!Number.isSafeInteger(line)) return;
-  if(formatted && markdownView?.querySelector){
-   const headingNode = markdownView.querySelector(`[data-line="${line}"]`);
-   if(headingNode?.scrollIntoView){
-    headingNode.scrollIntoView({block:'start',behavior:'smooth'});
-    return;
+ const outline=installPreviewOutline(document,{
+  getLine:()=>formatted?null:selectedLine,
+  composing,hold:event=>sourceKeys.hold(event),
+  jump(line){
+   if(formatted){
+    const heading=markdownView.querySelector(`[data-line="${line}"]`);
+    if(heading){
+     markdownView.focus({preventScroll:true});
+     heading.scrollIntoView({block:'start'});
+     return;
+    }
+    setMarkdownFormat(false);
    }
-   setMarkdownFormat(false);
-  }
-  selectLine(line);
+   body.focus({preventScroll:true});
+   selectLine(line);
+  },
  });
 
  function updateCopyControls(){
   const hasItem = !!currentItem;
   const hasSource = !!source;
   if(copyPathBtn) copyPathBtn.hidden = !hasItem;
-  if(copyTextBtn) copyTextBtn.hidden = !hasSource;
+  if(copyTextBtn){
+   copyTextBtn.hidden = !hasSource;
+   copyTextBtn.disabled = !source?.text;
+  }
   if(fontDecBtn) fontDecBtn.hidden = !hasSource;
   if(fontIncBtn) fontIncBtn.hidden = !hasSource;
   if(copyLineBtn){
-   copyLineBtn.hidden = !hasSource;
-   copyLineBtn.disabled = !hasSource || selectedLine === null || source.lineRange(selectedLine) === null;
+   // Markdown headings can move independently of the stored source line.
+   copyLineBtn.hidden = !hasSource || formatted;
+   copyLineBtn.disabled = formatted || !source?.line(selectedLine);
   }
   if(wrapToggle) wrapToggle.hidden = !hasSource || formatted;
  }
 
- function flashCopied(btn, originalText){
-  if(!btn) return;
-  btn.textContent = 'Copied ✓';
-  btn.classList?.add('copied');
-  globalThis.setTimeout?.(()=>{
-   btn.textContent = originalText;
-   btn.classList?.remove('copied');
-  }, 1300);
+ // Leave button labels (and their widths) stable while showing a receipt.
+ const copyStatus=document.querySelector('#preview-copy-status');
+ let copyRequest=null,copyTimer=null;
+ function clearCopyFeedback(){
+  clearTimeout(copyTimer);
+  copyRequest?.button.classList?.remove('copied');
+  copyRequest=null;
+  if(copyStatus)copyStatus.textContent='';
  }
-
- async function copyTextToClipboard(text, btn, label){
-  if(typeof text !== 'string') return;
+ async function copyPreview(text,button,message){
+  if(!text||copyRequest?.pending)return;
+  clearCopyFeedback();
+  const request=copyRequest={button,pending:true};
+  let failed=false;
   try{
-   if(globalThis.navigator?.clipboard?.writeText){
-    await globalThis.navigator.clipboard.writeText(text);
-    flashCopied(btn, label);
-   }
-  }catch{}
+   if(copyText)await copyText(text);
+   else await globalThis.navigator.clipboard.writeText(text);
+  }catch{failed=true;}
+  if(copyRequest!==request)return;
+  request.pending=false;
+  if(!failed)button.classList?.add('copied');
+  if(copyStatus)copyStatus.textContent=failed?'Could not copy to the clipboard.':message;
+  copyTimer=setTimeout(clearCopyFeedback,failed?5000:1600);
  }
 
- copyPathBtn?.addEventListener?.('click',()=>{
-  if(currentItem?.path) copyTextToClipboard(currentItem.path, copyPathBtn, 'Copy path');
- });
- copyTextBtn?.addEventListener?.('click',()=>{
-  if(source) copyTextToClipboard(source.text, copyTextBtn, 'Copy text');
- });
+ copyPathBtn?.addEventListener?.('click',()=>copyPreview(currentItem?.path,copyPathBtn,'Path copied.'));
+ copyTextBtn?.addEventListener?.('click',()=>copyPreview(source?.text,copyTextBtn,'Text copied.'));
  copyLineBtn?.addEventListener?.('click',()=>{
-  const lineText = selectedLine !== null ? source?.line(selectedLine) : null;
-  if(lineText !== null && lineText !== undefined){
-   copyTextToClipboard(lineText, copyLineBtn, 'Copy line');
-  }
+  if(!formatted&&selectedLine!==null)return copyPreview(source?.line(selectedLine),copyLineBtn,'Line '+selectedLine+' copied.');
  });
 
  function updateWrap(){
@@ -455,7 +484,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   codeFrame?.classList?.toggle('wrap-on', wrapEnabled);
   if(wrapToggle){
    wrapToggle.disabled=longLine;
-   wrapToggle.title=longLine?'Wrapping is disabled for very long lines. Scroll horizontally to read them.':'';
+   wrapToggle.title=longLine?'Wrapping is disabled for very long lines. Scroll horizontally to read them.':'Wrap long lines';
    wrapToggle.setAttribute?.('aria-pressed', String(wrapEnabled));
   }
  }
@@ -465,59 +494,6 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   updateWrap();
   updateGutter();
  });
-
- dockToggle?.addEventListener?.('click',()=>{
-  const wide = panel.classList?.toggle('preview-wide') ?? false;
-  dockToggle.setAttribute?.('aria-pressed', String(wide));
- });
-
- // Drag left handle to resize panel width smoothly.
- if(resizeHandle && document.defaultView){
-  resizeHandle.addEventListener('pointerdown', event => {
-   if(event.button !== 0 || !panel.style?.setProperty) return;
-   event.preventDefault();
-   panel.classList?.add('resizing');
-   panel.classList?.remove('preview-wide');
-   dockToggle?.setAttribute?.('aria-pressed', 'false');
-   const move = moveEvent => {
-    const viewWidth = document.defaultView.innerWidth || 1280;
-    const width = Math.max(300, Math.min(Math.floor(viewWidth * 0.88), viewWidth - moveEvent.clientX));
-    panel.style.setProperty('--preview-width', `${width}px`);
-   };
-   const up = () => {
-    panel.classList?.remove('resizing');
-    const measured = panel.getBoundingClientRect?.().width;
-    if(measured) saveStoredWidth(measured);
-    document.defaultView.removeEventListener('pointermove', move);
-    document.defaultView.removeEventListener('pointerup', up);
-    document.defaultView.removeEventListener('pointercancel', up);
-   };
-   document.defaultView.addEventListener('pointermove', move);
-   document.defaultView.addEventListener('pointerup', up);
-   document.defaultView.addEventListener('pointercancel', up);
-  });
-  resizeHandle.addEventListener('dblclick', () => {
-   if(!panel.style?.removeProperty) return;
-   panel.style.removeProperty('--preview-width');
-   panel.classList?.remove('preview-wide');
-   dockToggle?.setAttribute?.('aria-pressed', 'false');
-   clearStoredWidth();
-  });
-  resizeHandle.addEventListener('keydown', event => {
-   if(event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-   if(!panel.style?.setProperty) return;
-   event.preventDefault();
-   const viewWidth = document.defaultView.innerWidth || 1280;
-   const current = panel.getBoundingClientRect?.().width || 480;
-   const step = event.shiftKey ? 80 : 24;
-   const delta = event.key === 'ArrowLeft' ? step : -step;
-   const width = Math.max(300, Math.min(Math.floor(viewWidth * 0.88), Math.round(current + delta)));
-   panel.classList?.remove('preview-wide');
-   dockToggle?.setAttribute?.('aria-pressed', 'false');
-   panel.style.setProperty('--preview-width', `${width}px`);
-   saveStoredWidth(width);
-  });
- }
 
  function updateMeta(item, admitted){
   if(!filenameEl && !metaEl) return;
@@ -578,17 +554,36 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if (markdown && !panel.hidden) markdownToggle.focus({preventScroll:true});
  });
  let source = null, hits = [], activeMatch = -1, truncated = false;
- let anchor = null, findOptions = null;
+ let anchor = null, findOptions = null, anchorAtPreedit;
  const findInput = query && bindFilterInput(query, findResults, () => {
+  anchorAtPreedit = anchor;
   if (source) previous.disabled = next.disabled = true;
  });
+ const gotoComposition = gotoInput && bindFilterInput(gotoInput, () => {});
+ const sourceKeys = createHeldKeys();
+ function composing(event) {
+  if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return true;
+  const field = event.target ?? document.activeElement;
+  return field === gotoInput ? gotoComposition?.composing : field === query && findInput?.composing;
+ }
 
- function markRange(start, end, revealColumns = false, kind = 'line') {
-  const mark = document.createElement('mark');
-  if (mark.dataset) mark.dataset.kind = kind;
-  mark.textContent = source.text.slice(start, end);
-  body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
-  activateHighlight?.(activeMatch);
+ // A new width, font or wrap setting can move a match by thousands of
+ // rows. Follow an explicit jump until the reader scrolls away.
+ let currentReveal = null;
+ function releaseOnScroll() {
+  if (!currentReveal || !source || formatted || panel.hidden) return;
+  const {top, left, maxTop, maxLeft} = currentReveal;
+  const scroller = activeScroller();
+  // Reflow can clamp the offset against an intermediate viewport size
+  // before the new header height settles. Compare stable scroll ranges.
+  if ((scroller.scrollTop !== top && scroller.scrollHeight - scroller.clientHeight === maxTop) ||
+      (codeFrame.scrollLeft !== left && codeFrame.scrollWidth - codeFrame.clientWidth === maxLeft)) {
+   currentReveal = null;
+  }
+ }
+ function revealMark() {
+  if (!currentReveal || !source || formatted || panel.hidden) return;
+  const {mark, revealColumns} = currentReveal;
   const scroller = activeScroller();
   const bounds = mark.getBoundingClientRect?.();
   if (!bounds) return;
@@ -598,26 +593,77 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    if(offset)scroller.scrollTop += offset;
   }
   // The code frame clips columns independently of the sidebar's row scroll.
-  if (revealColumns && !wrapEnabled && codeFrame?.clientWidth) {
+  if (!wrapEnabled && codeFrame?.clientWidth) {
    const left = codeFrame.getBoundingClientRect().left + (codeFrame.clientLeft || 0);
-   const offset = revealDelta(bounds.left, bounds.right, left, codeFrame.clientWidth);
-   if(offset)codeFrame.scrollLeft += offset;
+   if (revealColumns) {
+    const offset = revealDelta(bounds.left, bounds.right, left, codeFrame.clientWidth);
+    if (offset) codeFrame.scrollLeft += offset;
+   } else if (bounds.right <= left || bounds.left >= left + codeFrame.clientWidth) {
+    // Preserve readable columns, but don't leave a short line entirely offscreen.
+    codeFrame.scrollLeft = 0;
+   }
   }
+  currentReveal.top = scroller.scrollTop;
+  currentReveal.left = codeFrame?.scrollLeft;
+  currentReveal.maxTop = scroller.scrollHeight - scroller.clientHeight;
+  currentReveal.maxLeft = codeFrame && codeFrame.scrollWidth - codeFrame.clientWidth;
+ }
+ function revealFocusedField() {
+  const field = document.activeElement;
+  if (!field || (field !== query && field !== gotoInput) || !source || formatted || panel.hidden ||
+      document.hidden || document.hasFocus?.() === false || !header?.clientHeight || header.scrollHeight <= header.clientHeight) return;
+  // Compact windows scroll the header separately. Move only that port,
+  // including room for the focus ring, never the source or an ancestor.
+  const bounds = field.getBoundingClientRect();
+  const top = header.getBoundingClientRect().top + (header.clientTop || 0);
+  const delta = revealDelta(bounds.top - 3, bounds.bottom + 3, top, header.clientHeight);
+  if (delta) header.scrollTop += delta;
+ }
+ if (document.defaultView?.ResizeObserver && bodyScroll && codeFrame) {
+  // Detect a manual return to the beginning before a larger window can
+  // make that offset indistinguishable from a document that fits.
+  bodyScroll.addEventListener('scroll', releaseOnScroll);
+  codeFrame.addEventListener('scroll', releaseOnScroll);
+  const observer = new document.defaultView.ResizeObserver(() => {
+   releaseOnScroll();
+   revealMark();
+   revealFocusedField();
+  });
+  observer.observe(bodyScroll);
+  observer.observe(codeFrame);
+  observer.observe(body);
+  if (header) observer.observe(header);
+  if (tools) observer.observe(tools);
+ }
+ function markRange(start, end, revealColumns = false, kind = 'line') {
+  // A single result wraps to itself. Reveal it again without replacing
+  // the entire text layer or disturbing a selection inside it.
+  if (currentReveal?.start === start && currentReveal.end === end && currentReveal.kind === kind) {
+   revealMark();
+   return;
+  }
+  const mark = document.createElement('mark');
+  if (mark.dataset) mark.dataset.kind = kind;
+  mark.textContent = source.text.slice(start, end);
+  body.replaceChildren(source.text.slice(0, start), mark, source.text.slice(end));
+  activateHighlight?.(activeMatch);
+  currentReveal = {mark, start, end, kind, revealColumns};
+  revealMark();
  }
 
  // Keep the last explicit jump separate from transient search hits. Clearing
  // Find restores the jump without changing the editor handoff location.
- function showAnchor() {
+ function showAnchor(updateInput = true) {
   activeMatch = -1;
   selectedLine = anchor?.line ?? null;
-  if (gotoInput) gotoInput.value = anchor?.label ?? '';
-  if (anchor) {
-   const {range, column, status} = anchor;
-   markRange(range.start, range.end, column !== null, column === null ? 'line' : 'column');
-   if (findStatus) findStatus.textContent = status;
-  }
+  if (gotoInput && updateInput) gotoInput.value = anchor?.label ?? '';
   updateGutter();
   updateCopyControls();
+  if (anchor) {
+   const {range, column, status} = anchor;
+   if (findStatus) findStatus.textContent = status;
+   markRange(range.start, range.end, column !== null, column === null ? 'line' : 'column');
+  }
  }
 
  function selectLine(line, column = null, referenced = false) {
@@ -638,7 +684,7 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
 
  function jumpFromInput() {
-  if (!source || !gotoInput) return;
+  if (!source || !gotoInput || gotoComposition.composing) return;
   const position = parseSourcePosition(gotoInput.value);
   if (!position) {
    if (findStatus) findStatus.textContent = 'Use line or line:column.';
@@ -649,13 +695,18 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
 
  gotoBtn?.addEventListener?.('click', jumpFromInput);
  gotoInput?.addEventListener?.('keydown', event => {
-  if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== 'Enter' || event.defaultPrevented || composing(event) || event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
+  if (event.repeat) return;
+  sourceKeys.hold(event);
   jumpFromInput();
  });
  gutterEl?.addEventListener?.('click', event => {
   const line = Number(event.target?.dataset?.line);
-  if (Number.isSafeInteger(line)) selectLine(line);
+  if (Number.isSafeInteger(line)) {
+   selectLine(line);
+   body.focus({preventScroll:true});
+  }
  });
  // Clicking a line inside source text (without dragging a selection) selects it so Copy line works directly.
  body?.addEventListener?.('click', () => {
@@ -674,17 +725,36 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
 
  function findResults() {
   if (!source || !query || findInput.composing) return;
+  // An empty GTK compositionend can settle after the reader has typed
+  // a position or made a jump. Index the query without undoing either.
+  const newerJump = anchor && anchorAtPreedit !== undefined && anchor !== anchorAtPreedit;
+  anchorAtPreedit = undefined;
+  const editingPosition = document.activeElement === gotoInput;
   const value = query.value, sensitive = !!matchCase.checked, word = !!wholeWord?.checked;
   // A canceled composition or duplicate input must preserve the active
   // occurrence and the existing syntax nodes.
   if (!findOptions || findOptions.value !== value || findOptions.sensitive !== sensitive || findOptions.word !== word) {
    findOptions = {value, sensitive, word};
+   const hadHits = hits.length > 0;
    ({hits, truncated} = source.find(value, sensitive, word));
+   if (activeMatch !== -1 && value) {
+    // Retire the old hit without moving the reader back to the explicit
+    // jump. Clearing Find will restore that jump.
+    selectedLine = null;
+    if (gotoInput && !editingPosition) gotoInput.value = '';
+    syncActiveGutterLine();
+    updateCopyControls();
+   }
    activeMatch = -1;
-   findStatus.textContent = value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
-   body.textContent = source.text;
-   updateSyntaxUnderlay();
-   if (!value) showAnchor();
+   // Further edits to a missing query need neither a new copy of the
+   // unmarked source nor a rebuild of thousands of syntax spans.
+   if (hadHits || hits.length) updateSyntaxUnderlay();
+   if (!newerJump) {
+    if (currentReveal || body.firstElementChild) body.textContent = source.text;
+    currentReveal = null;
+    findStatus.textContent = value ? sourceMatchStatus(hits, activeMatch, truncated) : '';
+    if (!value) showAnchor(!editingPosition);
+   }
   }
   previous.disabled = next.disabled = hits.length === 0;
  }
@@ -696,20 +766,23 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const {start, end, line} = hits[activeMatch];
   selectedLine = line;
   if (gotoInput) gotoInput.value = String(line);
-  markRange(start, end, true, 'match');
+  // Batch the gutter and toolbar updates before measuring the mark.
   updateGutter();
   updateCopyControls();
   findStatus.textContent = sourceMatchStatus(hits, activeMatch, truncated);
+  markRange(start, end, true, 'match');
  }
  matchCase?.addEventListener('change', findResults);
  wholeWord?.addEventListener?.('change', findResults);
  previous?.addEventListener('click', () => revealMatch(true));
  next?.addEventListener('click', () => revealMatch(false));
  query?.addEventListener('keydown', event => {
-  if (findInput.composing || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-  if (event.key === 'Escape' && query.value) {
+  if (composing(event) || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === 'Escape' && !event.shiftKey && query.value) {
    event.preventDefault();
    event.stopPropagation();
+   if (event.repeat) return;
+   sourceKeys.hold(event);
    query.value = '';
    findResults();
    body.focus({preventScroll:true});
@@ -717,6 +790,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   }
   if (event.key !== 'Enter' || !hits.length) return;
   event.preventDefault();
+  if (event.repeat) return;
+  sourceKeys.hold(event);
   revealMatch(event.shiftKey);
  });
 
@@ -725,27 +800,36 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   edit.disabled=edit.hidden||opening;
  }
  confirmation.hidden=true;
- const preview=createFilePreview({render(item,admitted=null){
+ const preview=createFilePreview({render(item,admitted=null,error=null){
+  clearCopyFeedback();
+  if(!item)resize.cancel();
+  rememberPosition();
+  // A failed switch inside the drawer still needs a visible error and
+  // working navigation, even when the separate Tools panel is collapsed.
+  if(error&&navigation?.inline){
+   navigation.failed=true;
+   item={path:navigation.path,text:''};
+  }
+  if(item)selectPath(item.path);
+  else navigation=null;
   snapshot=admitted;currentItem=item;editControl();
-  if(item) setInlineError('');
+  setInlineError('');
   const active=document.activeElement;
-  const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&
-   (active===body||active===rasterOriginal||active===rasterViewport||active===markdownToggle));
+  const moveFocus=(!confirmation.hidden&&active===confirm)||(!item&&active&&panel.contains?.(active));
   confirmation.hidden=true;
   sizeRaster(false);
   rasterTools.hidden=rasterViewport.hidden=true;
   raster.width=1;raster.height=1;raster.hidden=true;
   panel.classList?.toggle('has-raster', !!item?.bitmap);
   if(item?.bitmap){raster.width=item.width;raster.height=item.height;const context=raster.getContext('2d');if(!context)throw Error('Image canvas unavailable.');context.drawImage(item.bitmap,0,0);rasterTools.hidden=rasterViewport.hidden=raster.hidden=false;updateRasterFitReadout();}
-  panel.hidden=!item;title.textContent=item?item.path:'';
-  const loading = !!item && !item.bitmap && !admitted;
+  panel.hidden=!item;title.title=title.textContent=item?item.path:'';
+  const loading = !!item && !item.bitmap && !admitted && !error;
   panel.setAttribute?.('aria-busy', String(loading));
   source = admitted ? sourceDocument(item.text) : null;
   updateWrap();
   currentLang = detectLanguage(item?.path || '');
   cachedTokens = source && currentLang.id !== 'plain' ? tokenizeSource(source.text, currentLang) : null;
-  cachedOutline = source ? extractOutline(source.text, currentLang) : [];
-  outlineOpen = false;
+  outline.reset(source ? extractOutline(source.text, currentLang) : []);
   selectedLine = null;
   if(gotoInput) gotoInput.value = '';
   if (formatted) markdownView.replaceChildren();
@@ -758,7 +842,10 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    markdownToggle.setAttribute?.('aria-pressed', 'false');
   }
   anchor = findOptions = null;
+  anchorAtPreedit = undefined;
   findInput?.reset();
+  gotoComposition?.reset();
+  currentReveal = null;
   const referenceLine = source && origin !== null && origin === getOwner() && item.path === location?.path ? location.line : null;
   body.textContent = source?.text ?? (item?.bitmap ? 'Local image preview' : item?.text ?? '');
   if (tools && query && matchCase && previous && next && findStatus) {
@@ -769,68 +856,68 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    hits = [];
    activeMatch = -1;
   }
-  if(item?.path && (admitted || item.bitmap)) {
-   pushHistory(item.path);
-   if(quickSwitch && paths.includes(item.path)) quickSwitch.value = item.path;
-  }
+  const displayed=!!admitted||!!item?.bitmap;
+  const visit=displayed?pushHistory(item.path):null;
   updateMeta(item, admitted);
-  updateOutline();
   updateGutter(true);
   updateSyntaxUnderlay();
   updateCopyControls();
+  if(displayed)restorePosition(visit);
   if(moveFocus)(item?body:showButton).focus({preventScroll:true});
+  else if(active===body&&(item?.bitmap||formatted)){
+   (formatted?markdownToggle:rasterViewport).focus({preventScroll:true});
+  }else if(loading&&active===showButton&&document.elementFromPoint){
+   const rect=showButton.getBoundingClientRect();
+   const cover=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+   if(panel.contains(cover))body.focus({preventScroll:true});
+  }
+  updateHistoryButtons();
   if (referenceLine != null) selectLine(referenceLine, null, true);
  },onError(message){selectionError=true;notice.textContent=message;setInlineError(message);}});
  const single=document.querySelector('#preview-single');
  function populate(selected){
   pressed=released=observedIntent=null;
-  origin=completedOrigin=null;location=null;clearHistory();choices.replaceChildren();
-  if(quickSwitch?.replaceChildren){
-   quickSwitch.replaceChildren();
-   quickSwitch.hidden = selected.length < 2;
+  origin=completedOrigin=null;location=null;clearHistory();
+  function option(path){
+   const row=document.createElement('option');row.value=path;row.textContent=path;return row;
   }
-  for(const path of selected){
-   const option=document.createElement('option');option.value=path;option.textContent=path;choices.append(option);
-   if(quickSwitch?.append && selected.length >= 2){
-    const qopt=document.createElement('option');qopt.value=path;qopt.textContent=path;quickSwitch.append(qopt);
-   }
+  choices.replaceChildren(...selected.map(option));
+  if(quickSwitch?.replaceChildren){
+   quickSwitch.hidden = selected.length < 2;
+   quickSwitch.replaceChildren(...(quickSwitch.hidden?[]:selected.map(option)));
   }
   choices.disabled=!selected.length;showButton.disabled=!selected.length;
  }
- quickSwitch?.addEventListener?.('change',async()=>{
-  const nextPath = quickSwitch.value;
-  if(!nextPath || !paths.includes(nextPath)) return;
-  observedIntent=null;origin=completedOrigin=null;location=null;
-  choices.value = nextPath;
+ function selectPath(path){
+  if(choices.value!==path)choices.value=path;
+  if(quickSwitch&&!quickSwitch.hidden&&quickSwitch.value!==path)quickSwitch.value=path;
+ }
+ function read(path,index=null,inline=false){
+  const owner=origin,completed=completedOrigin;
+  const validate=()=>{
+   if(owner!==null&&(owner!==getOwner()||location?.path!==path||completed&&!completed.current())){
+    throw Error(completed?'Command output changed. Select a local file explicitly again.':'Terminal session changed. Select a local file explicitly again.');
+   }
+  };
+  if(navigation?.path===path&&navigation.index===index&&!navigation.failed)return;
+  observedIntent=null;
+  navigation={path,index,inline};
   notice.textContent='';
-  await preview.show(nextPath);
- });
- backBtn?.addEventListener?.('click',async()=>{
-  if(historyIndex <= 0) return;
-  const target = historyStack[historyIndex - 1];
-  if(!target || !paths.includes(target)) return;
-  historyIndex--;
-  updateHistoryButtons();
-  navigatingHistory = true;
-  try{
-   observedIntent=null;origin=completedOrigin=null;location=null;
-   choices.value = target;
-   await preview.show(target);
-  } finally { navigatingHistory = false; }
- });
- forwardBtn?.addEventListener?.('click',async()=>{
-  if(historyIndex < 0 || historyIndex >= historyStack.length - 1) return;
-  const target = historyStack[historyIndex + 1];
-  if(!target || !paths.includes(target)) return;
-  historyIndex++;
-  updateHistoryButtons();
-  navigatingHistory = true;
-  try{
-   observedIntent=null;origin=completedOrigin=null;location=null;
-   choices.value = target;
-   await preview.show(target);
-  } finally { navigatingHistory = false; }
- });
+  return preview.show(path,{latest:true,validate});
+ }
+ function switchTo(path,index=null){
+  if(panel.hidden||!paths.includes(path)||(!confirmation.hidden&&path===location?.path))return;
+  origin=completedOrigin=null;location=null;
+  return read(path,index,true);
+ }
+ function traverse(step){
+  const index=historyCursor()+step;
+  if(!confirmation.hidden||!historyStack[index])return;
+  return switchTo(historyStack[index].path,index);
+ }
+ quickSwitch?.addEventListener?.('change',()=>switchTo(quickSwitch.value));
+ backBtn?.addEventListener?.('click',()=>{if(!backBtn.disabled)return traverse(-1);});
+ forwardBtn?.addEventListener?.('click',()=>{if(!forwardBtn.disabled)return traverse(1);});
  picker.addEventListener('change',()=>{
   selectionError=false;single.value='';paths=preview.select(picker.files);populate(paths);
   if(!selectionError)notice.textContent=paths.length?`${paths.length} local preview files available. Contents are a selected snapshot, not live disk or remote session data.`:'No supported local source or PNG/JPEG files selected.';
@@ -843,17 +930,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   populate(selected);
   if(!selectionError)notice.textContent=selected.length?'One explicit local file selected. Use Preview selected file. Terminal matching requires a bounded folder snapshot.':'No single file selected.';
  });
- choices.addEventListener('change',()=>{observedIntent=null;origin=completedOrigin=null;location=null;preview.dismiss();});
- async function show(){
-  if(origin!==null&&(origin!==getOwner()||completedOrigin&&!completedOrigin.current())){
-   preview.dismiss();
-   notice.textContent=completedOrigin?'Command output changed. Select a local file explicitly again.':'Terminal session changed. Select a local file explicitly again.';
-   return;
-  }
-  observedIntent=null;notice.textContent='';await preview.show(choices.value);
- }
- showButton.addEventListener('click',show);
- confirm.addEventListener('click',()=>{if(!confirmation.hidden)return show();});
+ choices.addEventListener('change',()=>{
+  observedIntent=null;origin=completedOrigin=null;location=null;
+  preview.dismiss();selectPath(choices.value);notice.textContent='';
+ });
+ showButton.addEventListener('click',()=>{if(!showButton.disabled)return read(choices.value);});
+ confirm.addEventListener('click',()=>{if(!confirmation.hidden)return read(choices.value);});
  function returnToSource(referenceSource){
   return referenceSource?referenceSource.current()&&referenceSource.focus():restoreTerminalFocus();
  }
@@ -891,10 +973,23 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   finally{opening=false;editControl();}
  });
  panel.addEventListener('keydown',event=>{
-  if(panel.hidden||findInput?.composing||!panel.contains(document.activeElement)||event.defaultPrevented||event.isComposing||event.keyCode===229||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+  if(panel.hidden||!panel.contains(document.activeElement))return;
+  // A search field can prevent the first IME Escape itself. Its repeats
+  // still belong to the preedit even after the candidate window closes.
+  if(composing(event)){
+   sourceKeys.holdComposition(event);
+   return;
+  }
+  if(event.defaultPrevented||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
   if(event.key==='F3'&&!event.ctrlKey&&source&&hits.length){
    event.preventDefault();event.stopPropagation();
-   if(formatted)setMarkdownFormat(false);
+   if(formatted){
+    // Hiding a focused Markdown heading destination would send the
+    // next F3 or Escape to the workbench outside this preview.
+    const reading=document.activeElement===markdownView;
+    setMarkdownFormat(false);
+    if(reading)body.focus({preventScroll:true});
+   }
    revealMatch(event.shiftKey);
    return;
   }
@@ -910,25 +1005,26 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    }
   }
   if(event.shiftKey)return;
-  if(event.ctrlKey&&event.key?.toLowerCase()==='f'&&source&&query&&(formatted||!tools?.hidden)){
-   event.preventDefault();event.stopPropagation();
-   if(!event.repeat){
+  if(event.ctrlKey&&source&&(formatted||!tools?.hidden)){
+   const key=event.key?.toLowerCase();
+   const field=key==='f'?query:key==='g'?gotoInput:null;
+   if(field){
+    event.preventDefault();event.stopPropagation();
+    if(event.repeat)return;
+    sourceKeys.hold(event);
     if(formatted)setMarkdownFormat(false);
-    activeScroller().scrollTop=0;
-    query.focus({preventScroll:true});query.select();
+    // The header scrolls independently. Keep the source at its current
+    // row while bringing the field into view in very short windows.
+    if(activeScroller()===panel)panel.scrollTop=0;
+    field.focus({preventScroll:true});field.select?.();
+    revealFocusedField();
+    return;
    }
-   return;
-  }
-  if(event.ctrlKey&&event.key?.toLowerCase()==='g'&&source&&gotoInput){
-   event.preventDefault();event.stopPropagation();
-   if(!event.repeat){
-    if(formatted)setMarkdownFormat(false);
-    gotoInput.focus({preventScroll:true});gotoInput.select?.();
-   }
-   return;
   }
   if(event.key!=='Escape'||event.ctrlKey)return;
-  event.preventDefault();event.stopPropagation();closeFromPanel(true);
+  event.preventDefault();event.stopPropagation();
+  if(event.repeat)return;
+  closeFromPanel(true);
   if(event.isTrusted&&origin!==null&&origin===getOwner()){
    escapeFocus={owner:origin,target:document.activeElement,source:completedOrigin};
   }
@@ -968,12 +1064,17 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  document.addEventListener?.('keydown',event=>{
   if(event.key==='Control'||event.ctrlKey)setCtrlHeld(true);
   observedIntent=null;
+  if(sourceKeys.blocks(event)){
+   event.preventDefault();event.stopPropagation();
+   return;
+  }
   if(!escapeFocus)return;
   if(event.isTrusted&&event.key==='Escape'&&event.repeat){
    event.preventDefault();event.stopPropagation();
   }else cancelEscapeFocus();
  },true);
  document.addEventListener?.('keyup',event=>{
+  sourceKeys.release(event);
   if(event.key==='Control'||!event.ctrlKey)setCtrlHeld(Boolean(event.ctrlKey));
   if(!escapeFocus||!event.isTrusted||event.key!=='Escape')return;
   const {owner,target,source}=escapeFocus;
@@ -992,12 +1093,13 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(released?.inactive)released=null;
   setCtrlHeld(false);
  }
- document.defaultView?.addEventListener('blur',()=>{cancelObservedPointer();cancelEscapeFocus();});
+ document.defaultView?.addEventListener('blur',()=>{sourceKeys.clear();cancelObservedPointer();cancelEscapeFocus();});
  document.addEventListener?.('visibilitychange',()=>{if(document.hidden)cancelObservedPointer();});
  document.querySelector('#preview-clear').addEventListener('click',()=>{
   pressed=released=observedIntent=null;
   clearHoverHint(hoveredSurface);
-  preview.clear();paths=[];origin=completedOrigin=null;clearHistory();picker.value='';single.value='';choices.replaceChildren();if(quickSwitch?.replaceChildren){quickSwitch.replaceChildren();quickSwitch.hidden=true;}choices.disabled=true;showButton.disabled=true;notice.textContent='Local file access cleared.';
+  preview.clear();paths=[];picker.value='';single.value='';populate(paths);
+  notice.textContent='Local file access cleared.';
  });
  function terminalPoint(event){
   const epoch=getEpoch(),owner=getOwner();
@@ -1053,12 +1155,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  function offer(reference,owner,completed=null){
   const path=reference?.path;
   if(!path||!paths.includes(path))return false;
-  preview.dismiss();origin=owner;completedOrigin=completed;location=reference;choices.value=path;
+  preview.dismiss();origin=owner;completedOrigin=completed;location=reference;selectPath(path);
   // Output cannot assert local/remote identity. Require an explicit local
   // confirmation before reading a same-named selected file.
-  panel.hidden=false;title.textContent=path;if(filenameEl)filenameEl.textContent=path.split('/').pop()||path;body.textContent='';
+  panel.hidden=false;title.title=title.textContent=path;if(filenameEl)filenameEl.textContent=path.split('/').pop()||path;body.textContent='';
   notice.textContent='Terminal reference selected. Verify it refers to this local folder, not a remote host. Use Preview selected file to confirm the local file; no bytes have been read.';
-  confirmation.hidden=false;confirm.focus();
+  confirmation.hidden=false;confirm.focus();updateHistoryButtons();
   return true;
  }
  // Require Ctrl+Click across terminal, history, and inactive panes so plain

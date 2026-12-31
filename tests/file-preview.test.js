@@ -49,6 +49,40 @@ test('only one pending read is admitted across repeated requests and root replac
  resolve(bytes('old'));await first;assert.equal(h.shown.at(-1),null);
  await h.show('new.md');assert.equal(h.shown.at(-1).text,'new');
 });
+function delayedRead(path){
+ let finish,fail,reads=0;
+ const pending=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
+ return {file:{webkitRelativePath:path,size:4,arrayBuffer:()=>{reads++;return pending;}},
+  reads:()=>reads,finish:(text='done')=>finish(bytes(text)),fail:()=>fail(Error('Retired read failed'))};
+}
+test('interactive switching skips every intermediate file and never overlaps byte reads',async()=>{
+ const h=setup(),first=delayedRead('root/first.txt'),last=delayedRead('root/last.txt');
+ const skipped={...file('root/skip.txt','skip'),arrayBuffer(){assert.fail('intermediate read');}};
+ h.select([first.file,skipped,last.file]);
+ const switchTo=path=>h.show(path,{latest:true});
+ const reads=[switchTo('first.txt')];
+ for(let i=0;i<100;i++)reads.push(switchTo('skip.txt'));
+ reads.push(switchTo('last.txt'));
+ assert.equal(first.reads(),1);assert.equal(last.reads(),0);
+ assert.equal(h.shown.at(-1).path,'last.txt');
+ first.fail();await reads[0];
+ assert.equal(last.reads(),1);
+ last.finish();await Promise.all(reads);
+ assert.equal(h.shown.at(-1).text,'done');
+ assert.deepEqual(h.errors,[]);
+});
+
+test('a queued choice cannot survive a dismissal, clear or replacement with the same filename',async()=>{
+ for(const cancel of [h=>h.dismiss(),h=>h.clear(),h=>h.select([file('root/b.txt','replacement')])]){
+  const h=setup(),a=delayedRead('root/a.txt'),b=delayedRead('root/b.txt');
+  h.select([a.file,b.file]);
+  const first=h.show('a.txt'),second=h.show('b.txt',{latest:true});
+  cancel(h);a.finish();
+  await Promise.all([first,second]);
+  assert.equal(b.reads(),0);assert.equal(h.shown.at(-1),null);
+  assert.deepEqual(h.errors,[]);
+ }
+});
 
 import {selectedPathAtCell,selectedReferenceAtCell,selectedReferenceAtHistoryCell} from '../web/file-preview.js';
 const frame=text=>({cols:[...text].length,rows:[[...text].map(text=>({text,width:1}))]});
@@ -237,15 +271,214 @@ test('angle-delimited Markdown destinations retain visual offsets across an admi
 });
 import {installFilePreviewPanel} from '../web/file-preview-panel.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
-function panelHarness(options={}){
+function panelHarness(options={},defaultView=undefined){
  const elements=new Map(),documentHandlers={};let epoch=1,current={...frame('src/App.tsx'),session:'pty-demo',epoch:1,screen:'primary'};
- const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;documentHandlers.focusin?.({target:this});},contains(node){return ['#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
- const doc={querySelector:el,addEventListener(name,fn){documentHandlers[name]=fn;},createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
+ const el=selector=>{if(!elements.has(selector))elements.set(selector,{value:'',textContent:'',hidden:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;},replaceChildren(...children){this.children=children;},append(x){this.children.push(x);},focus(){this.focused=true;doc.activeElement=this;documentHandlers.focusin?.({target:this});},contains(node){return !!node&&['#preview-back','#preview-forward','#preview-quick-switch','#preview-close','#preview-confirm-local','#preview-source','#preview-raster','#preview-markdown','#preview-markdown-toggle','#preview-source-query'].some(id=>elements.get(id)===node);},getBoundingClientRect(){return {left:0,top:0,width:120,height:24};}});return elements.get(selector);};
+ const doc={defaultView,querySelector:el,addEventListener(name,fn){documentHandlers[name]=fn;},createElement:tag=>tag==='mark'?{getBoundingClientRect:()=>el('#preview-source').markBounds}: {children:[],append(child){this.children.push(child);}}};
  const api=installFilePreviewPanel(doc,{getFrame:()=>current,getEpoch:()=>epoch,getSession:()=>'pty-demo',...options});
  const click=(extra={})=>el('canvas').handlers.click({button:0,ctrlKey:true,currentTarget:el('canvas'),clientX:30,clientY:10,preventDefault(){},...extra});
  const pointer=(phase,extra={})=>el('canvas').handlers[phase]({button:0,isTrusted:true,isPrimary:true,pointerType:'mouse',pointerId:1,clientX:30,clientY:10,...extra});
- return {el,api,click,pointer,documentEvent:(name,event)=>documentHandlers[name](event),activeElement:()=>doc.activeElement,setEpoch:e=>epoch=e,setFrame:f=>current=f};
+ return {el,api,click,pointer,doc,documentEvent:(name,event)=>documentHandlers[name](event),activeElement:()=>doc.activeElement,setEpoch:e=>epoch=e,setFrame:f=>current=f};
 }
+test('preview copy uses the displayed snapshot and leaves the action labels intact',async()=>{
+ const copies=[];
+ const h=panelHarness({copyText:async text=>copies.push(text)});
+ const path='src/App.tsx',text='header\n第二行 🧪\n';
+ h.el('#preview-folder').files=[file('root/'+path,text)];
+ h.el('#preview-folder').handlers.change();
+ h.el('#preview-files').value=path;
+ await h.el('#preview-show').handlers.click();
+ const receipt=h.el('#preview-copy-status');
+ const copy=h.el('#preview-copy-text');copy.textContent='Copy text';
+ await h.el('#preview-copy-path').handlers.click();
+ assert.equal(receipt.textContent,'Path copied.');
+ await copy.handlers.click();
+ assert.equal(copy.textContent,'Copy text');
+ assert.equal(receipt.textContent,'Text copied.');
+ h.el('#preview-goto-line').value='2';
+ h.el('#preview-goto-btn').handlers.click();
+ await h.el('#preview-copy-line').handlers.click();
+ assert.equal(receipt.textContent,'Line 2 copied.');
+ assert.deepEqual(copies,[path,text,'第二行 🧪']);
+ h.api.dismiss();
+ assert.equal(receipt.textContent,'');
+});
+
+test('preview copy reports failure, ignores repeats and retires feedback when switching files',async()=>{
+ let requests=0,finish;
+ const h=panelHarness({copyText:()=>{requests++;return new Promise((resolve,reject)=>{finish={resolve,reject};});}});
+ h.el('#preview-folder').files=[file('root/a.txt','alpha'),file('root/b.txt','beta')];
+ h.el('#preview-folder').handlers.change();
+ const show=async path=>{h.el('#preview-files').value=path;await h.el('#preview-show').handlers.click();};
+ const copy=h.el('#preview-copy-text'),receipt=h.el('#preview-copy-status');
+ await show('a.txt');
+ const first=copy.handlers.click();
+ await copy.handlers.click();
+ assert.equal(requests,1);
+ finish.reject(Error('alpha'));await first;
+ assert.match(receipt.textContent,/Could not copy/);
+ assert.doesNotMatch(receipt.textContent,/alpha/);
+ const second=copy.handlers.click();
+ await show('b.txt');
+ finish.resolve();await second;
+ assert.equal(receipt.textContent,'');
+ assert.equal(h.el('#preview-source').textContent,'beta');
+ h.api.dismiss();
+});
+
+function filePanel(files){
+ const h=panelHarness(),get=name=>h.el('#preview-'+name);
+ get('folder').files=files;
+ get('folder').handlers.change();
+ const open=path=>{get('files').value=path;return get('show').handlers.click();};
+ const switchTo=path=>{get('quick-switch').value=path;return get('quick-switch').handlers.change();};
+ const assertPath=path=>{
+  assert.equal(get('title').textContent,path);
+  assert.equal(get('files').value,path);
+  assert.equal(get('quick-switch').value,path);
+ };
+ return {...h,get,open,switchTo,assertPath};
+}
+test('the last of 2048 authorized files can be previewed and all options retire on replacement',async()=>{
+ const files=Array.from({length:2048},(_,i)=>file('root/'+String(i).padStart(4,'0')+'.txt',String(i)));
+ const h=filePanel(files),{get}=h;
+ for(const id of ['files','quick-switch'])assert.equal(get(id).children.length,2048);
+ await h.open('2047.txt');h.assertPath('2047.txt');
+ assert.equal(get('source').textContent,'2047');
+ get('folder').files=files.concat(file('root/extra.txt','extra'));get('folder').handlers.change();
+ for(const id of ['files','quick-switch'])assert.equal(get(id).children.length,0);
+ assert.equal(get('title').title,'');assert.equal(get('source').textContent,'');
+ assert.equal(get('show').disabled,true);assert.equal(get('quick-switch').hidden,true);
+ assert.equal(h.api.authorizedPaths().length,0);
+});
+test('quick switches coalesce without mixing the visible file, dropdowns or history',async()=>{
+ const b=delayedRead('root/b.txt'),c=delayedRead('root/c.txt');
+ const h=filePanel([file('root/a.txt','A'),b.file,c.file,file('root/d.txt','D')]),{get}=h;
+ await h.open('a.txt');
+ const pending=[h.switchTo('b.txt'),h.switchTo('c.txt'),h.switchTo('d.txt')];
+ h.assertPath('d.txt');assert.match(get('source').textContent,/Loading/);
+ b.finish();await Promise.all(pending);
+ assert.equal(c.reads(),0);h.assertPath('d.txt');
+ assert.equal(get('source').textContent,'D');assert.equal(get('notice').textContent,'');
+ await get('back').handlers.click();h.assertPath('a.txt');
+ assert.equal(get('back').disabled,true);
+});
+test('replacing a pending folder read with an explicit single-file preview needs no second click',async()=>{
+ const a=delayedRead('root/a.txt'),h=filePanel([a.file,file('root/b.txt','B')]),{get}=h;
+ const old=h.open('a.txt');
+ get('single').files=[{name:'a.txt',size:3,arrayBuffer:async()=>bytes('new')}];
+ get('single').handlers.change();
+ const latest=h.open('a.txt');
+ a.finish();await Promise.all([old,latest]);
+ assert.equal(get('source').textContent,'new');
+ assert.equal(get('quick-switch').hidden,true);assert.equal(get('back').disabled,true);
+ assert.equal(h.api.offerCompletedReference('"a.txt"',2,{current:()=>true}),false);
+});
+test('history restores each visit and the disabled endpoint button leaves focus in the preview',async()=>{
+ const h=filePanel([file('root/a.txt','A'),file('root/b.txt','B')]),{get}=h;
+ const scroll=get('body-scroll'),code=get('code-frame');scroll.clientHeight=260;
+ await h.open('a.txt');scroll.scrollTop=510;code.scrollLeft=77;
+ await h.switchTo('b.txt');scroll.scrollTop=320;code.scrollLeft=22;
+ get('back').focus();await get('back').handlers.click();h.assertPath('a.txt');
+ assert.equal(get('back').disabled,true);assert.equal(h.activeElement(),get('source'));
+ assert.deepEqual([scroll.scrollTop,code.scrollLeft],[510,77]);
+ get('forward').focus();await get('forward').handlers.click();h.assertPath('b.txt');
+ assert.equal(get('forward').disabled,true);assert.equal(h.activeElement(),get('source'));
+ assert.deepEqual([scroll.scrollTop,code.scrollLeft],[320,22]);
+ await h.switchTo('a.txt');
+ assert.deepEqual([scroll.scrollTop,code.scrollLeft],[0,0]);
+ await get('back').handlers.click();await get('back').handlers.click();
+ assert.deepEqual([scroll.scrollTop,code.scrollLeft],[510,77]);
+});
+test('source history follows the visible text across reflow and ignores a jump the reader scrolled away from',async()=>{
+ for(const mode of ['same','narrower','font','wrap','manual','obscured']){
+  const text='first\n第二行\nthird',h=filePanel([file('root/a.txt',text),file('root/b.txt','other')]),{get}=h;
+  const scroll=get('body-scroll'),code=get('code-frame'),body=get('source');
+  Object.assign(scroll,{clientHeight:200,scrollTop:510});
+  code.clientWidth=500;
+  await h.open('a.txt');
+  body.firstChild={};
+  body.markBounds={top:170,bottom:185};
+  get('goto-line').value='3';get('goto-btn').handlers.click();
+  const offsets=[];
+  h.doc.createRange=()=>({
+   selectNodeContents(){},setEnd(){},toString:()=>text.slice(0,6),
+   setStart(node,at){assert.equal(node,body.firstChild);offsets.push(at);},
+   getBoundingClientRect:()=>({top:850,height:15}),
+  });
+  if(mode==='manual'||mode==='obscured'){
+   scroll.scrollTop=273; // The scroll event may still be queued when switching.
+   body.contains=node=>node===body.firstChild;
+   h.doc.caretRangeFromPoint=()=>({startContainer:mode==='manual'?body.firstChild:code,
+    startOffset:6,getBoundingClientRect:()=>({top:8})});
+  }
+  await h.switchTo('b.txt');
+  if(mode==='wrap')get('wrap-toggle').handlers.click();
+  else if(mode==='font')get('font-inc').handlers.click();
+  else if(mode!=='same')code.clientWidth=300;
+  await get('back').handlers.click();
+  if(mode==='same'||mode==='obscured'){
+   assert.deepEqual(offsets,[],mode);
+   assert.equal(scroll.scrollTop,mode==='same'?510:273,mode);
+  }else{
+   assert.deepEqual(offsets,[mode==='manual'?6:text.indexOf('third')],mode);
+   assert.equal(scroll.scrollTop,850-(mode==='manual'?8:170),mode);
+  }
+ }
+});
+test('rapid history moves use the requested position and a late reply never steals focus',async()=>{
+ const b=file('root/b.txt','B'),h=filePanel([file('root/a.txt','A'),b,file('root/c.txt','C')]),{get}=h;
+ await h.open('a.txt');await h.switchTo('b.txt');await h.switchTo('c.txt');
+ const slow=delayedRead('root/b.txt');b.arrayBuffer=slow.file.arrayBuffer;
+ get('back').focus();
+ const first=get('back').handlers.click(),second=get('back').handlers.click();
+ h.assertPath('a.txt');assert.equal(get('back').disabled,true);
+ const elsewhere=h.el('#other-control');elsewhere.focus();
+ slow.finish();await Promise.all([first,second]);
+ h.assertPath('a.txt');assert.equal(h.activeElement(),elsewhere);
+ assert.equal(get('forward').disabled,false);
+ await get('forward').handlers.click();h.assertPath('b.txt');
+ await get('forward').handlers.click();h.assertPath('c.txt');assert.equal(get('forward').disabled,true);
+});
+test('quick-switch errors stay visible with a working way back and no previous bytes',async()=>{
+ const h=filePanel([file('root/a.txt','A'),{...file('root/b.txt','B'),size:262145}]),{get}=h;
+ await h.open('a.txt');get('quick-switch').focus();await h.switchTo('b.txt');
+ assert.equal(h.el('#file-preview').hidden,false);h.assertPath('b.txt');
+ assert.match(get('inline-error').textContent,/256 KiB/);assert.equal(get('source').textContent,'');
+ assert.equal(get('back').disabled,false);
+ await get('back').handlers.click();h.assertPath('a.txt');
+ assert.equal(get('source').textContent,'A');assert.equal(get('inline-error').hidden,true);
+});
+test('a queued confirmation rechecks terminal provenance before reading and before display',async()=>{
+ for(const when of ['before','queued','reading']){
+  const a=delayedRead('root/a.txt'),b=delayedRead('root/b.txt');
+  const h=filePanel([a.file,b.file]),{get}=h;
+  const pending=when!=='reading'?h.open('a.txt'):null;
+  let valid=true;
+  assert.equal(h.api.offerCompletedReference('"b.txt"',2,{current:()=>valid}),true);
+  h.assertPath('b.txt');assert.equal(b.reads(),0);
+  if(when==='before'){
+   valid=false;
+   Object.defineProperty(b.file,'size',{get(){assert.fail('stale confirmation inspected a file');}});
+  }
+  const confirmed=get('confirm-local').handlers.click();
+  if(!valid)assert.equal(h.el('#file-preview').hidden,true,'stale confirmations cannot join the queue');
+  valid=when==='before';
+  a.finish();b.finish();await Promise.all([pending,confirmed]);
+  assert.equal(b.reads(),when==='reading'?1:0);
+  assert.equal(h.el('#file-preview').hidden,true);assert.equal(get('source').textContent,'');
+  assert.match(get('notice').textContent,/Command output changed/);
+ }
+});
+test('an obscured manual preview button yields focus once, before a slow read completes',async()=>{
+ const a=delayedRead('root/a.txt'),h=filePanel([a.file]),{get}=h;
+ h.doc.elementFromPoint=()=>get('source');
+ get('show').focus();const opening=h.open('a.txt');
+ assert.equal(h.activeElement(),get('source'));
+ const elsewhere=h.el('#other-control');elsewhere.focus();
+ a.finish();await opening;
+ assert.equal(h.activeElement(),elsewhere);
+});
 test('starting a shell does not scroll a hidden image preview',()=>{
  const h=panelHarness(), viewport=h.el('#preview-raster-viewport');
  viewport.hidden=true;
@@ -948,7 +1181,9 @@ test('Markdown preview is explicit and inert, and returning preserves the source
 });
 
 test('F3 and Shift+F3 from Markdown reading reveal the next source match',async()=>{
- const {el}=panelHarness(),panel=el('#file-preview'),query=el('#preview-source-query');
+ const copied=[];
+ const {el,activeElement}=panelHarness({copyText:async text=>copied.push(text)});
+ const panel=el('#file-preview'),query=el('#preview-source-query'),copy=el('#preview-copy-line');
  const body=el('#preview-source'),toggle=el('#preview-markdown-toggle');
  body.classList={add(){},remove(){}};
  toggle.setAttribute=(name,value)=>{toggle[name]=value;};
@@ -961,6 +1196,10 @@ test('F3 and Shift+F3 from Markdown reading reveal the next source match',async(
  el('#preview-source-next').handlers.click();
  for(const [shiftKey,line] of [[false,3],[true,1]]){
   toggle.handlers.click();
+  assert.equal(copy.hidden,true);
+  await copy.handlers.click();
+  assert.deepEqual(copied,[]);
+  if(!shiftKey)el('#preview-markdown').focus();
   const event={key:'F3',shiftKey,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
   panel.handlers.keydown({...event,isComposing:true});
   assert.equal(body.hidden,true);
@@ -968,6 +1207,9 @@ test('F3 and Shift+F3 from Markdown reading reveal the next source match',async(
   assert.ok(event.defaultPrevented);
   assert.equal(el('#preview-markdown').hidden,true);
   assert.equal(body.hidden,false);
+  assert.equal(activeElement(),shiftKey?toggle:body);
+  assert.equal(copy.hidden,false);
+  assert.equal(copy.disabled,false);
   assert.equal(el('#preview-goto-line').value,String(line));
   assert.equal(body.children[1].textContent,'word');
   assert.equal(el('#preview-source-highlight').children.find(node=>node.className==='preview-hit preview-hit-active').textContent,'word');
@@ -1139,4 +1381,224 @@ test('source Find recovers on blur without compositionend, and replacing a file 
  assert.equal(next.disabled,true);
  query.value='draft';query.handlers.input();
  assert.equal(status.textContent,'1 match');
+});
+
+async function sourceNavigation(text,view) {
+ const h=panelHarness({},view), el=h.el;
+ const panel=el('#file-preview'),body=el('#preview-source'),query=el('#preview-source-query');
+ const jump=el('#preview-goto-line'),status=el('#preview-source-find-status');
+ const contains=panel.contains;
+ panel.contains=node=>node===jump||contains(node);
+ el('#preview-wrap-toggle').setAttribute=()=>{};
+ h.api.select([file('root/sample.txt',text)]);
+ await h.api.show('sample.txt');
+ body.focus();
+ // Dispatch through document capture, the currently focused input and the panel.
+ function down(key,extra={}) {
+  const event={key,code:key,target:h.activeElement(),preventDefault(){this.defaultPrevented=true;},
+   stopPropagation(){this.stopped=true;},...extra};
+  h.documentEvent('keydown',event);
+  if(!event.stopped)event.target.handlers.keydown?.(event);
+  if(!event.stopped)panel.handlers.keydown(event);
+  return event;
+ }
+ const up=(key,code=key)=>h.documentEvent('keyup',{key,code});
+ const go=value=>{jump.value=value;el('#preview-goto-btn').handlers.click();};
+ const find=value=>{query.value=value;query.handlers.input();};
+ return {...h,panel,body,query,jump,status,down,up,go,find};
+}
+
+test('source Ctrl+F and Ctrl+G reveal the header field without scrolling the source or typing held keys',async()=>{
+ const {el,query,jump,down,up,activeElement}=await sourceNavigation('one\ntwo');
+ const sidebar=el('#preview-body-scroll'),header=el('#file-preview .preview-header');
+ Object.assign(sidebar,{clientHeight:190,scrollTop:1450});
+ Object.assign(header,{clientHeight:100,scrollTop:0,scrollHeight:180});
+ const calls=[];
+ for(const [key,field] of [['f',query],['g',jump]]){
+  header.scrollTop=0;
+  field.select=()=>calls.push(key);
+  field.scrollIntoView=()=>assert.fail('scrolling ancestors can move the workspace');
+  field.getBoundingClientRect=()=>({top:90-header.scrollTop,bottom:115-header.scrollTop});
+  const code='Key'+key.toUpperCase();
+  assert.ok(down(key,{code,ctrlKey:true}).defaultPrevented);
+  assert.equal(activeElement(),field);
+  assert.equal(sidebar.scrollTop,1450);
+  assert.equal(header.scrollTop,18);
+  up('Control','ControlLeft');
+  assert.ok(down(key,{code,repeat:false}).defaultPrevented,'GTK can restart repeats after Ctrl comes up');
+  up(key,code);
+  assert.ok(!down(key,{code}).defaultPrevented);
+ }
+ assert.deepEqual(calls,['f','g']);
+});
+
+test('compact source header reflow reveals only a clipped field in the focused window',async()=>{
+ let resize;
+ const view={addEventListener(){},ResizeObserver:class {
+  constructor(fn){resize=fn;}
+  observe(){}
+ }};
+ const {el,doc,query,jump,body}=await sourceNavigation('source',view);
+ const header=el('#file-preview .preview-header'),sidebar=el('#preview-body-scroll');
+ Object.assign(sidebar,{clientHeight:100,scrollTop:350});
+ Object.assign(header,{clientHeight:190,scrollHeight:225,scrollTop:0});
+ query.getBoundingClientRect=()=>({top:60-header.scrollTop,bottom:90-header.scrollTop});
+ jump.getBoundingClientRect=()=>({top:135-header.scrollTop,bottom:160-header.scrollTop});
+ jump.focus();resize();assert.equal(header.scrollTop,0);
+ header.clientHeight=95;resize();assert.equal(header.scrollTop,68);
+ query.focus();resize();assert.equal(header.scrollTop,57);
+ header.scrollTop=0;
+ body.focus();resize();assert.equal(header.scrollTop,0);
+ jump.focus();doc.hasFocus=()=>false;resize();assert.equal(header.scrollTop,0);
+ assert.equal(sidebar.scrollTop,350);
+});
+
+test('source query edits retire a previous match and its copy action until clearing restores the jump',async()=>{
+ const {el,query,jump,body,status,go,find,down,up,panel,activeElement}=await sourceNavigation('一🧪\n中文\n中文');
+ const copy=el('#preview-copy-line');
+ go('1：2');
+ query.focus();find('中文');down('Enter');up('Enter');
+ assert.equal(jump.value,'2');
+ assert.equal(copy.disabled,false);
+ find('没有结果');
+ assert.equal(status.textContent,'No matches');
+ assert.equal(copy.disabled,true);
+ assert.equal(jump.value,'');
+ down('Escape');
+ assert.equal(activeElement(),body);
+ assert.equal(jump.value,'1:2');
+ assert.equal(body.children[1].textContent,'🧪');
+ assert.equal(copy.disabled,false);
+ assert.ok(down('Escape',{repeat:true}).defaultPrevented);
+ assert.equal(panel.hidden,false);
+ up('Escape');down('Escape');
+ assert.equal(panel.hidden,true);
+});
+
+test('source Find and Go to ignore held preedit keys across GTK resets and modifier release',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const {el,query,jump,status,find,down,up,panel}=await sourceNavigation('hit\nhit');
+ query.focus();find('hit');
+ down('Enter');up('Enter');
+ const first=status.textContent;
+ assert.equal(first,'Match 1 of 2');
+ for(const [field,key,code] of [[query,'Enter','NumpadEnter'],[query,'Escape','Escape'],[jump,'Enter','Enter']]){
+  field.focus();
+  if(field===jump)jump.value='2';
+  field.handlers.compositionstart();
+  down('Process',{code,isComposing:true,shiftKey:true,defaultPrevented:true});
+  field.handlers.compositionend({data:''});
+  up('Shift','ShiftLeft');t.mock.timers.tick(180);
+  assert.ok(down(key,{code,repeat:false}).defaultPrevented);
+  assert.equal(panel.hidden,false);
+  assert.equal(query.value,'hit');
+  assert.equal(status.textContent,first);
+  up(key,code);
+ }
+ down('Enter');up('Enter');
+ assert.equal(status.textContent,'Line 2 of 2');
+ query.focus();
+ for(const flags of [{altKey:true},{ctrlKey:true},{metaKey:true},{defaultPrevented:true}])down('Enter',flags);
+ assert.equal(status.textContent,'Line 2 of 2');
+ down('Enter');down('Enter',{repeat:true});up('Enter');
+ assert.equal(status.textContent,'Match 2 of 2');
+ assert.equal(el('#preview-goto-line').value,'2');
+});
+
+test('source reflow keeps the active mark visible until a manual scroll or a new snapshot',async()=>{
+ let resize;
+ const view={addEventListener(){},ResizeObserver:class {
+  constructor(fn){resize=fn;}
+  observe(){}
+ }};
+ const {el,body,go,find,api}=await sourceNavigation('hit\nhit',view);
+ const sidebar=el('#preview-body-scroll');
+ Object.assign(sidebar,{clientHeight:100,scrollHeight:400});
+ let top=0;
+ Object.defineProperty(sidebar,'scrollTop',{get:()=>top,set:value=>{top=Math.max(0,Math.min(value,sidebar.scrollHeight-sidebar.clientHeight));}});
+ body.markBounds={top:380,bottom:400};
+ go('2');
+ assert.equal(sidebar.scrollTop,300,'clamped at the end');
+ sidebar.scrollTop=80;sidebar.scrollHeight=200;
+ body.markBounds={top:-20,bottom:0};
+ resize();
+ assert.equal(sidebar.scrollTop,60,'the old offset can clamp before the viewport height settles');
+ body.markBounds={top:20,bottom:40};
+ find('hit');el('#preview-source-next').handlers.click();
+ body.markBounds={top:160,bottom:180};resize();
+ assert.equal(sidebar.scrollTop,100);
+ sidebar.scrollTop=15;resize();
+ assert.equal(sidebar.scrollTop,15,'manual scroll wins');
+ go('2');
+ sidebar.scrollTop=0;sidebar.handlers.scroll();
+ sidebar.clientHeight=200;resize();
+ sidebar.clientHeight=100;resize();
+ assert.equal(sidebar.scrollTop,0,'expanding and shrinking the window keeps a manual return to the top');
+ go('1');find('miss');
+ const offset=sidebar.scrollTop;resize();
+ assert.equal(sidebar.scrollTop,offset,'obsolete mark is ignored');
+ go('2');api.dismiss();sidebar.scrollTop=0;resize();
+ assert.equal(sidebar.scrollTop,0);
+});
+
+test('source gutter stays out of the tab order and short lines remain visible after horizontal jumps',async()=>{
+ const {el,doc,body,go,activeElement}=await sourceNavigation('x'.repeat(33000)+'🧪\n短行\n\n   ');
+ const create=doc.createElement,gutter=el('#preview-gutter'),frame=el('#preview-code-frame');
+ const copy=el('#preview-copy-line');
+ body.classList={add(){},remove(){}};
+ doc.createElement=tag=>Object.assign(create(tag),{dataset:{}});
+ Object.assign(frame,{clientWidth:160,scrollLeft:0});
+ body.markBounds={left:2200,right:2215};
+ go('1:33001');
+ assert.equal(frame.scrollLeft,2055);
+ assert.equal(gutter.children.length,4);
+ assert.ok(gutter.children.every(btn=>btn.tabIndex===-1));
+ body.markBounds={left:-2040,right:-2020};
+ gutter.handlers.click({target:gutter.children[1]});
+ assert.equal(frame.scrollLeft,0);
+ assert.equal(body.children[1].textContent,'短行');
+ assert.equal(activeElement(),body);
+ assert.equal(copy.disabled,false);
+ go('3');assert.equal(copy.disabled,true);
+ go('4');assert.equal(copy.disabled,false,'spaces are still text');
+ const empty=await sourceNavigation('');
+ assert.equal(empty.el('#preview-copy-text').disabled,true);
+});
+
+test('a delayed Find commit after blur keeps the position draft and a newer jump',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ for(const [queryText,submit] of [['中文',false],['',false],['中文',true]]){
+  const {query,jump,body,status,go,find,down,up}=await sourceNavigation('hit\nhit\n测试 🧪\n中文');
+  go('1');query.focus();find('hit');down('F3');down('F3');
+  query.handlers.compositionstart();
+  query.value=queryText;
+  query.handlers.compositionend({data:''});
+  query.handlers.blur();jump.focus();jump.value='3:4';
+  if(submit){down('Enter');up('Enter');}
+  t.mock.timers.tick(180);
+  assert.equal(jump.value,'3:4');
+  if(submit){
+   assert.equal(status.textContent,'Line 3, column 4');
+   assert.equal(body.children[1].textContent,'🧪');
+   down('F3');
+   assert.equal(body.children[1].textContent,'中文','the settled query is still searchable');
+  }
+ }
+});
+
+test('repeated source misses and a single repeated hit leave unchanged display layers intact',async()=>{
+ const {el,api,query,body,find,down}=await sourceNavigation('');
+ const underlay=el('#preview-source-highlight');
+ body.classList={add(){},remove(){}};
+ api.select([file('root/sample.ts','const value = 42;')]);
+ await api.show('sample.ts');
+ const nodes=underlay.children;
+ query.focus();find('no');find('no match');
+ assert.equal(underlay.children,nodes);
+ find('value');down('F3');
+ const mark=body.children[1],highlights=underlay.children;
+ down('F3',{shiftKey:true});
+ assert.equal(mark.textContent,'value');
+ assert.equal(body.children[1],mark);
+ assert.equal(underlay.children,highlights);
 });

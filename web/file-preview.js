@@ -14,8 +14,10 @@ export function localSnapshotPath(path){
 }
 const IMAGE_EXT=/\.(?:png|jpe?g)$/i;
 export function createFilePreview({render,onError,decodeImage=decodeRaster}){
- let files=new Map(),root=null,generation=0,reading=false,single=false;
- function clear(){generation++;files=new Map();root=null;single=false;render(null);}
+ let files=new Map(),root=null,generation=0,reading=false,single=false,queued=null;
+ function wakeNext(){queued?.();queued=null;}
+ function invalidate(){generation++;wakeNext();}
+ function clear(){invalidate();files=new Map();root=null;single=false;render(null);}
  function select(list){
   clear();
   if(!list||!Number.isInteger(list.length)||list.length>MAX_FILES){onError('Folder exceeds the 2048-file limit. Choose a smaller folder or use Select one source file without enumerating the project.');return [];}
@@ -39,24 +41,37 @@ export function createFilePreview({render,onError,decodeImage=decodeRaster}){
   single=true;root='Explicit single-file snapshot';files.set(file.name,file);
   return [file.name];
  }
- async function show(path){
-  if(reading){onError('A preview read is still in progress. Retry when it finishes.');return;}
-  const ticket=++generation;
-  if(!localSnapshotPath(path)||!files.has(path)){render(null);onError('Not in the explicitly selected local folder snapshot.');return;}
-  const file=files.get(path),owner=root;
-  const image=IMAGE_EXT.test(path),limit=image?MAX_IMAGE_BYTES:MAX_TEXT_BYTES;
-  if(!TEXT_EXT.test(path)&&!image){render(null);onError('Unsupported preview type.');return;}
-  if(!Number.isSafeInteger(file.size)||file.size<0||file.size>limit){render(null);onError(image?'Image exceeds 2 MiB.':'Preview exceeds the 256 KiB text limit.');return;}
-  reading=true;render({path,text:'Loading local source…',root:owner});
+ async function show(path,{latest=false,validate}={}){
+  if(reading&&!latest){onError('A preview read is still in progress. Retry when it finishes.');return;}
+  invalidate();
+  const ticket=generation,owner=root;
+  let acquired=false;
   try{
+   validate?.();
+   if(!localSnapshotPath(path)||!files.has(path))throw Error('Not in the explicitly selected local folder snapshot.');
+   const file=files.get(path),image=IMAGE_EXT.test(path),limit=image?MAX_IMAGE_BYTES:MAX_TEXT_BYTES;
+   if(!TEXT_EXT.test(path)&&!image)throw Error('Unsupported preview type.');
+   if(!Number.isSafeInteger(file.size)||file.size<0||file.size>limit)throw Error(image?'Image exceeds 2 MiB.':'Preview exceeds the 256 KiB text limit.');
+   // File.arrayBuffer cannot be cancelled. An interactive switch replaces
+   // the waiting choice, while the running read/decoder keeps its one slot.
+   render({path,text:'Loading local source…',root:owner});
+   if(ticket!==generation)return;
+   if(reading){
+    await new Promise(resolve=>{queued=resolve;});
+    if(ticket!==generation)return;
+    validate?.();
+   }
+   acquired=reading=true;
    const bytes=await file.arrayBuffer();
    if(ticket!==generation||owner!==root)return;
+   validate?.();
    if(bytes.byteLength>limit)throw Error(image?'Image exceeds 2 MiB.':'Preview exceeds the 256 KiB text limit.');
    if(image){
     const info=rasterInfo(bytes,path);
     const bitmap=await decodeImage(bytes,info);
     try{
      if(ticket!==generation||owner!==root)return;
+     validate?.();
      if(bitmap.width!==info.width||bitmap.height!==info.height)throw Error('Decoded image dimensions do not match the admitted header.');
      render({path,root:owner,bitmap,...info});
     }finally{bitmap.close();}
@@ -66,10 +81,13 @@ export function createFilePreview({render,onError,decodeImage=decodeRaster}){
    if(text.includes('\0'))throw Error('Binary content is not a text preview.');
    // The renderer uses textContent, including for Markdown, TSX, HTML and SVG.
    render({path,text,root:owner},{directory:single?null:owner,path,bytes});
-  }catch(error){if(ticket===generation&&owner===root){render(null);onError(String(error?.message??error));}}
-  finally{reading=false;}
+  }catch(error){
+   if(ticket!==generation||owner!==root)return;
+   const message=String(error?.message??error);
+   render(null,null,message);onError(message);
+  }finally{if(acquired){reading=false;wakeNext();}}
  }
- function dismiss(){generation++;render(null);}
+ function dismiss(){invalidate();render(null);}
  return {select,selectFile,show,dismiss,clear,authorizedPaths:()=>[...files.keys()]};
 }
 

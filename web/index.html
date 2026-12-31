@@ -12,6 +12,10 @@
   <symbol id="icon-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 7-12 2-12 9"/></symbol>
   <symbol id="icon-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="icon-outline" viewBox="0 0 24 24"><path d="M4 5h2m3 0h11M4 12h2m3 0h11M4 19h2m3 0h11"/></symbol>
+  <symbol id="icon-wrap" viewBox="0 0 24 24"><path d="M4 5h16M4 11h13a4 4 0 0 1 0 8h-6m3-3-3 3 3 3M4 17h2"/></symbol>
+  <symbol id="icon-copy-path" viewBox="0 0 24 24"><path d="M10 19H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v2m-7 9 7-7m-5 0h5v5"/></symbol>
+  <symbol id="icon-copy-line" viewBox="0 0 24 24"><path d="M4 5h16M4 12h8M4 19h16m-5-10 5 3-5 3"/></symbol>
   <symbol id="icon-clipboard" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></symbol>
   <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
   <symbol id="icon-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.8 1.8 0 0 1 1-3.3h2a4 4 0 0 0 4-4c0-4-4-7-9-7Z"/><path d="M8 8h.1m4-2h.1m4 2h.1M6.5 12h.1" stroke-width="2.5"/></symbol>
@@ -2337,12 +2341,12 @@
 </div>
 </details>
 <aside id="file-preview" hidden aria-label="Local source preview">
-  <div id="preview-resize-handle" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize preview panel (double-click to reset)"></div>
+  <div id="preview-resize-handle" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag or use ← and → to resize. Home and End set the limits. Double-click or press Enter to reset." aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter"></div>
   <header class="preview-header">
     <div class="preview-title-row">
       <div class="preview-nav-group">
-        <button id="preview-back" type="button" class="preview-icon-btn" title="Previous previewed file" aria-label="Back" disabled>&#8592;</button>
-        <button id="preview-forward" type="button" class="preview-icon-btn" title="Next previewed file" aria-label="Forward" disabled>&#8594;</button>
+        <button id="preview-back" type="button" class="preview-icon-btn" title="Previous previewed file" aria-label="Back" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-left"></use></svg></button>
+        <button id="preview-forward" type="button" class="preview-icon-btn" title="Next previewed file" aria-label="Forward" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-right"></use></svg></button>
       </div>
       <div class="preview-heading-block">
         <div id="preview-filename" class="preview-filename"></div>
@@ -2351,8 +2355,8 @@
       <div class="preview-header-actions">
         <button id="preview-font-dec" type="button" class="preview-icon-btn" title="Decrease preview font size" aria-label="Decrease font size" hidden>A−</button>
         <button id="preview-font-inc" type="button" class="preview-icon-btn" title="Increase preview font size" aria-label="Increase font size" hidden>A+</button>
-        <button id="preview-dock-toggle" type="button" class="preview-icon-btn" aria-pressed="false" title="Toggle wide / standard drawer width">&#8644;</button>
-        <button id="preview-close" type="button" class="preview-close-btn" title="Close preview (Esc)">Close</button>
+        <button id="preview-dock-toggle" type="button" class="preview-icon-btn" aria-pressed="false" aria-label="Wide preview" title="Toggle wide / standard drawer width"><svg class="ui-icon" aria-hidden="true"><use href="#icon-expand"></use></svg></button>
+        <button id="preview-close" type="button" class="preview-close-btn" title="Close preview (Esc)" aria-label="Close preview" aria-keyshortcuts="Escape"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
       </div>
     </div>
     <div class="preview-meta-row">
@@ -2361,26 +2365,26 @@
     </div>
     <div id="preview-inline-error" class="preview-inline-error" role="alert" hidden></div>
     <div class="preview-toolbar">
-      <button id="preview-markdown-toggle" type="button" aria-pressed="false" aria-controls="preview-markdown" hidden>Rendered</button>
-      <button id="preview-outline-toggle" type="button" aria-pressed="false" aria-controls="preview-outline" hidden>Outline</button>
-      <button id="preview-wrap-toggle" type="button" aria-pressed="true" hidden>Wrap</button>
-      <button id="preview-copy-path" type="button" hidden>Copy path</button>
-      <button id="preview-copy-text" type="button" hidden>Copy text</button>
-      <button id="preview-copy-line" type="button" disabled hidden>Copy line</button>
-      <button id="preview-vim9" type="button" hidden>Open verified local file in Vim9…</button>
+      <button id="preview-markdown-toggle" type="button" aria-label="Rendered" title="Toggle Markdown reading mode" aria-pressed="false" aria-controls="preview-markdown" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-eye"></use></svg><span>Rendered</span></button>
+      <button id="preview-outline-toggle" type="button" aria-label="Outline" title="Show document outline" aria-expanded="false" aria-controls="preview-outline" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-outline"></use></svg><span>Outline</span></button>
+      <button id="preview-wrap-toggle" type="button" aria-label="Wrap" title="Wrap long lines" aria-pressed="true" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-wrap"></use></svg><span>Wrap</span></button>
+      <button id="preview-copy-path" type="button" aria-label="Copy path" title="Copy preview path" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-copy-path"></use></svg><span>Copy path</span></button>
+      <button id="preview-copy-text" type="button" aria-label="Copy text" title="Copy all source text" hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"></use></svg><span>Copy text</span></button>
+      <button id="preview-copy-line" type="button" aria-label="Copy line" title="Copy the current source line" disabled hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-copy-line"></use></svg><span>Copy line</span></button>
+      <button id="preview-vim9" type="button" aria-label="Open verified local file in Vim9…" title="Open verified local file in Vim9…" hidden><span>Open verified local file in </span>Vim9…</button>
     </div>
-    <div id="preview-outline" class="preview-outline" hidden aria-label="Document outline"></div>
+    <div id="preview-outline" class="preview-outline" role="group" hidden aria-label="Document outline"></div>
     <div id="preview-source-tools" hidden>
       <div class="preview-find-row">
-        <label class="preview-find-input-wrap"><span class="sr-only">Find in source</span><input id="preview-source-query" type="search" placeholder="Find in file… (Ctrl+F)" maxlength="4096" aria-keyshortcuts="Control+F"></label>
-        <label class="preview-case-toggle" title="Match case"><input id="preview-source-case" type="checkbox"><span>Aa</span></label>
-        <label class="preview-case-toggle" title="Match whole word"><input id="preview-source-word" type="checkbox"><span>W</span></label>
-        <button id="preview-source-prev" type="button" title="Previous match (Shift+Enter)" disabled>&#9650;</button>
-        <button id="preview-source-next" type="button" title="Next match (Enter)" disabled>&#9660;</button>
+        <label class="preview-find-input-wrap"><span class="sr-only">Find in source</span><input id="preview-source-query" type="search" aria-describedby="preview-source-find-status" placeholder="Find in file… (Ctrl+F)" maxlength="4096" aria-keyshortcuts="Control+F"></label>
+        <label class="preview-case-toggle" title="Match case"><input id="preview-source-case" type="checkbox" aria-label="Match case"><span>Aa</span></label>
+        <label class="preview-case-toggle" title="Match whole word"><input id="preview-source-word" type="checkbox" aria-label="Match whole word"><span>W</span></label>
+        <button id="preview-source-prev" type="button" title="Previous match (Shift+Enter or Shift+F3)" aria-label="Previous match" aria-keyshortcuts="Shift+Enter Shift+F3" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-up"></use></svg></button>
+        <button id="preview-source-next" type="button" title="Next match (Enter or F3)" aria-label="Next match" aria-keyshortcuts="Enter F3" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-down"></use></svg></button>
       </div>
       <div class="preview-nav-meta-row">
         <div class="preview-goto-wrap">
-          <input id="preview-goto-line" type="text" inputmode="text" placeholder="Line:col" aria-label="Go to line or line and column" maxlength="21" title="Go to line or line:column (Ctrl+G). Columns count displayed Unicode code points from 1.">
+          <input id="preview-goto-line" aria-keyshortcuts="Control+G" type="text" inputmode="text" placeholder="Line:col" aria-label="Go to line or line and column" maxlength="21" title="Go to line or line:column (Ctrl+G). Columns count displayed Unicode code points from 1.">
           <button id="preview-goto-btn" type="button">Go</button>
         </div>
         <span id="preview-source-find-status" role="status"></span>
@@ -2411,7 +2415,7 @@
       <button id="preview-confirm-local" type="button">Preview selected local file</button>
     </div>
     <div id="preview-raster-viewport" data-checker="true" hidden tabindex="0" role="region" aria-label="Scrollable image preview"><canvas id="preview-raster" hidden role="img" aria-label="Selected local raster image"></canvas></div>
-    <div id="preview-markdown" hidden aria-label="Formatted Markdown preview"></div>
+    <div id="preview-markdown" hidden tabindex="0" role="region" aria-label="Formatted Markdown preview"></div>
     <div id="preview-code-frame" class="preview-code-frame wrap-on">
       <div id="preview-gutter" class="preview-gutter" aria-hidden="true"></div>
       <div class="preview-code-stack">
@@ -2420,6 +2424,7 @@
       </div>
     </div>
   </div>
+  <div id="preview-copy-status" role="status"></div>
 </aside>
 </div>
 <section id="remote-panel" hidden aria-labelledby="remote-title">

@@ -381,6 +381,7 @@ const filePreview=installFilePreviewPanel(document,{getFrame:visibleLiveFrame,ge
   historySurfaces:[{canvas:historyCanvas,hit:event=>inlineHistory.previewPoint(event)},
     {canvas:document.querySelector('#history-canvas'),hit:event=>history.previewPoint(event)}],
   inactiveSurface:{canvas:peerCanvas,hit:peerPreviewPoint,activate:selectPeer},
+  copyText:typeof invoke==='function'?text=>invoke('copy_terminal_text',{text}):null,
   openInVim:typeof openVim9Snapshot==='function'?openVim9Snapshot:null,
   restoreTerminalFocus:()=>{
     if(terminalPanel.hidden||input.disabled||restoringLocalLayout||ime.isComposing())return false;
