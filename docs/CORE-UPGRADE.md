@@ -1,5 +1,11 @@
 # Shared core upgrades
 
+## 6c1f792 · 2026-12-31
+
+The session, bridge and desktop use `6c1f7928df133afc2b342ca418326286ade2d6d0`.
+The shared parser preserves consecutive keycaps and their separators. The
+desktop, bridge and session use the same revision for input and rendering.
+
 ## 5271d1a · 2026-12-29
 
 The session, bridge and desktop use `5271d1a4016de264b0d998c164e2b954f6a144ab`. The native read-only viewer can wait up to six seconds for Codex to confirm the path and return to the focused reader. External viewers, editing and clipboard actions keep their original deadlines.
