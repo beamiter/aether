@@ -1,30 +1,127 @@
-/* Keep the query and filter controls visible as the results change. */
-#command-history[open] {display: flex; flex-direction: column;}
-#command-history-form {display: flex; align-items: end;}
-#command-history-form label {min-width: 0; flex-direction: column; align-items: stretch;}
-#command-history-form label:first-child {flex-basis: 100%;}
-#command-history-help {flex-basis: 100%; min-width: 0; color: var(--muted); font-size: .94em; overflow-wrap: anywhere;}
-#command-history-help summary {width: fit-content; color: var(--accent); cursor: pointer;}
+/* Anchor the search field while the result count changes. Only the list
+   and the full-text preview should usually need to scroll. */
+#command-history {
+  container: history / inline-size;
+  top: min(5vh, 40px);
+  margin: 0 auto;
+  padding: 16px 18px;
+  width: min(58rem, 960px, 100vw - 24px);
+  max-width: none;
+  max-height: 90vh;
+}
+#command-history[open], #command-history-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+#command-history-form {margin: 0; min-height: 0; gap: 10px;}
+#command-history-form > :not(ul, section) {flex: none;}
+#command-history-form :is(header, footer), #command-history-title, #command-history-copy, #command-history-copy-directory, #command-history-back {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+#command-history-title {margin: 0 auto 0 0;}
+#command-history-title .ui-icon {width: 1.15em; height: 1.15em; color: var(--accent);}
+#command-history-form header button:not(#command-history-back), #command-history-prev, #command-history-next {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+}
+#command-history-form header button:not(:hover) {color: var(--muted); border-color: transparent; background: transparent;}
+.history-search {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 6.8rem;
+  align-items: start;
+}
+.history-search label {grid-area: 1 / 1; position: relative; z-index: 1;}
+.history-search label .ui-icon {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+#command-history-query {width: 100%; min-width: 0; padding-left: 32px; text-overflow: ellipsis;}
+#command-history-query[aria-invalid="true"] {border-color: var(--warning);}
+#command-history-help {grid-area: 1 / 1 / 2 / -1; min-width: 0; color: var(--muted); font-size: .94rem;}
+#command-history-help summary {width: fit-content; margin-left: auto; padding-block: 8px; color: var(--accent); cursor: pointer;}
+#command-history-help > div {
+  margin-top: 6px;
+  max-height: min(16rem, 22vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  padding: 0 10px;
+}
 #command-history-help p {margin: 6px 0;}
 #command-history-help code {color: var(--ui-text); user-select: text;}
-#command-history-query[aria-invalid="true"] {border-color: var(--warning);}
-#command-history-query, #command-history-cwd, #command-history-outcome {
-  min-width: 0;
-  max-width: 100%;
-  text-overflow: ellipsis;
+.history-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 11rem auto auto auto;
+  gap: 7px;
 }
+.history-filters select {min-width: 0; text-overflow: ellipsis;}
+#command-history-here span + span {display: none;}
 #command-history-form button[aria-pressed="true"] {
   background: var(--accent-mid);
   border-color: var(--accent-border);
   color: var(--accent);
 }
-#command-history-status, #workflow-status {
-  overflow-wrap: anywhere;
+.history-info {
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
   color: var(--muted);
-  margin: 10px 0 0;
-  font-size: .94em;
+  font-size: .92rem;
 }
-#command-history-results {min-height: min(8rem, 26vh); overscroll-behavior: contain;}
+#command-history-status {margin: 0; overflow-wrap: anywhere;}
+.history-info span {white-space: nowrap;}
+#command-history-form:has(#command-history-preview:not([hidden])) .history-list-keys,
+#command-history-form:has(#command-history-preview[hidden]) .history-preview-keys,
+#command-history-form:has(button[type=submit]:disabled) .history-info span {display: none;}
+#command-history-form footer {padding-top: 10px; border-top: 1px solid var(--border);}
+/* Back replaces the title, away from command rows. A second click at
+   the same location must not insert the command underneath the preview. */
+#command-history-back {margin-right: auto;}
+#command-history-form:has(#command-history-preview[hidden]) :is(#command-history-back, #command-history-copy),
+#command-history-form:has(#command-history-preview:not([hidden])) #command-history-title {display: none;}
+#command-history-copy, #command-history-form:has(#command-history-preview[hidden]) #command-history-copy-directory {margin-left: auto;}
+#command-history-form button[type=submit]:enabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+#command-history-form button[type=submit]:enabled:hover {background: var(--accent-2);}
+#command-history-results {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 55vh;
+  min-height: min(7rem, 23vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#command-history-results button {
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  padding: 8px 11px;
+  font-family: var(--terminal-font-family, ui-monospace, monospace);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--surface-input) 65%, transparent);
+  border-color: var(--border-subtle);
+}
+#command-history-results button:hover:enabled {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+#command-history-results span {color: var(--muted); font-size: 11.5px; padding-inline-start: 4px; overflow-wrap: anywhere; unicode-bidi: plaintext;}
+
 #command-history-results:empty {display: none;}
 #command-history-results li {display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 6px; margin: 0 3px 10px;}
 /* A page can contain 100 long, wrapped commands. Keep every native action
@@ -49,11 +146,12 @@
   color: var(--accent);
   font-family: inherit;
 }
-#command-history-preview {display: flex; flex-direction: column; min-height: min(10rem, 34vh); margin-top: 10px; gap: 8px;}
-#command-history-preview > div:first-child {display: flex; flex-wrap: wrap; gap: 6px;}
+/* Keep the footer below the former Preview buttons, even for a short
+   command. A second click must never land on Insert. */
+#command-history-preview {display: flex; flex-direction: column; height: 55vh; min-height: min(5rem, 20vh);}
 #command-history-detail {
+  flex: 1;
   overflow: auto;
-  max-height: 50vh;
   overscroll-behavior: contain;
   padding: 10px;
   background: var(--surface-input);
@@ -93,6 +191,8 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+#workflow-status {overflow-wrap: anywhere; color: var(--muted); margin: 10px 0 0; font-size: .94em;}
 
 /* Browsing workflows must not resize the PTY under the form. The command
    title and argument list scroll independently of the insertion controls. */
@@ -167,20 +267,40 @@
   #workflow-picker {margin: 4px; padding: 8px;}
   #workflow-picker > .workflow-controls label {flex-direction: column; align-items: stretch;}
 }
-@media (max-width: 38rem) {
-  #command-history[open] {padding: 12px;}
-  #command-history-form button {padding: 6px 8px;}
-}
-@media (max-width: 480px), (max-height: 520px) {
-  #command-history[open] {padding: 10px; max-height: 96vh;}
-  #command-history-title {margin-bottom: 6px; padding-bottom: 4px;}
-  #command-history-form {gap: 5px;}
-  #command-history-form label {gap: 2px; flex-basis: 45%;}
-  #command-history-form :is(input, select, button) {padding: 4px 6px;}
-  #command-history-status, #command-history-results {margin-top: 5px;}
+@media (max-width: 620px), (max-height: 560px) {
+  #command-history {top: 2vh; padding: 10px; max-height: 96vh;}
+  #command-history-form {gap: 6px;}
+  #command-history-form footer {padding-top: 6px;}
+  .history-filters {gap: 5px;}
+  #command-history-form :is(input, select, button) {padding-block: 5px;}
   #command-history-results {min-height: min(5rem, 20vh);}
 }
-@media (min-width: 500px) and (max-height: 400px) {
-  #command-history-form label, #command-history-form label:first-child {flex-basis: 25%;}
-  #command-history-form label:first-child {flex-grow: 2;}
+@container history (width < 46rem) {
+  .history-info span {display: none;}
+  .history-filters {grid-template-columns: minmax(0, 1fr) 10rem auto auto auto;}
+  .history-filters button {padding-inline: 7px;}
+  #command-history-here span:first-child {display: none;}
+  #command-history-here span + span {display: inline;}
+}
+@container history (width < 36rem) {
+  .history-filters {grid-template-columns: repeat(6, minmax(0,1fr));}
+  .history-filters select {grid-column: span 3;}
+  .history-filters button {grid-column: span 2;}
+  #command-history-form footer {gap: 5px;}
+  #command-history-form button[type=submit] span, #command-history-copy span, #command-history-copy-directory span {display: none;}
+  #command-history-results button {padding: 6px;}
+  #command-history-form .history-info {font-size: .86rem;}
+}
+@container history (width < 25rem) {
+  #command-history-title .ui-icon {display: none;}
+  #command-history-title {font-size: 1rem;}
+  #command-history-back, #command-history-copy, #command-history-copy-directory {padding-inline: 7px;}
+  .history-filters select {padding-left: 5px; font-size: .9rem;}
+  .history-search {grid-template-columns: minmax(0, 1fr) 3.7rem;}
+  #command-history-help summary {text-transform: capitalize;}
+  #command-history-help summary span {display: none;}
+  #command-history-help > div {max-height: 14vh;}
+  #command-history-form:has(#command-history-help[open]) {gap: 4px;}
+  #command-history-form:has(#command-history-help[open]) :is(#command-history-results, #command-history-preview) {min-height: calc(2.5rem + 17px);}
+  #command-history-form .history-info {line-height: 1.3;}
 }

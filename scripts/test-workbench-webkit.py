@@ -129,7 +129,20 @@ def exercise_commands(driver):
     check(driver, """
         document.activeElement === document.querySelector('#command-history-results li:last-child button')
     """, "Ctrl+End did not reach the last command")
-    driver.type("#command-history-results button:first-child:focus", "\ue009f\ue000")
+    # A trip through the filters must retain the last record. Previously
+    # Tab from Reset highlighted the first command and redirected Enter.
+    driver.keys("\ue008", "\ue004")  # Shift+Tab
+    check(driver, "document.activeElement.id === 'command-history-reset'",
+          "history Tab navigation visited an unselected command")
+    driver.keys("\ue004")  # Tab
+    check(driver, """
+        document.activeElement === document.querySelector('#command-history-results li:last-child button')
+    """, "Tab changed the selected history record")
+    driver.keys("\ue004")
+    check(driver, """
+        document.activeElement === document.querySelector('#command-history-results li:last-child .history-preview')
+    """, "Tab skipped the selected history preview")
+    driver.type("#command-history-results .history-preview:focus", "\ue009f\ue000")
     check(driver, "document.activeElement.id === 'command-history-query'", "Ctrl+F did not return to search")
     driver.type("#command-history-query", "cmd:result-3 exit:0 -is:failed")
     check(driver, """

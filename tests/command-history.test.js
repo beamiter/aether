@@ -255,6 +255,161 @@ test('history pages by visible height and Ctrl+F selects the filter without losi
   assert.equal(h.insertions.length, 0);
 });
 
+test('Tab enters history on the chosen command and its preview without traversing the other rows', async () => {
+  const h = setup(async () => history(pageRows(105)));
+  h.picker.open(); await tick();
+  const results = h.control('results');
+  const stops = () => results.children.flatMap(({children: [button, , inspect]}) =>
+    [button, inspect].filter(control => control.tabIndex === 0));
+  const pair = i => [results.children[i].children[0], results.children[i].children[2]];
+  assert.deepEqual(stops(), pair(0));
+  h.key('End', ctrl);
+  h.key('f', ctrl);
+  assert.deepEqual(stops(), pair(99));
+  pair(99)[1].focus();
+  h.key('ArrowUp');
+  assert.equal(h.focused(), pair(98)[1]);
+  assert.deepEqual(stops(), pair(98));
+  h.key('PageDown', {altKey:true});
+  assert.equal(h.focused(), pair(0)[1]);
+  assert.deepEqual(stops(), pair(0));
+  h.key('f', ctrl);
+  search(h, 'echo 99');
+  assert.deepEqual(stops(), pair(0));
+  assert.equal(stops()[0].textContent, 'echo 99');
+  assert.deepEqual(h.insertions, []);
+});
+
+test('history cycles Tab within the available controls when loading, browsing and filtering', async () => {
+  let receive;
+  const h = setup(() => new Promise(resolve => { receive = resolve; }));
+  const first = h.control('retry'), last = h.control('form button[type="submit"]');
+  const close = h.control('close'), reset = h.control('reset');
+  h.picker.open(); await tick();
+  close.focus();
+  assert(h.key('Tab', {shiftKey:true}));
+  assert.equal(h.focused(), reset);
+  assert(h.key('Tab'));
+  assert.equal(h.focused(), close);
+  receive(history()); await tick();
+  first.focus();
+  assert(h.key('ISO_Left_Tab'));
+  assert.equal(h.focused(), last);
+  for (const flags of [{ctrlKey:true}, {metaKey:true}, {altKey:true}, {isComposing:true}, {keyCode:229}])
+    assert(!h.key('Tab', flags));
+  assert(h.key('Tab'));
+  assert.equal(h.focused(), first);
+  assert(!h.key('Tab'), 'native order between controls');
+  assert(h.key('F4'));
+  const back = h.control('back');
+  back.focus();
+  assert(h.key('Tab', {shiftKey:true}));
+  assert.equal(h.focused(), last);
+  assert(h.key('Tab'));
+  assert.equal(h.focused(), back);
+  h.key('f', ctrl);
+  search(h, 'no results');
+  reset.focus();
+  assert(h.key('Unidentified', {code:'Tab'}));
+  assert.equal(h.focused(), first);
+  assert.deepEqual(h.insertions, []);
+});
+
+test('held Escape cannot dismiss two layers or leak repeats to the shell', async () => {
+  const win = element();
+  const h = setup(async () => history(), {defaultView:win});
+  h.picker.open(); await tick();
+  h.key('F4');
+  const repeat = () => {
+    const event = {key:'Escape', code:'Escape', repeat:true,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }};
+    h.handlers.keydown(event);
+    return event.prevented && event.stopped;
+  };
+  const release = () => h.handlers.keyup({key:'Escape', code:'Escape'});
+  assert(h.key('Escape', {code:'Escape'}));
+  assert(h.control('preview').hidden && h.control('').open);
+  assert(repeat());
+  release();
+  assert(!repeat());
+  h.key('Escape', {code:'Escape'});
+  h.control('close').handlers.click();
+  assert(repeat());
+  win.handlers.blur();
+  assert(!repeat(), 'lost keyup in another window must not suppress future input');
+  assert.deepEqual(h.insertions, []);
+});
+
+test('Escape unwinds the preview before filter tips and never clears the search during preedit', async () => {
+  const h = setup(async () => history());
+  const help = h.control('help'), tips = h.control('help summary'), query = h.control('query');
+  const instructions = h.control('help > div');
+  help.contains = target => target === instructions;
+  help.querySelector = selector => selector === 'summary' ? tips : null;
+  h.picker.open('printf'); await tick();
+  help.open = true;
+  h.key('F4');
+  assert(h.key('Escape'));
+  assert(help.open);
+  assert(h.control('preview').hidden);
+  assert(h.key('Escape'));
+  assert(!help.open);
+  assert.equal(h.focused(), h.control('results').children[0].children[0]);
+  assert.equal(query.value, 'printf');
+  help.open = true;
+  query.focus();
+  query.handlers.compositionstart();
+  const cancel = () => {
+    const event = new Event('cancel', {cancelable:true});
+    h.control('').handlers.cancel(event);
+    return event.defaultPrevented;
+  };
+  assert(cancel());
+  assert(help.open);
+  query.handlers.compositionend({data:'中'});
+  instructions.focus();
+  assert(cancel());
+  assert(!help.open);
+  assert.equal(h.focused(), tips);
+  assert.equal(query.value, 'printf');
+  help.open = true;
+  h.control('close').handlers.click();
+  h.picker.open(); await tick();
+  assert(!help.open);
+  assert.deepEqual(h.insertions, []);
+});
+
+test('history resizing follows the focused action unless the reader scrolled away', async () => {
+  const h = setup(async () => history(), {defaultView: {
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(node) { node.resize = this.callback; }
+    },
+  }});
+  h.picker.open(); await tick();
+  const results = h.control('results');
+  const [button, , inspect] = results.children.at(-1).children;
+  const revealed = [];
+  for (const target of [button, inspect]) target.scrollIntoView = () => revealed.push(target);
+  h.key('End', ctrl);
+  results.resize();
+  inspect.focus();
+  results.resize();
+  assert.deepEqual(revealed, [button, inspect]);
+  results.getBoundingClientRect = () => ({top:0, bottom:100});
+  inspect.getBoundingClientRect = () => ({top:160, bottom:200});
+  results.handlers.scroll();
+  results.resize();
+  assert.equal(revealed.length, 2);
+  assert.equal(h.focused(), inspect);
+  h.key('f', ctrl);
+  results.resize();
+  assert.equal(revealed.length, 2);
+  h.rotate();
+  results.resize();
+  assert.equal(revealed.length, 2);
+});
+
 test('history keeps a wrapped selection visible after layout without taking over manual scrolling', async () => {
   const frames = new Map();
   let serial = 0;
@@ -836,6 +991,58 @@ test('an empty GTK end followed by a composing insert or focus loss cannot leave
   assert.equal(h.insertions.length, 0);
 });
 
+test('holding Enter through the GTK preedit fallback cannot submit a newly enabled form', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  for (const code of ['Enter', 'NumpadEnter']) {
+    const h = setup(async () => history());
+    h.picker.open(); await tick();
+    const query = h.control('query'), submit = h.control('form button[type="submit"]');
+    query.handlers.compositionstart();
+    query.handlers.compositionend({data:''});
+    // IMEs can consume the first keydown entirely or report Process/229.
+    if (code === 'Enter') assert(!h.key('Enter', {code}));
+    assert(submit.disabled);
+    t.mock.timers.tick(180);
+    assert(!submit.disabled);
+    assert(h.key('Enter', {code, repeat:true}), 'repeated native activation must be prevented');
+    assert.deepEqual(h.insertions, []);
+    h.handlers.keyup({key:'Enter', code});
+    assert(!h.key('Enter', {code}), 'a new press can submit');
+    h.control('form').handlers.submit({preventDefault() {}});
+    await tick();
+    assert.equal(h.insertions.length, 1);
+    assert.equal(h.insertions[0].selection.recordId, row.id);
+  }
+});
+
+test('releasing Shift during IME cannot turn a held Enter into a fresh history submission', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = setup(async () => history());
+  h.picker.open(); await tick();
+  const query = h.control('query'), submit = h.control('form button[type="submit"]');
+  const capture = (extra = {}) => {
+    const event = {key:'Enter', code:'Enter', target:query, repeat:false, ...extra,
+      preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.stopped = true; }};
+    h.handlers.keydown(event);
+    return event;
+  };
+  query.handlers.compositionstart();
+  const first = capture({shiftKey:true, isComposing:true});
+  h.control('').handlers.keydown(first);
+  assert(!first.defaultPrevented, 'the IME owns the initial key press');
+  h.handlers.keyup({key:'Shift', code:'ShiftLeft', isComposing:true});
+  query.handlers.compositionend({data:''});
+  assert(submit.disabled);
+  t.mock.timers.tick(180);
+  assert(!submit.disabled);
+  // WebKitGTK can reset repeat after the modifier is released.
+  const held = capture();
+  assert(held.defaultPrevented && held.stopped, 'capture must block the held physical Enter');
+  h.handlers.keyup({key:'Enter', code:'Enter'});
+  const fresh = capture();
+  assert(!fresh.defaultPrevented && !fresh.stopped, 'release restores the next independent press');
+});
+
 test('preview shows the native command and directory intact and copy never inserts or submits', async () => {
   const command = '  printf ' + '🧪文'.repeat(480) + ' <b>tail</b>  ';
   const cwd = '/' + 'Long path/'.repeat(75) + '目录';
@@ -1012,6 +1219,10 @@ test('history filters preserve the focused action and an in-flight insert cannot
   h.focused().handlers.click();
   assert.equal(h.control('text').textContent, 'echo 3');
   assert(h.key('Enter'));
+  assert(h.key('Tab'));
+  assert.equal(h.focused(), h.control('back'));
+  assert(h.key('Tab', {shiftKey:true}));
+  assert.equal(h.focused(), h.control('detail'));
   assert(h.key('Escape'));
   assert.equal(h.focused(), query);
   rejectInsert(new Error('insert failed')); await tick();

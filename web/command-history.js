@@ -1,6 +1,7 @@
 import {commandOutcome} from './command-outcome.js';
 import {pageIndex} from './list-page.js';
 import {bindFilterInput} from './filter-input.js';
+import {createHeldKeys} from './shortcut-settings.js';
 // History records stay owned by the native catalog. Only its opaque row ID is
 // sent back for insertion, and the original attachment/prompt must still match.
 function matchRank(text, needle) {
@@ -142,6 +143,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   const dialog = document.querySelector('#command-history');
   const form = document.querySelector('#command-history-form');
   const query = document.querySelector('#command-history-query');
+  const help = document.querySelector('#command-history-help');
   const cwd = document.querySelector('#command-history-cwd');
   const outcome = document.querySelector('#command-history-outcome');
   const here = document.querySelector('#command-history-here');
@@ -157,13 +159,14 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   const copyButton = document.querySelector('#command-history-copy');
   const copyDirectoryButton = document.querySelector('#command-history-copy-directory');
   const retry = document.querySelector('#command-history-retry');
+  const dismiss = document.querySelector('#command-history-close');
   const previousPage = document.querySelector('#command-history-prev');
   const nextPage = document.querySelector('#command-history-next');
   const status = document.querySelector('#command-history-status');
   const date = new Intl.DateTimeFormat(undefined, {dateStyle: 'short', timeStyle: 'medium'});
-  const heldEnter = new Set();
+  const heldActions = createHeldKeys();
   const heldDirectory = new Set();
-  const directoryKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key.toLowerCase();
+  const physicalKey = event => event.code && event.code !== 'Unidentified' ? event.code : event.key.toLowerCase();
   const win = document.defaultView;
   let revealFrame = null;
   let active = null, openChain = Promise.resolve();
@@ -253,12 +256,20 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     return view.matches.rows;
   }
 
+  // Entering the list by Tab must preserve the command the user chose.
+  // Both actions stay reachable, with ↑/↓ moving in the same column.
+  function markCurrent(entry, selected) {
+    if (!entry) return;
+    entry.button.tabIndex = entry.inspect.tabIndex = selected ? 0 : -1;
+    entry.button.setAttribute('aria-current', String(selected));
+  }
+
   function select(view, entry) {
     if (view.selected === entry) return;
-    view.selected?.button.setAttribute('aria-current', 'false');
+    markCurrent(view.selected, false);
     view.selected = entry;
     copyDirectoryButton.disabled = Boolean(view.copying) || !directoryText(view, view.preview ?? entry);
-    entry?.button.setAttribute('aria-current', 'true');
+    markCurrent(entry, true);
   }
 
   function cancelReveal() {
@@ -285,6 +296,32 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
         else if (row.bottom > box.bottom) results.scrollTop += row.bottom - box.bottom;
       });
     });
+  }
+
+  // The rows above a focused command rewrap as the window narrows.
+  // Preserve a reader's manual scroll when they left the command behind.
+  const Observe = win?.ResizeObserver;
+  if (Observe) {
+    let width, height;
+    const focusedAction = () => {
+      const entry = active?.selected;
+      if (entry && (document.activeElement === entry.button || document.activeElement === entry.inspect))
+        return document.activeElement;
+    };
+    results.addEventListener('scroll', () => {
+      const action = focusedAction();
+      if (!action || width !== results.clientWidth || height !== results.clientHeight) return;
+      const row = action.getBoundingClientRect(), box = results.getBoundingClientRect();
+      active.follow = row.top < box.bottom && row.bottom > box.top;
+    });
+    new Observe(() => {
+      width = results.clientWidth;
+      height = results.clientHeight;
+      const action = focusedAction();
+      if (!action || !active.follow || active.preview || !available(active, active.selected)) return;
+      action.scrollIntoView({block:'nearest'});
+      settleSelection(active);
+    }).observe(results);
   }
 
   function hidePreview() {
@@ -322,6 +359,12 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     render(active);
     const button = active.selected?.button;
     (button && !button.disabled ? button : query).focus();
+  }
+
+  function dismissLayer() {
+    if (active?.preview) return returnToList();
+    if (help.contains(document.activeElement)) help.querySelector('summary').focus();
+    help.open = false;
   }
 
   function directoryText(view, entry) {
@@ -370,6 +413,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     const button = document.createElement('button');
     const inspect = document.createElement('button');
     const entry = {item, button, row, inspect};
+    markCurrent(entry, false);
     button.type = 'button';
     button.textContent = preview(row.command, 1024);
     const highlight = () => {
@@ -379,6 +423,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       if (entry !== view.selected && status.textContent !== view.listStatus)
         status.textContent = view.listStatus;
       view.preferred = row.id;
+      view.follow = true;
       select(view, entry);
       settleSelection(view);
     };
@@ -456,7 +501,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       if (!busy) status.textContent = [
         ...(view.error ? [view.error] : []),
         'Command ' + (start + view.entries.indexOf(view.preview) + 1) + ' of ' + count,
-        view.preview.summary, 'Ctrl+P / Ctrl+N to browse this page · Enter to insert for review.',
+        view.preview.summary,
       ].join(' · ');
       return;
     }
@@ -473,7 +518,6 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
         start ? `Showing ${start + 1}–${start + rows.length}.` : `Showing the first ${pageSize}.`,
         `Page ${view.page + 1} of ${Math.ceil(count / pageSize)}.`,
       ] : []),
-      ...(count ? ['↑ ↓ to browse · F4 to preview · Enter to insert for review.'] : []),
       ...view.diagnostics,
     ].join(' ');
     view.listStatus = status.textContent;
@@ -594,6 +638,7 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     cancelReveal();
     input.reset();
     active = {...next, openedAt:Date.now(), cwd: directory, rows: [], entries: [], diagnostics: [], unique: false};
+    help.open = false;
     query.value = initialQuery; cwd.value = ''; outcome.value = 'all';
     directories(active);
     if (!dialog.open) dialog.showModal();
@@ -623,12 +668,13 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
   }
 
   toggle.addEventListener('click', () => open());
-  document.querySelector('#command-history-close').addEventListener('click', () => close(true));
+  dismiss.addEventListener('click', () => close(true));
   dialog.addEventListener('close', () => { if (!dialog.open) retire(); });
   dialog.addEventListener('cancel', event => {
-    if (!active?.preview) return retire();
+    if (input.composing) return event.preventDefault();
+    if (!active?.preview && !help.open) return retire();
     event.preventDefault();
-    returnToList();
+    dismissLayer();
   });
   back.addEventListener('click', returnToList);
   copyButton.addEventListener('click', copyCommand);
@@ -647,18 +693,46 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     render(active);
   });
   query.addEventListener('blur', cancelMoves);
-  win?.addEventListener?.('blur', cancelMoves);
+  win?.addEventListener?.('blur', () => {
+    cancelMoves();
+    // The physical release can belong to another window.
+    heldActions.clear();
+    heldDirectory.clear();
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (active) recall(active, active.selected);
   });
   dialog.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) heldEnter.add(event.code);
-    if (!active || input.composing || !current(active)) return;
+    if (!active || !current(active)) return;
+    if (input.composing || event.isComposing || event.keyCode === 229) {
+      heldActions.holdComposition(event);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      heldActions.hold(event);
+      // An IME can consume the initial keydown. A repeat delivered after
+      // preedit settles must not activate the now-enabled form or dismiss it.
+      if (event.repeat) return event.preventDefault();
+    }
+    const reverseTab = event.key === 'ISO_Left_Tab' || event.key === 'ISOLeftTab';
+    if ((event.key === 'Tab' || event.code === 'Tab' || reverseTab) && !event.ctrlKey && !event.altKey &&
+        eligibleKey(event, !!event.shiftKey)) {
+      // Only wrap at the boundaries. While busy, the footer and Reload
+      // are disabled, but the preview region remains keyboard-scrollable.
+      const first = active.preview ? back : retry.disabled ? dismiss : retry;
+      const last = submit.disabled ? (active.preview ? detail : reset) : submit;
+      const reverse = event.shiftKey || reverseTab;
+      if (event.target === (reverse ? first : last)) {
+        event.preventDefault();
+        (reverse ? last : first).focus();
+      }
+      return;
+    }
     if (eligibleKey(event) && event.altKey && !event.ctrlKey && event.key.toLowerCase() === 'd') {
       event.preventDefault();
-      if (!event.repeat && !heldDirectory.has(directoryKey(event))) {
-        heldDirectory.add(directoryKey(event));
+      if (!event.repeat && !heldDirectory.has(physicalKey(event))) {
+        heldDirectory.add(physicalKey(event));
         void copyDirectory();
       }
       return;
@@ -683,10 +757,10 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       return;
     }
     // Repeated native cancel events may not be cancelable in Chromium.
-    // Consume Escape here so one press only leaves the detail view.
-    if (!event.ctrlKey && key === 'escape' && active.preview) {
+    // Consume Escape here so one press only closes the innermost layer.
+    if (!event.ctrlKey && key === 'escape' && (active.preview || help.open)) {
       event.preventDefault();
-      if (!event.repeat) returnToList();
+      if (!event.repeat) dismissLayer();
       return;
     }
     if (active.inserting) return;
@@ -735,17 +809,14 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
     moveRecallFocus(event, query, active.entries.map(entry => entry[control]), active.selected?.[control], pageMove);
   });
   document.addEventListener('keydown', event => {
-    if (heldDirectory.has(directoryKey(event)) && (!dialog.open || event.repeat || !event.altKey)) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      return;
-    }
-    if (event.key === 'Enter' && heldEnter.has(event.code) && (!dialog.open || event.repeat)) {
+    if (heldActions.blocks(event, !dialog.open) ||
+        (heldDirectory.size && heldDirectory.has(physicalKey(event)) && (!dialog.open || event.repeat || !event.altKey))) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);
   document.addEventListener('keyup', event => {
-    if (event.key === 'Enter') heldEnter.delete(event.code);
-    heldDirectory.delete(directoryKey(event));
+    heldActions.release(event);
+    if (heldDirectory.size) heldDirectory.delete(physicalKey(event));
   }, true);
 
   return {

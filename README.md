@@ -185,9 +185,11 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 In **Find tab** (`Ctrl+Shift+L`), choose **Panes** to search individual
 terminals across all tabs. With one split tab, the picker opens in **Panes**.
 Use the arrow keys to highlight a result. `Tab` moves focus directly to
-that result and `Enter` activates it. `Ctrl+Tab` switches between **Tabs**
-and **Panes** while keeping the query. The picker keeps the same terminal
-highlighted where possible, then looks for a match in the same tab.
+that result and `Enter` activates it. If the selected terminal closes or
+becomes unavailable, choose again with ↑, ↓ or Tab before pressing Enter.
+`Ctrl+Tab` switches between **Tabs** and **Panes** while keeping the query.
+The picker keeps the same terminal highlighted where possible, then looks
+for a match in the same tab.
 `Ctrl+F` selects the query for editing. The command palette
 also offers **Find terminal pane** (`session:find_pane` in shortcut settings).
 
@@ -1218,10 +1220,12 @@ is selected by default. Clear it too to disable both companions.
 
 One window-local companion uses spare space beside or below the welcome card,
 then below the transcript. When space is tight or in Shell view, it appears
-as a compact glyph in the status bar. Ordinary typing holds the current pose
-still. When space opens up again, it waits a quarter of a second before
-expanding. It steps aside for text selection, input method composition,
-full-screen applications, private tabs and remote sessions.
+as a compact glyph in the status bar. Ordinary typing and short clicks on
+terminal output hold the current pose still. Dragging or holding the mouse
+button down moves the companion out of the way. When space opens up again,
+it waits a quarter of a second before expanding. It steps aside for text
+selection, input method composition, full-screen applications, private tabs
+and remote sessions.
 
 If the desktop launcher forces Shared Eva on, run `EVA_COMPANION_MODE=off aether`
 to use the local companion for that launch. Reinstalling with
@@ -2797,7 +2801,10 @@ Press `Ctrl+D` to toggle the current directory,
 `Ctrl+O` to cycle outcomes and `Ctrl+U` to keep the newest matching occurrence
 per command and directory. `Ctrl+F` selects the query for editing.
 Use `Ctrl+N`, `Ctrl+P`, Page Up, Page Down or `Ctrl+Home` and `Ctrl+End`
-in history or workflow results.
+in history or workflow results. In command history, Tab visits the selected
+command and its **Preview** button. Use ↑ or ↓ to move between commands
+while keeping the same action focused. Open **Filter tips** for examples
+and press Esc to collapse them.
 
 Combine fuzzy text with up to 16 filters. For example,
 `cmd:git dir:"/work/Client A" -exit:0` finds Git commands with a nonzero
