@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {freeTranscriptSpace} from '../web/organism.js';
+import {freeTranscriptSpace, installOrganism} from '../web/organism.js';
 
 test('expanded poses require measured, wholly unoccupied space inside the transcript', () => {
   const box = (bottom, hidden=false) => ({hidden, getBoundingClientRect:()=>({bottom})});
@@ -41,4 +41,190 @@ test('an empty startup transcript can use the corner beside or below the welcome
   list.children=[];
   list.scrollHeight=15;
   assert.equal(room(),false);
+});
+
+async function companion(t, expanded = true) {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const tick = ms => {now += ms;t.mock.timers.tick(ms);return flush();};
+  const nodes = new Map(), requests = [], watchers = new Map();
+  const handlers = {};
+  const win = {
+    addEventListener() {}, getComputedStyle:()=>({fontSize:'18px'}),
+    ResizeObserver:class {observe() {} disconnect() {}},
+    MutationObserver:class {
+      constructor(callback) {this.callback = callback;}
+      observe(node,options) {if (options.attributeFilter.includes('hidden')) watchers.set(node,this.callback);}
+      disconnect() {watchers.clear();}
+    },
+  };
+  function find(selector) {
+    if (selector.startsWith('dialog[')) return null;
+    if (!nodes.has(selector)) {
+      const attrs = new Map();
+      nodes.set(selector, {
+        hidden:selector.startsWith('#organism-'), children:[], querySelector:find,
+        getBoundingClientRect:()=>({top:0,bottom:300,width:500}),
+        getAttribute:key=>attrs.get(key), setAttribute:(key,value)=>attrs.set(key,value),
+        addEventListener(name, handler) {this[name] = handler;},
+        contains:node=>node===list, focus() {}, showModal() {this.open = true;},
+      });
+    }
+    return nodes.get(selector);
+  }
+  const list = find('#command-block-list');
+  const state = {owner:{epoch:1}, busy:false, selected:false};
+  const document = {
+    defaultView:win, querySelector:find, querySelectorAll:()=>[], hasFocus:()=>true,
+    getSelection:()=>({isCollapsed:!state.selected}),
+    addEventListener(name, handler) {handlers[name] = handler;},
+  };
+  const organism = installOrganism(document, {
+    getOwner:()=>state.owner, protectedInput:()=>state.busy,
+    async invoke(name,{request}) {
+      assert.equal(name,'organism_event');
+      if (request.action === 'configure' || !request.owner) return null;
+      requests.push(request);
+      const pose = 'frame '+requests.length;
+      await state.hold;
+      return {pose, label:'Relaxing', explanation:'Idle', motion:'Static', expanded:request.room, wake_ms:null};
+    },
+  });
+  organism.configure({enabled:true, expanded, care:false});
+  await flush();
+  const fire = type => handlers[type]({type,isTrusted:true});
+  const panelVisible = (id,visible) => {
+    const target = find(id);
+    state.busy = visible;
+    target.setAttribute('hidden',visible ? null : '');
+    watchers.get(target)([{target,attributeName:'hidden',oldValue:visible ? '' : null}]);
+  };
+  return {full:find('#organism-full'),compact:find('#organism-compact'),requests,fire,flush,tick,state,list,find,
+    panelVisible,selectionChanged:organism.selectionChanged};
+}
+
+for (const expanded of [true,false]) test('typing freezes the visible '+(expanded?'body':'glyph')+' even across delayed replies',async t=>{
+  const {full,compact,fire,flush,tick,state,requests,find} = await companion(t,expanded);
+  const pose = expanded ? full : compact;
+  assert.equal(pose.hidden,false);
+  assert.equal(pose.getAttribute('aria-description'),'Relaxing\nIdle');
+  assert.equal(pose.title,undefined);
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  fire('selectionchange');
+  fire('keydown');
+  pending.resolve();
+  await flush();
+  assert.equal(pose.hidden,false);
+  assert.equal(pose.textContent,'frame 1');
+  await tick(600);
+  fire('keydown');
+  fire('selectionchange');
+  await tick(600);
+  assert.equal(pose.hidden,false);
+  assert.equal(pose.textContent,'frame 1');
+  await tick(150);
+  assert.equal(pose.textContent,'frame 3');
+  assert.equal(requests.at(-1).input,true);
+  assert.equal(full.hidden,!expanded);
+  assert.equal(compact.hidden,expanded);
+  pose.click();
+  assert.equal(find('#organism-inspector').open,true);
+  assert.equal(find('#organism-description').textContent,'Idle');
+});
+
+test('a static companion retreats for IME and selection and cannot return to a private owner',async t=>{
+  const {full,compact,fire,flush,tick,state} = await companion(t);
+  state.busy = true;
+  fire('compositionstart');
+  assert(full.hidden && compact.hidden);
+  await tick(900);
+  assert(full.hidden && compact.hidden);
+  state.busy = false;
+  fire('compositionend');
+  await flush();
+  assert(!full.hidden);
+  state.selected = true;
+  fire('selectionchange');
+  assert(full.hidden && compact.hidden);
+  await flush();
+  state.selected = false;
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  fire('selectionchange');
+  state.owner = null;
+  fire('aether-tab-privacy-changed');
+  pending.resolve();
+  await tick(1000);
+  assert(full.hidden && compact.hidden);
+});
+
+test('occupied space is vacated immediately but brief gaps do not make a static companion jump back',async t=>{
+  const {list,full,compact,flush,tick,requests} = await companion(t);
+  const resize = async occupied => {
+    list.children = occupied ? [{getBoundingClientRect:()=>({bottom:295})}] : [];
+    list.scroll();
+    if (occupied) assert(full.hidden);
+    await flush();
+  };
+  assert(!full.hidden && compact.hidden);
+  await resize(true);
+  assert(full.hidden && !compact.hidden);
+  await resize(false);
+  await tick(200);
+  assert(full.hidden && !compact.hidden);
+  await resize(true);
+  await resize(false);
+  await tick(100);
+  assert(full.hidden && !compact.hidden);
+  await tick(160);
+  assert(!full.hidden && compact.hidden);
+  const count = requests.length;
+  await tick(10000);
+  assert.equal(requests.length,count,'static motion must become idle again');
+});
+
+test('a static pose returns after native paste review and command region selection without another keystroke',async t=>{
+  const {panelVisible,full,compact,flush} = await companion(t);
+  for (const panel of ['#paste-review','#block-region-controls']) {
+    panelVisible(panel,true);
+    assert(full.hidden && compact.hidden);
+    await flush();
+    panelVisible(panel,false);
+    await flush();
+    assert(!full.hidden && compact.hidden);
+  }
+});
+
+test('clearing a canvas selection wakes static motion without promoting a delayed, unseen body',async t=>{
+  const {selectionChanged,full,compact,flush,tick,state,list,requests} = await companion(t);
+  list.scrollTop = 1;
+  list.scroll();
+  await flush();
+  assert(full.hidden && !compact.hidden);
+  list.scrollTop = 0;
+  list.scroll();
+  await flush();
+  const pending = Promise.withResolvers();
+  state.hold = pending.promise;
+  await tick(260);
+  assert.equal(requests.at(-1).room,true);
+  state.busy = true;
+  selectionChanged();
+  assert(full.hidden && compact.hidden);
+  pending.resolve();
+  await flush();
+  assert(full.hidden && compact.hidden);
+  state.busy = false;
+  selectionChanged();
+  await flush();
+  assert(full.hidden && !compact.hidden);
+  await tick(260);
+  assert(!full.hidden && compact.hidden);
+  const count = requests.length;
+  selectionChanged();
+  await flush();
+  assert.equal(requests.length,count);
 });

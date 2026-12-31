@@ -1,4 +1,6 @@
 import {admittedRows, rowCell} from './channel-rows.js';
+import {rgbValue} from './cell-colors.js';
+import {modifierKey} from './terminal-keys.js';
 
 // The only terminal data sent to GTK is a normalized rectangle.
 export function evaPlayArea(bounds, width, height) {
@@ -11,20 +13,35 @@ export function evaPlayArea(bounds, width, height) {
 const rowEnds = new WeakMap();
 // Smallest portrait plus the native gutter, in logical pixels.
 const MIN_WIDTH = 96, MIN_HEIGHT = 66;
-function occupiedColumns(row) {
+// GTK rounds the edges inward before placing the portrait. At fractional
+// zoom a nominally 96px gap can contain only 95 whole pixels.
+const pixelSpan = (start, end) => Math.floor(end) - Math.ceil(start);
+const fits = box => pixelSpan(box.left, box.right) >= MIN_WIDTH &&
+  pixelSpan(box.top, box.bottom) >= MIN_HEIGHT;
+
+function occupiedColumns(row, paper) {
   // Admitted channel rows are immutable and usually shared between frames.
-  if (rowEnds.has(row)) return rowEnds.get(row);
+  const cached = rowEnds.get(row);
+  if (cached?.paper === paper) return cached.end;
   let end = row.length;
   if (!row.imageSlices?.length) {
-    while (end && rowCell(row, end - 1).text === ' ') end--;
+    while (end) {
+      const cell = rowCell(row, end - 1);
+      // Blank cells can still draw a background, decoration or the second
+      // half of a wide glyph. Never let the portrait cover those pixels.
+      if (cell.text !== ' ' || cell.width === 0 || cell.style || cell.underline ||
+          cell.hyperlink_id !== undefined ||
+          (cell.background !== undefined && rgbValue(cell.background) !== paper)) break;
+      end--;
+    }
   }
-  if (Object.isFrozen(row)) rowEnds.set(row, end);
+  if (Object.isFrozen(row)) rowEnds.set(row, {paper, end});
   return end;
 }
 
 // Choose the largest free bottom-right rectangle. This includes the space
 // beside short lines when the prompt has reached the last terminal row.
-export function freeGridBounds(frame, canvas, viewport) {
+export function freeGridBounds(frame, canvas, viewport, paper = 0x111820) {
   const rows = admittedRows(frame.rows);
   const {right, bottom} = viewport;
   if (!canvas.width || !canvas.height) return null;
@@ -36,13 +53,13 @@ export function freeGridBounds(frame, canvas, viewport) {
     if (y >= bottom) continue;
     if (y + line <= viewport.top) break;
     if (i < rows.length) {
-      const used = Math.max(occupiedColumns(rows[i]), frame.cursor_row === i ? frame.cursor_col + 1 : 0);
+      const used = Math.max(occupiedColumns(rows[i], paper), frame.cursor_row === i ? frame.cursor_col + 1 : 0);
       left = Math.max(left, canvas.left + used * column);
     }
-    if (right - left < MIN_WIDTH) break;
+    if (pixelSpan(left, right) < MIN_WIDTH) break;
     const top = Math.max(y, viewport.top);
     const size = (right - left) * (bottom - top);
-    if (bottom - top >= MIN_HEIGHT && size > area) {
+    if (pixelSpan(top, bottom) >= MIN_HEIGHT && size > area) {
       best = {left, top, right, bottom};
       area = size;
     }
@@ -58,7 +75,7 @@ export function freeWelcomeBounds({left, top, right, bottom}, card) {
     {left, top, right, bottom:card.top},
   ];
   const size = gap => (gap.right - gap.left) * (gap.bottom - gap.top);
-  return gaps.filter(gap => gap.right - gap.left >= MIN_WIDTH && gap.bottom - gap.top >= MIN_HEIGHT)
+  return gaps.filter(fits)
     .sort((a, b) => size(b) - size(a))[0] ?? null;
 }
 
@@ -68,7 +85,7 @@ export function freeTranscriptBounds(list) {
   return {left, top: last ? Math.max(top, last.getBoundingClientRect().bottom) : top, right, bottom};
 }
 
-export function observePlayArea(document, pane, viewport, invoke, terminalFrame) {
+export function observePlayArea(document, pane, viewport, invoke, terminalFrame, terminalPaper) {
   const win = document.defaultView;
   const byId = id => document.getElementById(id);
   const list = byId('command-block-list');
@@ -77,19 +94,56 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame)
   const tools = byId('command-block-tools');
   const show = byId('eva-show-body'), expand = byId('eva-expand'), follow = byId('eva-follow-mouse');
   let previous, scheduled, idleTimer, selecting = false;
+  let region, settleTimer;
+  function resetRegion() {
+    if (settleTimer != null) win.clearTimeout(settleTimer);
+    region = settleTimer = null;
+  }
+  // A single column of output can alternate the largest free rectangle
+  // between the side and the bottom of the terminal. Both share a corner.
+  // Retreat immediately into their intersection, then reclaim space once
+  // the new bounds settle. Never hold on to a previous frame or its cells.
+  function stableRegion(frame, box, candidate) {
+    const next = candidate && fits(candidate) ? candidate : null;
+    if (!region || region.session !== frame.session || region.epoch !== frame.epoch ||
+        region.right !== box.right || region.bottom !== box.bottom) {
+      resetRegion();
+      region = {session:frame.session, epoch:frame.epoch, right:box.right, bottom:box.bottom, next, visible:next};
+    } else if (region.next?.left !== next?.left || region.next?.top !== next?.top) {
+      if (settleTimer != null) win.clearTimeout(settleTimer);
+      settleTimer = null;
+      region.next = next;
+      const old = region.visible;
+      region.visible = old && next && {...next, left:Math.max(old.left, next.left), top:Math.max(old.top, next.top)};
+      if (next && (next.left !== region.visible?.left || next.top !== region.visible?.top)) {
+        settleTimer = win.setTimeout(() => { resetRegion(); schedule(); }, 360);
+      }
+    }
+    return region.visible;
+  }
   function bounds() {
-    if (!show.checked || document.hidden || selecting || idleTimer != null || pane.closest('[inert],[hidden]') ||
+    if (!show.checked || document.hidden || document.hasFocus?.() === false || selecting || idleTimer != null ||
+        pane.closest('[inert],[hidden]') ||
         document.querySelector('dialog[open]') || !document.getSelection().isCollapsed ||
-        (tools.open && tools.getClientRects().length) || pane.dataset.chatSurface === 'fullscreen') return null;
+        (tools.open && tools.getClientRects().length) || pane.dataset.chatSurface === 'fullscreen') {
+      resetRegion();
+      return null;
+    }
     const frame = terminalFrame();
-    if (frame?.screen !== 'primary') return null;
+    if (frame?.screen !== 'primary') {
+      resetRegion();
+      return null;
+    }
     if (pane.dataset.chatSurface === 'prompt') {
       if (welcome.getClientRects().length) {
+        resetRegion();
         return freeWelcomeBounds(welcome.getBoundingClientRect(), welcome.querySelector('.welcome-card').getBoundingClientRect());
       }
-      return freeTranscriptBounds(list);
+      const box = freeTranscriptBounds(list);
+      return stableRegion(frame, box, box);
     }
-    return freeGridBounds(frame, canvas.getBoundingClientRect(), viewport.getBoundingClientRect());
+    const box = viewport.getBoundingClientRect();
+    return stableRegion(frame, box, freeGridBounds(frame, canvas.getBoundingClientRect(), box, terminalPaper?.()));
   }
   function publish() {
     scheduled = null;
@@ -103,7 +157,18 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame)
   function schedule() {
     scheduled ??= win.requestAnimationFrame(publish);
   }
-  function retreat() {
+  function retreat(event) {
+    if (event?.type === 'keydown' && !event.isComposing && event.keyCode !== 229) {
+      if (modifierKey(event.key)) return;
+      // Plain edits only need a fresh clearance check. The next admitted
+      // frame will also schedule one when the shell echoes the edit.
+      if (!event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey &&
+          !event.getModifierState?.('AltGraph') &&
+          (/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]$/u.test(event.key) || (event.key === 'Backspace' && !event.shiftKey))) {
+        schedule();
+        return;
+      }
+    }
     win.clearTimeout(idleTimer);
     idleTimer = win.setTimeout(() => { idleTimer = null; schedule(); }, 1100);
     schedule();
@@ -128,6 +193,7 @@ export function observePlayArea(document, pane, viewport, invoke, terminalFrame)
   for (const name of ['pointerup','pointercancel','blur']) {
     win.addEventListener(name, () => { selecting = false; schedule(); }, true);
   }
+  win.addEventListener('focus', schedule);
   win.addEventListener('scroll', schedule, {capture:true, passive:true});
   win.addEventListener('resize', schedule);
   schedule();

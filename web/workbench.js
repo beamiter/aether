@@ -181,6 +181,8 @@ export function installWelcomeThemes(document, {read, write}) {
     paper = (r << 16) | (g << 8) | b;
     keep(!wallpaper.hidden);
   }
+  // Occupancy is based on the terminal palette even with wallpaper off.
+  setWallpaperPalette.terminalPaper = () => paper;
   setWallpaperPalette.toggleWallpaper = () => {
     restore();
     keep(wallpaper.hidden);

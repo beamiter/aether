@@ -29,7 +29,7 @@ export function shouldSendEva(event, sendMode = 'enter') {
 
 export function installEvaWorkCard(document, {
   invoke, Channel, getSelection, openTaskDraft, openTaskAttention, fallbackFocus, onAvailability,
-  terminalFrame, activateConversationPane, onReviewAvailability = () => {},
+  terminalFrame, terminalPaper, activateConversationPane, onReviewAvailability = () => {},
   readSendMode = () => null, writeSendMode = () => {},
 }) {
   const byId = id => document.getElementById(id);
@@ -512,7 +512,7 @@ export function installEvaWorkCard(document, {
     const previous = view;
     view = viewFromHost;
     if (view.available && terminalFrame && !layoutChanged) {
-      layoutChanged = observePlayArea(document, primaryPane, viewport, invoke, terminalFrame);
+      layoutChanged = observePlayArea(document, primaryPane, viewport, invoke, terminalFrame, terminalPaper);
     }
     toggle.title = view.resident_status || 'Ask Eva';
     label('eva-window-status', view.resident_status ?? '');

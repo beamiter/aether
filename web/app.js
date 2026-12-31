@@ -81,7 +81,10 @@ const status={get textContent(){return statusNode.textContent;},
 const invoke=globalThis.__TAURI__?.core?.invoke;
 const appearance=installAppearance(document,invoke,applyTerminalAppearance,
   message=>{status.textContent=message;},settings=>organism.configure(settings),
-  background=>workbench.setWallpaperPalette?.(background));
+  background=>{
+    workbench.setWallpaperPalette?.(background);
+    evaLayoutChanged();
+  });
 const open=document.querySelector('#open'),attach=document.querySelector('#attach'),detach=document.querySelector('#detach'),close=document.querySelector('#close'),input=document.querySelector('#input'),send=document.querySelector('#send');
 const openIntegrated=document.querySelector('#open-integrated');
 const sshForm=document.querySelector('#ssh-terminal-form'),sshHost=document.querySelector('#ssh-terminal-host'),openSsh=document.querySelector('#open-ssh');
@@ -319,9 +322,10 @@ const copySelection = document.querySelector('#copy-selection');
 // Dense SSH frames carry the live row boundaries and copy proofs used locally.
 const joinLiveWraps = frame => frame.session !== sshSession || frame.version === CHANNEL_DENSE_VERSION;
 let liveFramePaintDepth=0;
-let gridChanged=()=>{},evaLayoutChanged=()=>{};
+let gridChanged=()=>{},evaLayoutChanged=()=>{},organism=null;
 function terminalSelectionChanged(available) {
   evaLayoutChanged();
+  organism?.selectionChanged?.();
   if (copySelection) copySelection.disabled = !available;
   if (available && owner && document.activeElement !== canvas && document.activeElement !== imeInput)
     (input.disabled ? canvas : imeInput).focus({preventScroll:true});
@@ -450,7 +454,7 @@ canvas.addEventListener('pointerup', () => { codexLinkPointer = null; });
 
 const terminalChatSend=document.querySelector('#terminal-chat-send');
 const inputOwner=()=>!input.disabled?owner:null;
-let shellAgent=null,organism=null;
+let shellAgent=null;
 function refreshTerminalControls(){
   terminalChat.updateOwner();
   syncStartupWelcome();
@@ -5602,6 +5606,7 @@ const companionInputBusy=()=>ime.isComposing()||!!visibleGridSelection()?.snapsh
 const eva=installEvaWorkCard(document,{
   invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
   activateConversationPane:activateEvaConversationPane,
+  terminalPaper:()=>workbench.setWallpaperPalette?.terminalPaper?.(),
   terminalFrame:()=>companionOwner()&&!changingTab&&!inlineHistory.active()&&!companionInputBusy()&&
     document.querySelector('#terminal-paste-menu').hidden?visibleLiveFrame():null,
   onReviewAvailability:()=>blocks.refreshFailureControls(),

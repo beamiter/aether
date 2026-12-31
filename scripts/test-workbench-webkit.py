@@ -1612,12 +1612,38 @@ def exercise_local_companion(driver, binary):
           "companion settings were not saved")
     driver.click('#appearance-close')
     check(driver, large, "the full pose did not appear in the empty transcript")
-    assert driver.execute("""
+    center = check(driver, """(() => {
         const card = document.querySelector('#startup-welcome .welcome-card').getBoundingClientRect();
-        const pose = document.querySelector('#organism-full').getBoundingClientRect();
+        const button = document.querySelector('#organism-full');
+        const pose = button.getBoundingClientRect();
+        if (button.hidden || !pose.width || !pose.height) return false;
+        const x = Math.round(pose.left + pose.width/2), y = Math.round(pose.top + pose.height/2);
         return (pose.left >= card.right || pose.top >= card.bottom) &&
-            document.elementFromPoint(pose.left + pose.width/2, pose.top + pose.height/2)?.id === 'organism-full';
-    """), "the welcome card and the companion overlap or the pose is not clickable"
+            document.elementFromPoint(x, y) === button && {x, y};
+    })()""", "the welcome card and the companion overlap or the pose is not clickable")
+    driver.command("POST", "/actions", {"actions": [{
+        "type": "pointer", "id": "companion", "parameters": {"pointerType": "mouse"},
+        "actions": [{"type": "pointerMove", "duration": 0, **center}],
+    }]})
+    check(driver, """(() => {
+        const pose = document.querySelector('#organism-full');
+        return pose.matches(':hover') && !pose.hasAttribute('title') && pose.hasAttribute('aria-description') &&
+            getComputedStyle(pose).backgroundColor === 'rgba(0, 0, 0, 0)';
+    })()""", "hovering over the companion added a background or native tooltip")
+    # Sample after the companion's capture listener, before an idle wake can
+    # conceal a transient hide. Shift leaves the shell prompt unchanged.
+    driver.execute("""
+        document.addEventListener('keydown', event => {
+            window.companionStayedVisible = event.isTrusted && event.key === 'Shift' &&
+                !document.querySelector('#organism-full').hidden;
+        }, {capture:true, once:true});
+    """)
+    driver.keys("\ue008")
+    assert driver.execute("""
+        const visible = window.companionStayedVisible;
+        delete window.companionStayedVisible;
+        return visible;
+    """), "a trusted keystroke hid the static companion"
     assert size == fitted_block_grid(driver), "changing companion motion resized the terminal"
     driver.click('#organism-full')
     check(driver, """

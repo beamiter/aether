@@ -59,9 +59,9 @@ impl Paint {
 
     pub fn sync_label(area: &gtk::DrawingArea, paint: Option<&Self>) {
         let label = paint.map(Self::accessible_label);
-        if area.tooltip_text().as_deref() != label {
-            area.set_tooltip_text(label);
-        }
+        // The resident is pointer-transparent. A native tooltip can leave
+        // a theme-colored rectangle behind as the body moves underneath it.
+        // Keep AT-SPI names live and leave hover feedback to Ask Eva.
         if let Some(accessible) = area.accessible() {
             let label = label.unwrap_or("");
             if accessible.name().as_deref() != Some(label) {

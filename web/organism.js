@@ -21,18 +21,20 @@ export function freeTranscriptSpace(list, panel, size, welcome = null) {
 }
 
 export function installOrganism(document, {invoke, getOwner, protectedInput, report, focusTerminal, toggleCare}) {
+  const win = document.defaultView;
   const find = id => document.querySelector('#organism-' + id);
   const full = find('full'), compact = find('compact'), inspector = find('inspector');
   const list = document.querySelector('#command-block-list');
   const panel = document.querySelector('#command-block-panel');
   const welcome = document.querySelector('#startup-welcome');
   const transcript = document.querySelector('#terminal-chat-transcript');
-  const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const media = win.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => media?.media === 'not all' ? null : media?.matches ?? null;
   const now = () => performance.now();
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
   let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = false;
+  let expandAt = null;
   let saving = false, notice = '', enabledListeners = null;
   const active = () => settings && !document.hidden && document.hasFocus() ? getOwner() : null;
   const available = () => !!active();
@@ -41,7 +43,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const text = (node, value) => {if (node.textContent !== value) node.textContent = value;};
 
   function hide() {
-    full.hidden = compact.hidden = true;
+    if (!full.hidden) full.hidden = true;
+    if (!compact.hidden) compact.hidden = true;
   }
   function stopTimer() {
     if (timer !== null) clearTimeout(timer);
@@ -54,41 +57,64 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   function room() {
     if (!settings?.expanded || !transcript.contains(list) || panel.hidden ||
         document.querySelector('#command-block-tools').open) return false;
-    const size = parseFloat(getComputedStyle(full).fontSize);
+    const size = parseFloat(win.getComputedStyle(full).fontSize);
     return freeTranscriptSpace(list, panel, size, welcome);
   }
-  function protectedNow() {
-    return pointer || protectedInput() || !document.getSelection().isCollapsed || now() < retreatUntil;
+  function requestRoom() {
+    // Withdraw as soon as a command needs this space, but keep the compact
+    // pose through short gaps while blocks resize or a transcript reloads.
+    if (!room()) {expandAt = null;return false;}
+    if (!last || last.expanded) return true;
+    expandAt ??= now() + 250;
+    if (now() < expandAt) return false;
+    expandAt = null;
+    return true;
   }
-  function updateInspector() {
-    if (!inspector.open || !last) return;
-    text(find('profile'), last.temperament + ' · ' + last.motion + ' motion · ' + last.life);
-    text(find('disposition'), last.label);
-    text(find('description'), last.explanation);
-    text(find('reply'), notice || last.reply || 'Ask for a story or just say hello.');
+  function obscured() {
+    return pointer || protectedInput() || !document.getSelection().isCollapsed || modal();
+  }
+  function protectedNow() {
+    return now() < retreatUntil || obscured();
+  }
+  function updateInspector(view = last) {
+    if (!inspector.open || !view) return;
+    text(find('profile'), view.temperament + ' · ' + view.motion + ' motion · ' + view.life);
+    text(find('disposition'), view.label);
+    text(find('description'), view.explanation);
+    text(find('reply'), notice || view.reply || 'Ask for a story or just say hello.');
     find('care-toggle').setAttribute('aria-pressed', String(settings.care));
     find('care-toggle').disabled = saving;
     find('snooze').hidden = !settings.care;
   }
   function paint(view, action) {
-    last = view;
     if (action !== 'observe' && action !== 'hover') {
       notice = action === 'snooze' ? 'Reminders paused for 20 minutes.' : '';
       if (!inspector.open) report(notice || view.reply || view.label);
     }
-    if (view.reminder && !protectedNow() && !modal() && !inspector.open) {
+    if (view.reminder && !protectedNow() && !inspector.open) {
       notice = view.reminder;
       report(notice);
     }
-    updateInspector();
-    if (protectedNow() || modal()) {hide();return;}
-    if (view.expanded && !room()) {hide();pending = true;return;}
+    updateInspector(view);
+    if (obscured()) {hide();return;}
+    if (now() < retreatUntil) return;
+    if (view.expanded && !room()) {
+      if (!full.hidden) hide();
+      pending = true;
+      return;
+    }
+    // An old reply can reach the inspector during a retreat. Only a pose
+    // actually painted here may determine whether expansion needs to wait.
+    last = view;
     const node = view.expanded ? full : compact;
-    (view.expanded ? compact : full).hidden = true;
+    const other = view.expanded ? compact : full;
+    if (!other.hidden) other.hidden = true;
     text(node, view.pose);
-    const title = [view.label, view.explanation, notice || view.reply].filter(Boolean).join('\n');
-    if (node.title !== title) node.title = title;
-    node.hidden = false;
+    // A multiline title becomes a native GTK tooltip over the terminal.
+    // Keep the explanation available to assistive technology and Inspect.
+    const description = [view.label, view.explanation, notice || view.reply].filter(Boolean).join('\n');
+    if (node.getAttribute('aria-description') !== description) node.setAttribute('aria-description', description);
+    if (node.hidden) node.hidden = false;
   }
 
   // Serialize configuration, ownership changes, and gestures. Rapid layout
@@ -107,16 +133,17 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         pending = false;
         const owner = target, serial = version, action = intent || 'observe';
         intent = null;
-        const request = owner ? {owner, action, reduced:reduced(), room:room(),
+        const request = owner ? {owner, action, reduced:reduced(), room:requestRoom(),
           input:inputPending, engaged:now() - lastInput < 60_000,
-          quiet:!inspector.open && !modal() && !protectedNow()} : {owner:null, action:'observe'};
+          quiet:!inspector.open && !protectedNow()} : {owner:null, action:'observe'};
         inputPending = false;
         const view = await invoke('organism_event', {request});
         if (!owner || serial !== version || owner !== active()) continue;
         if (!view) {hide();schedule(1000);continue;}
         paint(view, action);
         const resume = retreatUntil - now();
-        schedule(resume > 0 ? Math.min(resume + 20, view.wake_ms ?? Infinity) : view.wake_ms);
+        schedule(Math.min(view.wake_ms ?? Infinity, resume > 0 ? resume + 20 : Infinity,
+          expandAt === null ? Infinity : expandAt - now()));
       }
     } catch {
       hide();
@@ -130,7 +157,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (next === target) return false;
     version++;
     target = next;last = intent = null;stamp = notice = '';
-    inputPending = pointer = false;lastInput = -Infinity;retreatUntil = 0;
+    inputPending = pointer = false;lastInput = -Infinity;retreatUntil = 0;expandAt = null;
     stopTimer();hide();
     if (inspector.open) inspector.close();
     pending = true;
@@ -139,8 +166,18 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   }
   function refresh() {
     if (updateOwner() || !target) return;
+    if (obscured()) hide();
+    const resume = retreatUntil - now();
+    if (resume > 0 && !intent && !inspector.open) {schedule(resume + 20);return;}
     pending = true;
     void drain();
+  }
+  function selectionChanged() {
+    // Canvas selections do not fire DOM selectionchange. Static motion has
+    // no heartbeat to bring the companion back when the selection clears.
+    if (!target) return;
+    if (obscured()) hide();
+    else if (full.hidden && compact.hidden) refresh();
   }
   function status(info) {
     if (!settings || updateOwner() || !target) return;
@@ -181,7 +218,10 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       pointer = true;
     }
     retreatUntil = now() + 700;
-    hide();schedule(730);
+    // A key press only freezes the current pose. Toggling hidden on every
+    // pause between keystrokes made both the character and status bar jump.
+    if (event.type !== 'keydown' || obscured()) hide();
+    schedule(730);
   }
   function release() {
     if (!pointer) return;
@@ -198,23 +238,23 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const options = {signal:controller.signal, capture:true};
     for (const name of ['keydown','pointerdown','compositionstart','paste']) document.addEventListener(name, input, options);
     for (const name of ['pointerup','pointercancel']) document.addEventListener(name, release, options);
-    for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','close'])
+    for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','compositionend','close'])
       document.addEventListener(name, refresh, options);
-    globalThis.addEventListener('focus', refresh, {signal:controller.signal});
-    globalThis.addEventListener('blur', updateOwner, {signal:controller.signal});
+    win.addEventListener('focus', refresh, {signal:controller.signal});
+    win.addEventListener('blur', updateOwner, {signal:controller.signal});
     media?.addEventListener('change', refresh, {signal:controller.signal});
     list.addEventListener('scroll', layout, {signal:controller.signal, passive:true});
-    const resize = new ResizeObserver(layout);
+    const resize = new win.ResizeObserver(layout);
     resize.observe(list);resize.observe(panel);
     resize.observe(welcome.querySelector('.welcome-card'));
-    const mutation = new MutationObserver(changes => {
+    const mutation = new win.MutationObserver(changes => {
       if (changes.some(change => change.type === 'childList' ||
           change.target.getAttribute(change.attributeName) !== change.oldValue)) layout();
     });
     const attributes = {attributes:true, attributeOldValue:true};
     mutation.observe(list, {...attributes, subtree:true, childList:true, attributeFilter:['open','hidden']});
     for (const dialog of document.querySelectorAll('dialog')) mutation.observe(dialog, {...attributes, attributeFilter:['open']});
-    for (const selector of ['#terminal-panel','#command-block-tools','#active-pane']) {
+    for (const selector of ['#terminal-panel','#command-block-tools','#active-pane','#paste-review','#block-region-controls']) {
       mutation.observe(document.querySelector(selector), {...attributes, attributeFilter:['hidden','open','data-chat-surface']});
     }
     return () => {controller.abort();resize.disconnect();mutation.disconnect();};
@@ -238,5 +278,5 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   find('care-toggle').addEventListener('click', changeCare);
   find('close').addEventListener('click', () => inspector.close());
   inspector.addEventListener('close', () => {if (target && target === active()) focusTerminal();});
-  return {configure, updateOwner, status, act, available, reminders};
+  return {configure, updateOwner, selectionChanged, status, act, available, reminders};
 }

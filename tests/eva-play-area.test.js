@@ -27,6 +27,17 @@ test('Eva can walk beside the welcome card and retreats if the card fills the pa
   assert.equal(freeWelcomeBounds(bounds, bounds), null);
 });
 
+test('narrow gaps must fit the native portrait after rounding both edges inward', () => {
+  const viewport = {...bounds, right:500.5, bottom:280.5};
+  assert.equal(freeWelcomeBounds(viewport, {...viewport, right:404.5}), null);
+  assert.equal(freeWelcomeBounds(viewport, {...viewport, bottom:214.5}), null);
+  assert.equal(freeWelcomeBounds(viewport, {...viewport, right:404}).left, 404);
+  const frame = grid();
+  frame.cursor_row = 9;
+  assert.equal(freeGridBounds(frame, {...bounds, left:100.5}, {...bounds, right:206.5}), null);
+  assert.equal(freeGridBounds(frame, bounds, {...bounds, right:206.5}).left, 110);
+});
+
 test('the play area follows the last visible command and stays below it', () => {
   const list = {getBoundingClientRect:()=>bounds, children:[]};
   assert.equal(freeTranscriptBounds(list).top, 80);
@@ -80,4 +91,144 @@ test('window preferences and idle recovery publish bounds without terminal conte
   events.get('change')(); frame();
   assert.equal(calls.at(-1).enabled, false);
   assert.equal(calls.at(-1).area, null);
+});
+
+test('only plain trailing blanks on the terminal paper are free, including dense and wide cells', () => {
+  const frame = grid();
+  const last = [...row()];
+  frame.rows[9] = last;
+  last[8] = {text:'界', width:2};
+  last[9] = {text:' ', width:0};
+  assert.equal(freeGridBounds(frame, bounds, bounds).left, 200);
+  for (const style of [{background:'#FFFF00'}, {background:0xffff00}, {style:4},
+      {underline:'curly'}, {hyperlink_id:3}]) {
+    last[39] = {text:' ', ...style};
+    assert.equal(freeGridBounds(frame, bounds, bounds), null);
+  }
+  let reads = 0;
+  const dense = Object.freeze({
+    length:40,
+    cell(column) { reads++; return {text:' ', background:column % 2 ? 0x112233 : '#112233'}; },
+  });
+  frame.rows[9] = dense;
+  assert.equal(freeGridBounds(frame, bounds, bounds), null, 'custom paper differs from default');
+  assert.equal(freeGridBounds(frame, bounds, bounds, 0x112233).left, 110);
+  assert.equal(reads, 41);
+  for (let i = 0; i < 100; i++) freeGridBounds(frame, bounds, bounds, 0x112233);
+  assert.equal(reads, 41, 'unchanged rows do not rescan on each frame');
+  assert.equal(freeGridBounds(frame, bounds, bounds), null, 'a palette change invalidates cached ends');
+});
+
+function observeGrid() {
+  const events = new Map(), timers = new Map(), layouts = [];
+  const on = (name, cb) => events.set(name, cb);
+  let pending, paper = 0x111820;
+  class Observer {observe() {}}
+  const win = {
+    innerWidth:500, innerHeight:400, ResizeObserver:Observer, MutationObserver:Observer,
+    requestAnimationFrame(cb) {pending = cb; return 1;},
+    setTimeout(cb, ms) {timers.set(cb, ms); return cb;},
+    clearTimeout(cb) {timers.delete(cb);},
+    addEventListener:on,
+  };
+  const node = {checked:false, getBoundingClientRect:()=>bounds, getClientRects:()=>[], addEventListener:on};
+  const pane = {...node, dataset:{}, closest:()=>null, querySelector:()=>node};
+  const document = {
+    defaultView:win, getElementById:id=>id === 'eva-show-body' ? {...node,checked:true} : node,
+    addEventListener:on, getSelection:()=>({isCollapsed:true}), querySelector:()=>null,
+  };
+  const frame = {...grid(), rows:Array(10).fill(row())};
+  const schedule = observePlayArea(document, pane, pane, async (_, layout) => layouts.push(layout.area),
+    () => frame, () => paper);
+  function paint() {
+    const cb = pending;
+    pending = null;
+    cb();
+  }
+  function render(n) {
+    frame.rows[4] = row('x'.repeat(n));
+    schedule(); paint();
+  }
+  function settle() {
+    assert.equal(timers.size, 1);
+    const [timer] = timers.keys();
+    timers.delete(timer);
+    timer(); paint();
+  }
+  return {frame, document, events, timers, layouts, render, settle, paint, setPaper(value) { paper = value; }};
+}
+
+test('oscillating live output withdraws from occupied pixels and only reclaims settled space', () => {
+  const {frame, events, timers, layouts, render, settle, paint, setPaper} = observeGrid();
+  render(19);
+  const side = {x:290/500, y:80/400, width:210/500, height:200/400};
+  assert.deepEqual(layouts, [side]);
+  render(20);
+  const corner = {...side, y:180/400, height:100/400};
+  assert.deepEqual(layouts, [side, corner]);
+  for (let i=0; i<100; i++) render(19+i%2);
+  assert.deepEqual(layouts, [side, corner], 'one column must not move the portrait across the pane');
+  settle();
+  assert.deepEqual(layouts.at(-1), {...corner, x:100/500, width:400/500});
+  frame.rows[9] = Object.freeze(row().map(() => ({text:' ', background:0xffdd00})));
+  render(20);
+  assert.equal(layouts.at(-1), null, 'a new colored bar retires the body immediately');
+  setPaper(0xffdd00);
+  render(19);
+  assert.equal(layouts.at(-1), null, 'a brief blank does not flash the body');
+  setPaper(0x111820);
+  render(20);
+  assert.equal(timers.size, 0, 'a newly occupied region cancels reappearance');
+  setPaper(0xffdd00);
+  render(19);
+  settle();
+  assert.deepEqual(layouts.at(-1), side);
+  events.get('keydown')({type:'keydown', key:'Shift'});
+  assert.equal(timers.size, 0);
+  render(20);
+  events.get('wheel')({type:'wheel'});
+  paint();
+  assert.equal(layouts.at(-1), null);
+  settle();
+  assert.deepEqual(layouts.at(-1), {...corner, x:100/500, width:400/500});
+});
+
+test('plain edits keep Eva in clear space, while IME, shortcuts and protected surfaces still retreat', () => {
+  const {frame, document, events, timers, layouts, settle, paint} = observeGrid();
+  const press = (key, flags = {}) => events.get('keydown')({type:'keydown', key, ...flags});
+  paint();
+  for (const key of ['a', ' ', '中', '🚀', 'Backspace']) {
+    press(key);
+    paint();
+  }
+  assert.equal(layouts.length, 1);
+  assert.equal(timers.size, 0);
+  frame.cursor_row = 9;
+  frame.cursor_col = 16;
+  press('A', {shiftKey:true});
+  paint();
+  assert.equal(layouts.at(-1).x, 270/500, 'a new cursor position still narrows free space');
+  assert.equal(timers.size, 0);
+  for (const [key, flags] of [
+    ['a', {keyCode:229}], ['Backspace', {isComposing:true}], ['Process'], ['Dead'],
+    ['v', {ctrlKey:true}], ['s', {metaKey:true}], ['x', {altKey:true}],
+    ['€', {getModifierState:name=>name === 'AltGraph'}], ['Enter'],
+  ]) {
+    press(key, flags);
+    paint();
+    assert.equal(layouts.at(-1), null, key);
+    press('b');
+    paint();
+    assert.equal(layouts.at(-1), null, 'an ordinary key cannot cancel an existing retreat');
+    settle();
+    assert.ok(layouts.at(-1));
+  }
+  document.hasFocus = () => false;
+  events.get('blur')();
+  paint();
+  assert.equal(layouts.at(-1), null);
+  document.hasFocus = () => true;
+  events.get('focus')();
+  paint();
+  assert.ok(layouts.at(-1));
 });

@@ -789,6 +789,10 @@ test('welcome backgrounds switch both heroes and restore independently of shell 
   paused.settings.value = 'rain';
   paused.settings.emit('change');
   paused.check('rain', false);
+  assert.equal(paused.controller.terminalPaper(), 0x111820);
+  paused.controller([238,235,224]);
+  assert.equal(paused.controller.terminalPaper(), 0xeeebe0);
+  paused.check('rain', false);
   assert.equal(paused.motionToggles[0].checked, false);
   assert.equal(paused.controller.toggleWallpaperMotion(), true);
   paused.check('rain', false);

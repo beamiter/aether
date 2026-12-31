@@ -652,6 +652,15 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     MAIN_SLOT.with_borrow_mut(|slot| *slot = Rc::downgrade(&state));
     let area = gtk::DrawingArea::new();
     area.set_has_window(false);
+    // The moving resident shares the WebView backing. Only its glyphs
+    // should be visible, even under a theme that fills drawing areas.
+    let style = area.style_context();
+    style.add_class("eva-resident");
+    let css = gtk::CssProvider::new();
+    let _ = css.load_from_data(
+        b".eva-resident { background: transparent; border: none; box-shadow: none; }",
+    );
+    style.add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     area.set_halign(gtk::Align::Start);
     area.set_valign(gtk::Align::Start);
     area.set_no_show_all(true);

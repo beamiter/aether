@@ -650,12 +650,18 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #organism-options input[type="checkbox"] {width: auto;}
 #organism-scope, .organism-note {font-size: .93rem; color: var(--muted); line-height: 1.5;}
 #organism-scope {margin: 6px 0 0;}
-.organism {
+/* Keep both poses clear of the generic button hover fill and pressed
+   translation. The glyphs respond to hover and retain the focus ring. */
+#organism-compact, #organism-full {
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
   box-sizing: border-box;
   white-space: pre;
   user-select: none;
   border: 1px solid transparent;
   background: transparent;
+  transform: none;
+  transition: none;
   color: var(--success);
   text-align: left;
   font: 600 12px/1 ui-monospace, monospace;
@@ -664,6 +670,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 }
 #organism-compact {flex: 0 0 auto; height: 20px; letter-spacing: 1px;}
 #organism-full {
+  color: var(--terminal-success, var(--success));
   position: absolute;
   right: 16px;
   bottom: 10px;
@@ -680,10 +687,8 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   padding-inline: 4px;
   right: 8px;
 }
-.organism:is(:hover,:focus-visible) {
-  background: color-mix(in srgb, var(--success) 9%, transparent);
-  border-color: color-mix(in srgb, var(--success) 32%, transparent);
-}
+#organism-compact:hover {color: var(--accent);}
+#organism-full:hover {color: var(--terminal-accent, var(--accent));}
 #organism-inspector {width: min(36rem,calc(100vw - 42px)); max-height: 84vh; overflow-y: auto;}
 .organism-head, .organism-actions {display: flex; align-items: center; gap: 7px; flex-wrap: wrap;}
 .organism-head {justify-content: space-between;}

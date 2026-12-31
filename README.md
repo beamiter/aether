@@ -1202,15 +1202,18 @@ is selected by default. Clear it too to disable both companions.
 
 One window-local companion uses spare space beside or below the welcome card,
 then below the transcript. When space is tight or in Shell view, it appears
-as a compact glyph in the status bar. It retreats during typing, selection,
+as a compact glyph in the status bar. Ordinary typing holds the current pose
+still. When space opens up again, it waits a quarter of a second before
+expanding. It steps aside for text selection, input method composition,
 full-screen applications, private tabs and remote sessions.
 
 If the desktop launcher forces Shared Eva on, run `EVA_COMPANION_MODE=off aether`
 to use the local companion for that launch. Reinstalling with
 `scripts/install.sh --no-shared-eva` removes the launcher override.
 
-Click the companion for a pose explanation, a greeting or a rotating offline
-story. **Automatic** follows the system motion preference. **Full**, **Calm**
+Hovering changes the glyph color and leaves the background clear. Click the
+companion for a pose explanation, a greeting or a rotating offline story.
+**Automatic** follows the system motion preference. **Full**, **Calm**
 and **Static** override it. Optional break reminders count only foreground
 time with recent input, wait for a quiet moment after 45 minutes, and can be
 snoozed for 20 minutes. Settings persist. The conversation and life state stay
@@ -1230,9 +1233,11 @@ launcher. Reinstalling preserves this override, and `--no-shared-eva`
 restores the saved startup choice.
 
 Eva roams through empty space in the active local terminal, including the
-space below completed commands. The overlay lets clicks through and takes
-no terminal rows. Eva steps aside during typing, selection, scrolling,
-full-screen programs and when the pointer approaches. Command feedback
+space below completed commands. Eva avoids highlighted cells, even blank ones.
+The overlay lets clicks through and takes no terminal rows. Ordinary typing
+keeps Eva visible while space permits. Eva steps aside during input method
+composition, selection, scrolling, full-screen programs and when the pointer
+approaches, then resumes near the previous position. Command feedback
 appears on the **Ask Eva** tooltip. The coordinator receives the outcome
 and an opaque command ID.
 
