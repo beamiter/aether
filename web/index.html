@@ -2701,10 +2701,10 @@
     <span id="command-palette-count" role="status"></span>
     <button id="command-palette-close" type="button" title="Close (Esc)">Close</button>
   </div>
-  <input id="command-palette-query" type="search" maxlength="4096" aria-label="Find a command or session" aria-controls="command-palette-results" title="↑ / ↓ or Ctrl+P / Ctrl+N to browse · Page Up / Page Down to move one page" placeholder="Search commands and open tabs…" autocomplete="off" spellcheck="false" autofocus>
-  <div id="palette-scopes" role="group" aria-label="Search in">
+  <input id="command-palette-query" type="search" maxlength="4096" aria-label="Find a command or session" aria-controls="command-palette-results" aria-keyshortcuts="Control+F" title="Ctrl+F to edit · ↑ / ↓ or Ctrl+P / Ctrl+N to browse · Page Up / Page Down to move one page" placeholder="Search commands and open tabs…" autocomplete="off" spellcheck="false" autofocus>
+  <div id="palette-scopes" role="group" aria-label="Search in" aria-keyshortcuts="Control+Tab Control+Shift+Tab" title="Cycle scopes with Ctrl+Tab or Ctrl+Shift+Tab">
     <button type="button" data-scope=">">&gt; Actions</button>
-    <button type="button" data-scope="#"># Tabs</button>
+    <button type="button" data-scope="#" title="Filter tabs by title, is:split, dir:/work or 状态：置顶 · F5 to refresh"># Tabs</button>
     <button type="button" data-scope="@">@ History</button>
     <button type="button" data-scope="!">! Output</button>
     <button type="button" data-scope="=">= Shell Agent</button>
@@ -2714,6 +2714,12 @@
   </div>
   <ul id="command-palette-results" aria-label="Matching commands"></ul>
   <p id="command-palette-empty" role="status" hidden>No matching commands</p>
+  <div id="palette-keys">
+    <span><kbd>↑</kbd> <kbd>↓</kbd> Browse</span>
+    <span><kbd>Ctrl+Tab</kbd> Scope</span>
+    <span><kbd>Ctrl+F</kbd> Edit</span>
+    <span><kbd>Enter</kbd> Select</span>
+  </div>
 </dialog>
 <dialog id="shortcut-settings" aria-labelledby="shortcut-settings-title">
   <header class="shortcut-heading">

@@ -22,8 +22,9 @@ export function tabQuery(text){
   // The local shell number stays searchable after the title becomes a
   // directory or process name. Never derive it from a private title.
   const number=/^\s*local\s+shell\s+([1-9]\d*)\s*$/iu.exec(text);
-  if(number)return {matches:row=>row.kind==='local'&&row.localNumber===Number(number[1])};
+  if(number)return {structured:true,matches:row=>row.kind==='local'&&row.localNumber===Number(number[1])};
 
+  let quoted=false;
   const tests=[],words=[],tokens=/\S+/gu;
   let match;
   while((match=tokens.exec(text))){
@@ -41,6 +42,7 @@ export function tabQuery(text){
     let value=field?token.slice(prefix[0].length):token;
     const close=quoteEnds.get(value[0]);
     if(close){
+      quoted=true;
       const start=tokens.lastIndex-value.length+1,end=text.indexOf(close,start);
       if(end<0||!text.slice(start,end).trim()||end+1<text.length&&!/\s/u.test(text[end+1]))
         return {error:'Use paired quotes around a phrase, e.g. “Build server”.'};
@@ -75,7 +77,8 @@ export function tabQuery(text){
     if(field==='is')tests.push(row=>values.some(key=>
       key==='unavailable'?!row.available:row[key==='active'?'current':key]===true)!==exclude);
   }
-  return {matches:row=>{
+  // Keep title abbreviations in the command palette for plain text only.
+  return {structured:quoted||tests.length>0,matches:row=>{
     if(!tests.every(test=>test(row)))return false;
     if(!words.length)return true;
     const label=[row.title,row.kind,row.directory,modeLabel(row)].join(' ').toLocaleLowerCase();

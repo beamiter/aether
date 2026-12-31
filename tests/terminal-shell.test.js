@@ -26,6 +26,7 @@ function palette(actions, scopes = {}) {
       querySelectorAll() { return this.children.map(child => child.children[0]); },
       click() { this.send('click'); },
       focus() { doc.activeElement = this; },
+      setSelectionRange(start, end) { this.selection = this.value.slice(start, end); },
       showModal() { this.open = true; },
       close() { this.open = false; },
     };
@@ -39,6 +40,12 @@ function palette(actions, scopes = {}) {
       return nodes.get(id);
     },
   });
+  const selectors = ['>', ...Object.keys(scopes.sources ?? {})].map(scope => {
+    const button = element('button');
+    button.dataset.scope = scope;
+    return button;
+  });
+  doc.querySelector('#command-palette').querySelectorAll = () => selectors;
   const shell = installTerminalShell(doc, {actions, isComposing: () => composing,
     keyboardScope: () => true, ...scopes});
   const dialog = doc.querySelector('#command-palette');
@@ -47,7 +54,7 @@ function palette(actions, scopes = {}) {
   const close = doc.querySelector('#command-palette-close');
   doc.querySelector('#command-palette-open').click();
   return {
-    doc, dialog, query, close, shell, setComposing(value) { composing = value; },
+    doc, dialog, query, close, shell, selectors, setComposing(value) { composing = value; },
     press(key, flags = {}) { return doc.send('keydown', {key, target: query, ...flags}); },
     release(key, flags = {}) { return doc.send('keyup', {key, target: query, ...flags}); },
     blur() { doc.defaultView.send('blur'); },
@@ -474,6 +481,79 @@ test('scoped queries transfer the complete search string only on explicit activa
   assert.deepEqual(calls, ['Provider:Codex 中文']);
 });
 
+test('Ctrl+Tab cycles scopes in both directions and Ctrl+F edits only the query body', () => {
+  const calls = [];
+  const result = text => [{label:text, run:()=>calls.push(text)}];
+  const ui = palette([], {sources:{'#':()=>result('Shell'), '?':result}});
+  const key = (key, flags={}) => ui.dialog.send('keydown', {target:ui.focused, key, ctrlKey:true, ...flags});
+  ui.search('  路径：Test ／文件');
+  key('ISO_Left_Tab', {code:'Tab',shiftKey:true});
+  assert.equal(ui.query.value, '? 路径：Test ／文件');
+  assert.equal(ui.selectors[2].getAttribute('aria-pressed'),'true');
+  const stale = ui.buttons[0];
+  stale.focus();
+  assert.equal(key('f').defaultPrevented,true);
+  assert.equal(ui.focused,ui.query);
+  assert.equal(ui.query.selection,'路径：Test ／文件');
+  key('Tab');
+  assert.equal(ui.query.value,'> 路径：Test ／文件');
+  key('Tab',{repeat:true});
+  key('Tab',{altKey:true});
+  key('Tab',{keyCode:229});
+  assert.equal(ui.query.value,'> 路径：Test ／文件');
+  ui.query.send('compositionstart');
+  key('Tab');
+  ui.selectors[2].click();
+  assert.equal(ui.query.value,'> 路径：Test ／文件');
+  ui.query.send('compositionend',{data:'件'});
+  key('Tab');
+  assert.equal(ui.query.value,'# 路径：Test ／文件');
+  ui.selectors[1].click();
+  assert.equal(ui.query.value,'路径：Test ／文件');
+  stale.click();
+  assert.deepEqual(calls,[]);
+});
+
+test('full-width prefixes change only the scope and keep the original term for activation', () => {
+  const calls = [];
+  for (const [prefix,full] of [['@','＠'],['!','！'],['=','＝'],[':','：'],['?','？'],['/','／']]) {
+    const ui = palette([], {sources:{[prefix]:term=>[{label:'Find',run:()=>calls.push(term)}]}});
+    ui.search('  '+full+'　中文？ ＃Ａ：／a');
+    assert.equal(ui.selectors[1].getAttribute('aria-pressed'),'true');
+    ui.enter();
+    assert.equal(calls.pop(),'中文？ ＃Ａ：／a');
+  }
+});
+
+test('invalid tab filters never fall back to fuzzy titles or to commands', () => {
+  const ui = palette([{label:'panes:0'}], {sources:{'#':()=>[{label:'panes:0'}]}});
+  for (const text of ['＃ panes:0', '# 类型：坏', '# dir:relative', '# '+ 'a'.repeat(513)]) {
+    ui.search(text);
+    assert.equal(ui.buttons.length,0);
+    assert.equal(ui.query.getAttribute('aria-invalid'),'true');
+    ui.enter();
+    assert.equal(ui.dialog.open,true);
+  }
+  ui.search('# absent');
+  assert.equal(ui.query.getAttribute('aria-invalid'),'false');
+  assert.match(ui.doc.querySelector('#command-palette-empty').textContent,/No matching tabs/);
+});
+
+test('the default stays visible when higher rows are unavailable without moving result focus', () => {
+  let enabled = false;
+  const ui = palette([{label:'Open one',enabled:()=>enabled},{label:'Open two'}]);
+  const seen = [];
+  ui.buttons.forEach((button,index)=>button.scrollIntoView=options=>seen.push([index,options.block]));
+  ui.search('open');
+  enabled = true;
+  ui.shell.refreshAvailability();
+  ui.buttons[0].focus();
+  enabled = false;
+  ui.shell.refreshAvailability();
+  assert.deepEqual(seen,[[1,'nearest'],[0,'nearest']]);
+  assert.equal(ui.focused,ui.buttons[0]);
+});
+
 test('palette searches the sidebar hint and restores it after temporary unavailability', () => {
   let enabled = true;
   const action = {
@@ -499,6 +579,16 @@ test('Chinese terminal phrases select the matching action without running on inp
     ['跨块 搜索', 'block:search'],
     ['命令历史', 'history:open'],
     ['新建标签页', 'session:new'],
+    ['新建 Shell 标签', 'session:new_shell'],
+    ['新建统一标签', 'session:new_unified'],
+    ['＞ Git　差异', 'terminal:git_changes'],
+    ['快捷键设置', 'ui:shortcuts'],
+    ['远程主机', 'remote:hosts'],
+    ['跨窗格搜索', 'block:search_workspace'],
+    ['复制命令输出', 'block:copy_output'],
+    ['查找工作流', 'workflow:open'],
+    ['重命名标签', 'session:rename'],
+    ['任务队列', 'workspace:queue'],
     ['上一个标签页', 'session:prev'],
     ['下一个标签', 'session:next'],
     ['最近标签', 'session:recent'],

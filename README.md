@@ -246,9 +246,18 @@ The palette matches command names, shortcuts and visible tab titles. Use
 `>` for actions, `#` for tabs, `@` for command history, `:` for workflows,
 `?` for conversations, `/` for entries in the current Files folder,
 `!` for workspace command search and `=` to draft a Shell Agent request.
-Opening a draft leaves it unsent.
-Press Enter to open the selected search. History and workflows still require
+Opening a draft leaves it unsent. Full-width prefixes such as `＃` and `？`
+also work. Use `Ctrl+Tab` or `Ctrl+Shift+Tab` to change the scope without
+retyping. Press `Ctrl+F` from any result to select just the search text,
+keeping the prefix. Press Enter to open the selected search. History and workflows still require
 an explicit insertion and a separate Enter at the shell.
+
+In **# Tabs**, try `# is:split -is:current`, `# panes:2+` or
+`# dir:"/work/Client A"`. The tab picker’s filters work here too. Plain text
+also matches visible tab details and title abbreviations. Use `title:` to
+search a literal title that contains a filter name. Press `F5` to refresh
+the list without losing the query. Hidden titles, directories, shell numbers
+and presentation modes stay private.
 
 ### Shortcut overrides
 

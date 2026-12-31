@@ -2000,9 +2000,39 @@ select:not([multiple]) {
 #command-palette-count {color: var(--muted); font-size: .93rem;}
 #command-palette-close {margin: 0 0 0 auto; padding: 4px 10px; font-size: .93rem;}
 #command-palette-query, #palette-heading {flex: none;}
-#palette-scopes {display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0;}
+#palette-scopes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+#palette-keys {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex: none;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--muted);
+  font-size: .9rem;
+}
+#palette-keys span {white-space: nowrap;}
+#command-palette-empty {overflow-wrap: anywhere; color: var(--muted);}
+#command-palette-query[aria-invalid=true] {border-color: var(--warning);}
+#command-palette-query[aria-invalid=true] ~ #command-palette-empty {color: var(--warning);}
+@media (max-width: 510px) {
+  #palette-scopes {grid-template-columns: repeat(2, minmax(0, 1fr));}
+  #palette-keys span:first-child, #palette-keys span:last-child {display: none;}
+  #palette-keys {justify-content: center; gap: 16px;}
+}
+@media (max-height: 420px), (max-width: 280px) {
+  #palette-keys {display: none;}
+}
 #palette-scopes button {font-size: .9rem; padding: 4px 8px; color: var(--muted); background: transparent; border-color: transparent;}
-#palette-scopes button:hover, #palette-scopes button[aria-pressed=true] {
+#palette-scopes button:hover {background: var(--surface-ghost-hover); color: inherit;}
+#palette-scopes button[aria-pressed=true] {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent-border);

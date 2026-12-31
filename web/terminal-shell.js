@@ -1,6 +1,7 @@
 import {keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 import {bindFilterInput} from './filter-input.js';
+import {tabQuery} from './terminal-tab-picker.js';
 import {pageIndex} from './list-page.js';
 import {wallpaperQuery} from './wallpaper-scenes.js';
 
@@ -12,6 +13,15 @@ const terminalAliases = new Map([
   ['block:search', '跨块搜索', '跨块查找', '搜索命令块', '查找命令块'],
   ['history:open', '命令历史', '历史命令', '搜索命令历史', '查找历史命令'],
   ['session:new', '新建标签', '新建标签页', '新标签页'],
+  ['session:new_shell', '新建shell标签', '新建终端标签'],
+  ['session:new_block', '新建block标签', '新建块标签'],
+  ['session:new_unified', '新建unified标签', '新建统一标签'],
+  ['session:new_chat', '新建chat标签', '新建聊天标签'],
+  ['session:rename', '重命名标签', '标签重命名'],
+  ['session:duplicate', '复制标签页', '复制标签'],
+  ['session:pin', '切换标签置顶'],
+  ['session:mark', '切换标签标记'],
+  ['session:private_title', '切换标题隐私'],
   ['session:prev', '上一个标签', '上一个标签页', '上一标签页'],
   ['session:next', '下一个标签', '下一个标签页', '下一标签页'],
   ['session:recent', '最近标签', '最近标签页', '切回标签页'],
@@ -42,11 +52,21 @@ const terminalAliases = new Map([
   ['wallpaper:motion', '切换壁纸动画', '壁纸动画'],
   ['wallpaper:next', '下一张壁纸', '下一个壁纸'],
   ['wallpaper:previous', '上一张壁纸', '上一个壁纸'],
+  ['ui:shortcuts', '快捷键', '键盘快捷键', '快捷键设置'],
+  ['ui:toggle_sidebar', '切换侧栏', '切换侧边栏'],
+  ['remote:hosts', '远程主机', '远程连接'],
+  ['terminal:git_changes', 'git更改', 'git变更', 'git差异'],
+  ['workflow:open', '工作流', '查找工作流'],
+  ['workspace:search', '搜索会话', '查找会话'],
+  ['workspace:queue', '任务队列'],
+  ['block:search_workspace', '跨窗格搜索', '跨分屏搜索'],
+  ['block:copy_output', '复制命令输出'],
+  ['block:copy_current', '复制当前命令'],
   ['ui:settings', '设置', '打开设置', '终端设置'],
 ].flatMap(([id, ...names]) => names.map(name => [name, id])));
 
 function preferredAction(value) {
-  const term = value.replace(/[ 　]/g, '').replace(/^>/, '');
+  const term = value.replace(/[ 　]/g, '').replace(/^[>＞]/, '').toLowerCase();
   return terminalAliases.get(term) ?? preferredAgentAction(value);
 }
 
@@ -56,7 +76,7 @@ function preferredAgentAction(value) {
   if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)) return;
   // Move one Chinese action to the front. Keep the original search text
   // and require the remaining words to match the same complete command.
-  let term = value.trim().replace(/^>/, '').trimStart().toLowerCase().replace(/ +/g, ' ');
+  let term = value.trim().replace(/^[>＞]/, '').trimStart().toLowerCase().replace(/ +/g, ' ');
   const action = /^(打开|新建|恢复|继续)|(打开|新建|恢复|继续)$/.exec(term);
   if (action) {
     const verb = {打开: 'open', 新建: 'new', 恢复: 'resume', 继续: 'resume'}[action[0]];
@@ -89,18 +109,36 @@ function paletteDetail(action) {
   return typeof action.paletteDetail === 'function' ? action.paletteDetail() : action.paletteDetail ?? '';
 }
 
+// Normalize only the leading scope character, never a path, draft or
+// search term supplied to another tool.
+function scopePrefix(raw, sources) {
+  if (!raw) return '';
+  const key = raw[0].replace(/[＞＃＠！＝：？／]/u, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0));
+  return key === '>' || Object.hasOwn(sources, key) ? key : '';
+}
+
+function paletteQuery(value, sources) {
+  const raw = value.trimStart();
+  const prefix = scopePrefix(raw, sources);
+  const body = raw.slice(prefix.length).trimStart();
+  const term = body.trimEnd();
+  return {value, prefix, body, term, filter: prefix === '#' ? tabQuery(term) : null};
+}
+
 // Prefer exact words in labels and active bindings. Only fall back to a
 // subsequence when a normal search produced no results.
 export function paletteMatches(value, actions, keysFor, sources = {}) {
-  const raw = value.trim();
-  const prefix = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
-  const term = raw.slice(prefix.length).trim();
+  return matchQuery(paletteQuery(value, sources), actions, keysFor, sources);
+}
+
+function matchQuery({value, prefix, term, filter}, actions, keysFor, sources) {
+  if (filter?.error) return [];
   if (prefix && prefix !== '>' && prefix !== '#') return sources[prefix](term);
   const scenes = prefix === '#' ? null : wallpaperQuery(term);
   if (scenes !== null) return scenes.flatMap(id => actions.filter(action => action.id === id));
   const rows = prefix === '#' ? [] : [...actions];
-  if (sources['#'] && (prefix === '#' || !prefix && term)) rows.push(...sources['#']());
-  if (!term) return rows;
+  if (sources['#'] && (prefix === '#' || !prefix && term)) rows.push(...sources['#'](filter));
+  if (!term || filter?.structured) return rows;
   const lowerTerm = term.toLowerCase();
   const words = lowerTerm.split(/\s+/);
   const preferred = preferredAction(value);
@@ -138,7 +176,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const paletteAction = {id: 'ui:command_palette', label: 'Command palette',
     shortcuts: [['ctrl+shift+p', 'Ctrl+Shift+P']], run: toggle};
   const bindable = [...actions, paletteAction];
-  let rows = [], defaultButton = null, renderedQuery = null;
+  let rows = [], defaultButton = null, search = null;
   let bindings;
   const shortcutLabels = new Map();
   const heldKeys = new Map();
@@ -209,9 +247,9 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (dialog.open && !currentQuery()) {
       clearResults();
     } else if (dialog.open) {
-      const matches = matchingActions();
+      const matches = matchQuery(search, actions, keysFor, sources);
       if (!sameRows(matches)) {
-        render(matches);
+        render({next:search, matches});
       } else {
         rows.forEach(({action, hint}) => updateHint(action, hint));
       }
@@ -219,28 +257,42 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     return next.diagnostics;
   }
 
-  function run(action) {
-    if (action.enabled && !action.enabled()) return;
+  function run(action, row) {
+    if (action.enabled && !action.enabled()) {
+      // A stale click must not select a different default or scan the
+      // roster a second time. Only retire the row that failed validation.
+      if (row) {
+        showUnavailable(row);
+        if (row.button === defaultButton) {
+          defaultButton.removeAttribute('data-default-action');
+          defaultButton = null;
+        }
+      }
+      return;
+    }
     if (dialog.open) dialog.close();
     beforeRun(action);
     action.run();
   }
 
-  function updateAvailability({action, button, reason}, pass) {
-    const unavailable = !!action.enabled && !action.enabled(pass);
-    const detail = paletteDetail(action);
-    if (unavailable) {
-      if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
-      const message = action.unavailableReason?.() ?? 'Not available in this view.';
-      if (reason.textContent !== message) reason.textContent = message;
-    } else {
-      if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
-      if (detail && reason.textContent !== detail) reason.textContent = detail;
+  function showUnavailable({action, button, reason}) {
+    if (button.getAttribute('aria-disabled') !== 'true') button.setAttribute('aria-disabled', 'true');
+    const message = action.unavailableReason?.() ?? 'Not available in this view.';
+    if (reason.textContent !== message) reason.textContent = message;
+    if (reason.hidden) reason.hidden = false;
+  }
+
+  function updateAvailability(row, pass) {
+    const {action, button, reason} = row;
+    if (action.enabled && !action.enabled(pass)) {
+      showUnavailable(row);
+      return false;
     }
-    const hideReason = !unavailable && !detail;
-    if (hideReason && reason.textContent) reason.textContent = '';
-    if (reason.hidden !== hideReason) reason.hidden = hideReason;
-    return !unavailable;
+    if (button.getAttribute('aria-disabled') !== null) button.removeAttribute('aria-disabled');
+    const detail = paletteDetail(action);
+    if (reason.textContent !== detail) reason.textContent = detail;
+    if (reason.hidden !== !detail) reason.hidden = !detail;
+    return true;
   }
 
   function updateResults() {
@@ -263,23 +315,22 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
 
   // Keep the current query, selected result and DOM focus on state changes.
   function refreshAvailability() {
-    if (dialog.open && currentQuery()) updateResults();
+    if (!dialog.open || !currentQuery()) return;
+    const previous = defaultButton;
+    updateResults();
+    if (previous !== defaultButton) revealDefault();
   }
 
   function currentQuery() {
-    return !input.composing && query.value === renderedQuery;
+    return !input.composing && query.value === search?.value;
   }
 
   function clearResults() {
     rows = [];
-    defaultButton = renderedQuery = null;
+    defaultButton = search = null;
     list.replaceChildren();
     count.textContent = '';
     empty.hidden = true;
-  }
-
-  function matchingActions() {
-    return paletteMatches(query.value, actions, keysFor, sources);
   }
 
   function sameRows(matches) {
@@ -289,22 +340,39 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     });
   }
 
-  function render(matches = matchingActions(), fromInput = false) {
-    if (renderedQuery !== query.value) list.scrollTop = 0;
-    renderedQuery = query.value;
+  // Enter from the query can skip several unavailable results. Keep that
+  // destination visible without stealing focus from a browsed result.
+  function revealDefault() {
+    if (dialog.open && document.activeElement === query && defaultButton) {
+      defaultButton.scrollIntoView?.({block: 'nearest'});
+    }
+  }
+
+  function render({next = paletteQuery(query.value, sources),
+      matches = matchQuery(next, actions, keysFor, sources), fromInput = false} = {}) {
+    if (search?.value !== next.value) list.scrollTop = 0;
+    search = next;
     if (list.inert) {
       list.inert = false;
       list.removeAttribute('aria-busy');
     }
     for (const selector of scopeButtons) {
-      const pressed = String(query.value.trimStart().startsWith(selector.dataset.scope));
+      const pressed = String(search.prefix === selector.dataset.scope);
       if (selector.getAttribute('aria-pressed') !== pressed) selector.setAttribute('aria-pressed', pressed);
     }
     // Only reuse the current list while typing. Privacy changes and opening
     // the dialog must discard old buttons even when labels happen to match.
     empty.hidden = matches.length > 0;
+    if (!empty.hidden) {
+      empty.textContent = search.filter?.error ?? (search.prefix === '#'
+        ? 'No matching tabs. Try type:local, is:split or dir:"/work/Client A".'
+        : 'No matching commands');
+    }
+    const invalid = String(!!search.filter?.error);
+    if (query.getAttribute('aria-invalid') !== invalid) query.setAttribute('aria-invalid', invalid);
     if (fromInput && dialog.open && sameRows(matches)) {
       updateResults();
+      revealDefault();
       return;
     }
     const focusedAction = rows.find(({button}) => button === document.activeElement)?.action;
@@ -322,12 +390,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       const hint = document.createElement('kbd');
       updateHint(action, hint);
       button.append(hint);
+      const row = {item, action, button, reason, hint, title, icon};
       button.addEventListener('click', () => {
-        if (dialog.open && currentQuery() && rows.some(row => row.button === button) &&
-            button.getAttribute('aria-disabled') !== 'true') run(action);
+        if (dialog.open && currentQuery() && rows.includes(row) &&
+            button.getAttribute('aria-disabled') !== 'true') run(action, row);
       });
       item.append(button);
-      return {item, action, button, reason, hint, title, icon};
+      return row;
     });
     updateResults();
     list.replaceChildren(...rows.map(row => row.item));
@@ -335,6 +404,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (focusedAction) (rows.find(({action}) => action === focusedAction)?.button ?? query).focus();
     if (document.activeElement === query) list.setAttribute('data-query-focus', '');
     else list.removeAttribute('data-query-focus');
+    revealDefault();
   }
 
   function toggle() {
@@ -351,15 +421,13 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   }
 
   const scopeButtons = [...(dialog.querySelectorAll?.('button[data-scope]') ?? [])];
-  for (const selector of scopeButtons) selector.addEventListener('click', () => {
+  function changeScope(key) {
     if (!dialog.open || !currentQuery()) return;
-    const key = selector.dataset.scope;
-    const raw = query.value.trimStart();
-    const current = raw[0] === '>' || Object.hasOwn(sources, raw[0]) ? raw[0] : '';
-    query.value = (key === current ? '' : key+' ') + raw.slice(current.length).trimStart();
+    query.value = (key === search.prefix ? '' : key+' ') + search.body;
     query.focus();
     render();
-  });
+  }
+  for (const selector of scopeButtons) selector.addEventListener('click', () => changeScope(selector.dataset.scope));
   document.addEventListener('aether-tab-privacy-changed', () => {
     if (!dialog.open) return;
     if (currentQuery()) render();
@@ -375,14 +443,17 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   paletteButton.addEventListener('click', toggle);
   dismiss.addEventListener('click', () => dialog.close());
   const input = bindFilterInput(query, () => {
-    if (dialog.open) render(matchingActions(), true);
+    if (dialog.open) render({fromInput:true});
   }, () => {
     // The previous results may remain visible while the IME owns the
     // field. Never preview a partial query or activate its old default.
     list.inert = true;
     list.setAttribute('aria-busy', 'true');
   });
-  query.addEventListener('focus', () => list.setAttribute('data-query-focus', ''));
+  query.addEventListener('focus', () => {
+    list.setAttribute('data-query-focus', '');
+    revealDefault();
+  });
   query.addEventListener('focusout', () => list.removeAttribute('data-query-focus'));
   dialog.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' ||
@@ -395,6 +466,34 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         dialog.close();
       }
       return;
+    }
+    if (event.key === 'F5' && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
+        currentQuery() && search.prefix === '#') {
+      event.preventDefault();
+      if (!event.repeat) {
+        query.focus();
+        render();
+      }
+      return;
+    }
+    if (event.ctrlKey && !event.altKey && !event.metaKey && currentQuery()) {
+      if (!event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        query.focus();
+        // Leave an explicit scope in place when replacing the search text.
+        const start = search.prefix ? query.value.length - search.body.length : 0;
+        query.setSelectionRange(start, query.value.length);
+        return;
+      }
+      if (scopeButtons.length && (event.key === 'Tab' || event.code === 'Tab')) {
+        event.preventDefault();
+        if (event.repeat) return;
+        const index = scopeButtons.findIndex(button => button.dataset.scope === search.prefix);
+        const length = scopeButtons.length;
+        const next = event.shiftKey ? (index <= 0 ? length - 1 : index - 1) : (index + 1) % length;
+        changeScope(scopeButtons[next].dataset.scope);
+        return;
+      }
     }
     const fromQuery = event.target === query;
     const index = fromQuery ? -1 : rows.findIndex(({button}) => button === event.target);

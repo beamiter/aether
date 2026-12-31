@@ -6033,20 +6033,39 @@ for(let index=0;index<9;index++){
     enabled:()=>!!invoke&&!startupSettings?.safeMode,run:()=>remoteHosts.open({index})});
 }
 availableActions.push({id:'ui:shortcuts',...clickAction('Keyboard shortcuts','#shortcut-settings-open')});
-// Lookup is restricted to public display titles. Re-resolve the exact pane
-// and title at activation time, even if a tab has since moved or closed.
-function paletteTabs(){
-  return terminalTabs().map(({id,target,title})=>({
-    label:'Switch to tab · '+title,
-    enabled:(pass={})=>{
-      // A render checks all visible tabs together. Activation starts a
-      // fresh lookup even if the roster changed in the same event loop.
-      const tabs=pass.tabs??=new Map(navigationTabs(pass).map(tab=>[tab.id,tab]));
-      const tab=tabs.get(id);
-      return !!tab&&tab.target===target&&tab.title===title&&tab.available;
-    },
-    run:()=>{workbench.closeCenter(false);selectTerminalTab({id,target});},
-  }));
+// Mixed searches use only the visible title. In the explicit Tabs scope
+// use the same public roster as the picker, never the raw session or owner.
+function paletteTabDetail(tab){
+  const kind={local:'Local',ssh:'SSH',docker:'Docker',remote:'Remote'}[tab.kind];
+  const mode=tab.presentation;
+  return [kind,mode&&mode[0].toUpperCase()+mode.slice(1),tab.current&&'Current',
+    tab.pinned&&'Pinned',tab.marked&&'Marked',tab.private&&'Private',
+    tab.directory!==tab.title&&tab.directory].filter(Boolean).join(' · ');
+}
+function paletteTabs(filter){
+  const rows=terminalTabs();
+  return (filter?.structured?rows.filter(filter.matches):rows).map(row=>{
+    const {id,target,title}=row;
+    const detail=filter?paletteTabDetail(row):'';
+    const matches=tab=>tab?.id===id&&tab.target===target&&tab.title===title&&tab.available&&
+      (!filter||paletteTabDetail(tab)===detail&&(!filter.structured||filter.matches(tab)));
+    return {
+      label:'Switch to tab · '+title,
+      paletteDetail:detail,
+      enabled:(pass={})=>{
+        // Share a lookup per render. Activation rechecks the live tab and
+        // filter even if a directory or a mark changed in this event loop.
+        const tabs=pass.tabs??=new Map(navigationTabs(pass).map(tab=>[tab.id,tab]));
+        return matches(tabs.get(id));
+      },
+      unavailableReason:()=>filter?'Tab changed or unavailable. Press F5 to refresh.':'Tab changed or unavailable.',
+      run:()=>{
+        workbench.closeCenter(false);
+        // Keep the same checks while waiting for pending keyboard receipts.
+        selectTerminalTab({id,target},()=>terminalTabs().filter(matches));
+      },
+    };
+  });
 }
 function scopedSearch(label,enabled,run,unavailable){
   return query=>[{label:query?label+' · '+query:label,enabled,

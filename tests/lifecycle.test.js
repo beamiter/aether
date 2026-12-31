@@ -6249,6 +6249,80 @@ test('a public peer adopted into a private split immediately drops its public si
  }
 });
 
+test('palette tab filters use visible fields and recheck directory and privacy on activation',async()=>{
+ let directories;
+ const {h,switches,palette}=await workspaceNavigation({
+  installLayoutDirectories({onDirectories}){directories=onDirectories;return {request(){},refresh:async()=>{}};},
+ });
+ const first={session:'1'.repeat(32),epoch:1,cwd:'/work/Client A'};
+ const form=h.el('#local-tab-rename');form.elements={title:{value:'',focus(){}}};
+ h.click('#local-tab-rename-open');
+ form.elements.title.value='Build server';form.handlers.submit({preventDefault(){}});
+ await h.click('#new-local-tab');
+ directories([first]);
+ h.click('#command-palette-open');
+ const query=h.el('#command-palette-query'),dialog=h.el('#command-palette');
+ const find=value=>{
+  query.value=value;query.handlers.input();
+  return h.el('#command-palette-results').options.map(item=>item.children[0]);
+ };
+ assert(!find('Client A').some(button=>button.children[0].textContent.startsWith('Switch to tab')),
+   'mixed searches keep directories out of tab results');
+ for(const term of ['# bldsrv','# “Build server”','# Client A','# local shell 1','# 类型：本地 模式：终端 -状态：当前 窗格数：1']){
+  const rows=find(term);
+  assert.equal(rows.length,1,term);
+  assert.match(rows[0].children[0].textContent,/Build server/);
+ }
+ const [old]=find('＃ 目录：“/work/Client A”');
+ assert.match(old.children[0].children[0].textContent,/Client A/);
+ directories([{...first,cwd:'/work/Client B'}]);
+ old.click();
+ assert(dialog.open);
+ assert.deepEqual(switches,[2]);
+ palette.refreshAvailability();
+ assert.equal(old.getAttribute('aria-disabled'),'true');
+ const [current]=find('# dir:"/work/Client B"');
+ current.click();
+ await tick();await tick();
+ assert.deepEqual(switches,[2,1]);
+ assert(!dialog.open);
+ h.click('#command-palette-open');
+ const [publicRow]=find('# title:Build server');
+ h.click('#workspace-group-private-title');
+ publicRow.click();
+ assert(dialog.open);
+ for(const term of ['# title:Build server','# Client B','# local shell 1','# is:private mode:shell']){
+  assert.equal(find(term).length,0,term);
+ }
+ const [hidden]=find('＃ 状态：私密');
+ assert.match(hidden.children[0].textContent,/Private tab/);
+ assert.doesNotMatch(hidden.children[0].children[0].textContent,/Client B|Shell|Build server/);
+});
+
+test('a tab that loses its mark cannot be activated by an old filtered palette result',()=>{
+ const tab={id:'tab',title:'Original',kind:'local',target:{},available:true,marked:true};
+ const h=harness(async()=>null,undefined,undefined,undefined,{},undefined,{distinguishTabs:()=>[tab]});
+ h.click('#command-palette-open');
+ const query=h.el('#command-palette-query');
+ query.value='# is:marked';query.handlers.input();
+ const button=h.el('#command-palette-results').options[0].children[0];
+ tab.marked=false;
+ button.click();
+ const dialog=h.el('#command-palette');
+ assert(dialog.open);
+ assert.equal(button.getAttribute('aria-disabled'),'true');
+ assert.match(button.children[0].children[0].textContent,/F5/);
+ const refresh=()=>dialog.handlers.keydown({key:'F5',target:query,preventDefault(){this.defaultPrevented=true;}});
+ refresh();
+ assert.equal(h.el('#command-palette-results').options.length,0);
+ tab.marked=true;
+ refresh();
+ assert.equal(query.value,'# is:marked');
+ assert.equal(h.el('#command-palette-results').options.length,1);
+ button.click();
+ assert(dialog.open);
+});
+
 test('palette tab and split shortcuts share one lookup per refresh and recheck on activation',async()=>{
  let lists=0,snapshots=0,shell;
  const {h}=await workspaceNavigation({
