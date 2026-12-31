@@ -25,7 +25,12 @@ function palette(actions, scopes = {}) {
       replaceChildren(...children) { this.children = children; },
       querySelectorAll() { return this.children.map(child => child.children[0]); },
       click() { this.send('click'); },
-      focus() { doc.activeElement = this; },
+      focus() {
+        if (doc.activeElement === this) return;
+        doc.activeElement?.send('focusout');
+        doc.activeElement = this;
+        this.send('focus');
+      },
       setSelectionRange(start, end) { this.selection = this.value.slice(start, end); },
       showModal() { this.open = true; },
       close() { this.open = false; },
@@ -40,6 +45,10 @@ function palette(actions, scopes = {}) {
       return nodes.get(id);
     },
   });
+  doc.defaultView.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(node) { node.resize = this.callback; }
+  };
   const selectors = ['>', ...Object.keys(scopes.sources ?? {})].map(scope => {
     const button = element('button');
     button.dataset.scope = scope;
@@ -74,6 +83,20 @@ test('Escape dismisses a populated palette after composition has finished', () =
   const key = ui.dialog.send('keydown', {key:'Escape',target:ui.query});
   assert.equal(key.defaultPrevented, true);
   assert.equal(ui.dialog.open, false);
+});
+
+test('immediate reopen never targets a hidden palette control or blurs a restored terminal', () => {
+  const body = {send() {}}, terminal = {blur:() => assert.fail('lost terminal focus')};
+  const ui = palette([], {paletteScope:target => target === body});
+  ui.dialog.contains = node => node === ui.query;
+  ui.query.blur = () => { ui.doc.activeElement = body; };
+  ui.dialog.send('keydown', {key:'Escape', target:ui.query});
+  assert.equal(ui.focused, body);
+  ui.press('p', {ctrlKey:true, shiftKey:true, target:ui.focused});
+  assert.equal(ui.dialog.open, true);
+  ui.dialog.close = () => { ui.dialog.open = false; ui.doc.activeElement = terminal; };
+  ui.close.click();
+  assert.equal(ui.focused, terminal);
 });
 
 test('palette waits out WebKit preedit and never runs a preview or the previous scoped action', () => {
@@ -332,6 +355,85 @@ test('query Enter picks the first available action, focused disabled Enter does 
   assert.equal(called, 1);
 });
 
+test('Tab enters a long list at the default and keeps a browsed explanation across updates', () => {
+  let ready = false;
+  const calls = [];
+  const ui = palette(Array.from({length:180}, (_,i) => ({
+    label:'Command '+i, enabled:()=>i >= 7 || (i === 0 && ready), run:()=>calls.push(i),
+  })));
+  const stops = () => ui.buttons.filter(button=>button.tabIndex===0);
+  const key = (key,flags={}) => ui.dialog.send('keydown',{key,target:ui.focused,...flags});
+  assert.deepEqual(stops(),[ui.buttons[7]]);
+  assert.equal(key('Tab').defaultPrevented,undefined);
+  stops()[0].focus();
+  key('ArrowUp');
+  assert.equal(ui.focused,ui.buttons[6]);
+  assert.deepEqual(stops(),[ui.focused]);
+  ready = true;
+  ui.shell.refreshAvailability();
+  assert.deepEqual(stops(),[ui.buttons[6]]);
+  key('Enter');
+  assert.deepEqual(calls,[]);
+  key('f',{ctrlKey:true});
+  assert.deepEqual(stops(),[ui.buttons[0]]);
+  ready = false;
+  ui.shell.refreshAvailability();
+  assert.deepEqual(stops(),[ui.buttons[7]]);
+  key('Enter');
+  assert.deepEqual(calls,[7]);
+});
+
+test('Tab wraps at the palette edges while preserving native traversal between stops', () => {
+  const ui = palette([{label:'Offline', enabled:()=>false}, {label:'Online'}], {sources:{'#':()=>[]}});
+  const press = (key,flags={}) => ui.dialog.send('keydown',{key,target:ui.focused,...flags});
+  const [offline,online] = ui.buttons;
+  online.focus();
+  assert.equal(press('Tab',{shiftKey:true}).defaultPrevented,undefined);
+  press('ArrowUp');
+  assert.equal(ui.focused,offline);
+  for (const flags of [{altKey:true},{metaKey:true},{isComposing:true},{keyCode:229}]) {
+    assert.equal(press('Tab',flags).defaultPrevented,undefined);
+  }
+  assert.equal(press('Tab').defaultPrevented,true);
+  assert.equal(ui.focused,ui.close);
+  assert.equal(press('Tab').defaultPrevented,undefined);
+  assert.equal(press('Tab',{shiftKey:true}).defaultPrevented,true);
+  assert.equal(ui.focused,offline);
+
+  ui.query.focus();
+  ui.search('＃ 无结果');
+  assert.equal(ui.buttons.length,0);
+  ui.selectors[1].focus();
+  press('ArrowLeft');
+  assert.equal(ui.focused,ui.selectors[0]);
+  assert.equal(press('Unidentified',{code:'Tab'}).defaultPrevented,true);
+  assert.equal(ui.focused,ui.close);
+  assert.equal(press('ISOLeftTab',{shiftKey:true}).defaultPrevented,true);
+  assert.equal(ui.focused,ui.selectors[0]);
+  assert.equal(press('Tab',{ctrlKey:true}).defaultPrevented,true);
+  assert.equal(ui.focused,ui.query);
+  assert.equal(ui.query.value,'> 无结果');
+});
+
+test('disabled exact matches keep a Tab stop on their explanation and cannot redirect Enter', () => {
+  const ui = palette([
+    {id:'agent:launch:codex',label:'Open Codex CLI',enabled:()=>false},
+    {label:'Open Codex IDE',run:()=>assert.fail('wrong command')},
+  ]);
+  ui.search('open codex');
+  assert.deepEqual(ui.buttons.map(button=>button.tabIndex),[0,-1]);
+  ui.buttons[0].focus();
+  ui.enter(ui.focused);
+  assert.equal(ui.dialog.open,true);
+  ui.query.focus();
+  ui.search('open code');
+  assert.deepEqual(ui.buttons.map(button=>button.tabIndex),[-1,0]);
+  ui.search('no match');
+  assert.equal(ui.buttons.length,0);
+  ui.search('open codex');
+  assert.deepEqual(ui.buttons.map(button=>button.tabIndex),[0,-1]);
+});
+
 test('the highlighted default follows availability without replacing results or moving focus', () => {
   let firstAvailable = false, secondAvailable = true;
   const calls = [];
@@ -514,6 +616,37 @@ test('Ctrl+Tab cycles scopes in both directions and Ctrl+F edits only the query 
   assert.deepEqual(calls,[]);
 });
 
+test('scopes occupy one Tab stop and arrow navigation leaves the search unchanged until activation', () => {
+  const ui = palette([], {sources:{'#':()=>[], '?':()=>[]}});
+  const [actions,tabs,conversations] = ui.selectors;
+  const stops = () => ui.selectors.filter(button=>button.tabIndex===0);
+  const press = (key,flags={}) => ui.dialog.send('keydown',{target:ui.focused,key,...flags});
+  assert.deepEqual(stops(),[actions]);
+  ui.search('＃ 你好');
+  assert.deepEqual(stops(),[tabs]);
+  tabs.focus();
+  for (const flags of [{ctrlKey:true},{altKey:true},{shiftKey:true},{metaKey:true},{keyCode:229},{isComposing:true}]) {
+    assert.equal(press('ArrowRight',flags).defaultPrevented,undefined);
+  }
+  assert.equal(ui.focused,tabs);
+  for (const [key,button] of [['End',conversations],['ArrowRight',actions],['ArrowLeft',conversations],
+    ['Home',actions],['ArrowRight',tabs],['ArrowRight',conversations]]) {
+    assert.equal(press(key).defaultPrevented,true);
+    assert.equal(ui.focused,button);
+    assert.deepEqual(stops(),[button]);
+    assert.equal(tabs.getAttribute('aria-pressed'),'true');
+    assert.equal(ui.query.value,'＃ 你好');
+  }
+  assert.equal(press('Enter',{code:'Enter'}).defaultPrevented,undefined);
+  conversations.click();
+  assert.equal(ui.focused,ui.query);
+  assert.equal(ui.query.value,'? 你好');
+  assert.deepEqual(stops(),[conversations]);
+  assert.equal(ui.press('Enter',{code:'Enter',repeat:true}).defaultPrevented,true);
+  ui.release('Enter',{code:'Enter'});
+  assert.equal(press('ArrowRight').defaultPrevented,undefined);
+});
+
 test('full-width prefixes change only the scope and keep the original term for activation', () => {
   const calls = [];
   for (const [prefix,full] of [['@','＠'],['!','！'],['=','＝'],[':','：'],['?','？'],['/','／']]) {
@@ -552,6 +685,37 @@ test('the default stays visible when higher rows are unavailable without moving 
   ui.shell.refreshAvailability();
   assert.deepEqual(seen,[[1,'nearest'],[0,'nearest']]);
   assert.equal(ui.focused,ui.buttons[0]);
+});
+
+test('resizing keeps a focused result visible unless it was manually scrolled away', () => {
+  const ui = palette([{label:'First'}, {label:'Last'}]);
+  const list = ui.doc.querySelector('#command-palette-results');
+  const [first,last] = ui.buttons;
+  const seen = [];
+  list.clientWidth = 500;
+  list.getBoundingClientRect = () => ({top:0,bottom:250});
+  last.getBoundingClientRect = () => ({top:300,bottom:350});
+  last.scrollIntoView = options => seen.push(options.block);
+  list.resize();
+  last.focus();
+  list.clientWidth = 250;
+  list.send('scroll'); // Layout can adjust the scroll offset before ResizeObserver runs.
+  list.resize();
+  assert.deepEqual(seen,['nearest']);
+  assert.equal(ui.focused,last);
+  list.send('scroll');
+  list.resize();
+  assert.deepEqual(seen,['nearest']);
+  first.focus();
+  last.focus();
+  list.resize();
+  ui.selectors[0].focus();
+  list.resize();
+  assert.equal(ui.focused,ui.selectors[0]);
+  last.focus();
+  ui.dialog.close();
+  list.resize();
+  assert.deepEqual(seen,['nearest','nearest']);
 });
 
 test('palette searches the sidebar hint and restores it after temporary unavailability', () => {

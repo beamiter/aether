@@ -1382,7 +1382,15 @@ def exercise_shortcuts(driver, env):
     driver.click("#shortcut-settings form button")
     driver.type("#ime-input", "\ue038")  # F8
     check(driver, "document.querySelector('#command-palette').open", "the palette alias did not run")
-    driver.type("#command-palette-query", "\ue00c")
+    # The query, search scopes and commands should be three consecutive
+    # keyboard stops, including when unavailable actions precede the default.
+    driver.keys("\ue004")  # Tab
+    check(driver, """document.activeElement === document.querySelector('#palette-scopes button')""",
+          "Tab skipped the default command scope")
+    driver.keys("\ue004")
+    check(driver, """document.activeElement.matches('#command-palette-results [data-default-action]')""",
+          "Tab did not focus the command highlighted in the query")
+    driver.keys("\ue00c")  # Escape
     check(driver, "document.activeElement.id === 'ime-input'", "the command palette did not return focus")
     driver.type("#ime-input", "\ue037")  # F7
     check(driver, """
