@@ -161,6 +161,12 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     view.selected=entry;
     setHighlight(entry.button,true);
   }
+  function revealChoice(){
+    if(dialog.open&&active&&!active.busy)active.selected?.button.scrollIntoView?.({block:'nearest'});
+  }
+  // A narrower result list can wrap rows while focus stays in the query.
+  const Observe=document.defaultView?.ResizeObserver;
+  if(Observe)new Observe(revealChoice).observe(results);
   function controls(view){
     if(query.disabled!==view.busy)query.disabled=view.busy;
     tabs.disabled=panes.disabled=view.busy||input.composing||!isFocused();
@@ -237,7 +243,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     }
     controls(view);
     if(focused&&!view.busy&&isFocused())(retainedFocus?.button??query).focus({preventScroll:true});
-    if(!view.busy)view.selected?.button.scrollIntoView?.({block:'nearest'});
+    revealChoice();
   }
   async function choose(view,entry,token){
     if(!isFocused()||!dialog.open||active!==view||view.busy||input.composing||selecting||view.render!==token||!entry.available||query.value!==view.text)return false;
@@ -369,7 +375,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       highlight(view,next);
       if(focused)next.button.focus({preventScroll:true});
       else announcement.textContent=next.label;
-      next.button.scrollIntoView?.({block:'nearest'});
+      revealChoice();
     }else if(event.key==='Enter'){
       const useSelection=event.target===query||event.target===dialog;
       const nativeButton=event.target===dismiss||event.target===tabs||event.target===panes||

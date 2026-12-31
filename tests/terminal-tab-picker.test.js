@@ -15,6 +15,10 @@ function setup(initial,selectTab,onSelected,listPanes){
   scrollIntoView(options){this.scrolled=options;},select(){this.selection=[0,this.value.length];},
  });
  const document={...element(),defaultView:element(),hasFocus:()=>windowFocused,createElement:element,querySelector(selector){if(!nodes.has(selector))nodes.set(selector,element());return nodes.get(selector);}};
+ document.defaultView.ResizeObserver=class {
+  constructor(callback){this.callback=callback;}
+  observe(node){node.resize=this.callback;}
+ };
  const control=name=>document.querySelector(`#terminal-tab-picker${name?'-'+name:''}`);
  const picker=installTerminalTabPicker(document,{listTabs:()=>rows,listPanes,onSelected,selectTab:async (row,panes)=>{selected.push(row);return selectTab?.(row,panes);}});
  const buttons=()=>control('results').children.map(item=>item.children[0]);
@@ -259,6 +263,31 @@ test('opening, filtering and reordering the picker reveal the active keyboard ch
  h.query('');h.buttons()[0].focus();h.rows([b,a]);h.picker.refresh();
  assert.equal(h.focused(),h.buttons()[1]);
  assert.equal(h.buttons()[1].scrolled.block,'nearest');
+});
+test('resizing reveals the selected result without moving query focus or scrolling a busy or closed picker',async()=>{
+ const h=setup([descriptor(1,'One'),descriptor(2,'Two')],()=>false);
+ h.picker.open();
+ const results=h.control('results');
+ h.key('End',{ctrlKey:true});
+ const last=h.buttons()[1];
+ last.scrolled=null;
+ results.clientHeight=40;
+ results.resize();
+ assert.equal(last.scrolled.block,'nearest');
+ assert.equal(h.focused(),h.control('query'));
+ assert.deepEqual(h.selected,[]);
+ h.key('Enter');
+ results.resize();
+ assert.equal(h.buttons()[1].scrolled,undefined);
+ await tick();
+ const retry=h.buttons()[1];
+ retry.scrolled=null;
+ h.control('').open=false; // Native close events are queued.
+ results.resize();
+ assert.equal(retry.scrolled,null);
+ h.control('').handlers.close();
+ results.resize();
+ assert.deepEqual(h.buttons(),[]);
 });
 test('Page keys use the visible list height, skip unavailable rows, and stop at the ends',async()=>{
  const rows=Array.from({length:8},(_,i)=>descriptor(i,'Host '+i,'ssh',{available:i!==3&&i!==7}));

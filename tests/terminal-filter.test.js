@@ -11,14 +11,16 @@ function setup() {
     addEventListener(name, fn){this.handlers[name]=fn;},
     getAttribute(name){return this.attributes[name] ?? null;},
     setAttribute(name, value){this.attributes[name]=value;},
-    focus(){this.focused=true;}, select(){this.selection=this.value;},
+    focus(){this.focused=true;document.activeElement=this;}, select(){this.selection=this.value;},
+    offsetTop:0, offsetHeight:0, scrollTop:0, clientHeight:0, scrollHeight:0,
+    getBoundingClientRect(){return {top:this.offsetTop,bottom:this.offsetTop+this.offsetHeight};},
     scrollIntoView(){this.scrolled=true;}, click(){clicks.push(this.textContent);},
   });
   const get = id => {
     if (!nodes.has(id)) nodes.set(id,element());
     return nodes.get(id);
   };
-  const document = {...element(), getElementById:get, defaultView:{...element(),
+  const document = {...element(), getElementById:get, querySelector:get, defaultView:{...element(),
     MutationObserver:class {constructor(handler){notify=handler;} observe(){}},
   }};
   const field=get('terminal-filter'), status=get('terminal-filter-empty');
@@ -27,6 +29,7 @@ function setup() {
   const focus=installTerminalFilter(document,{findPanes:q=>transfers.push(q),leave:()=>clicks.push('leave')});
   function add(list,label,fields={},directory='') {
     const button=element();
+    button.parentElement=lists[list];
     setTabLabel(button,label,directory,{kind:'local',...fields});
     lists[list].children.push(button);
     return button;
@@ -61,6 +64,86 @@ test('sidebar filters combine public fields and retire private paths, modes and 
   assert(!row.hidden);
   h.focus();
   assert.equal(h.field.selection,'Private is:split');
+});
+
+test('paging follows the nested tab viewport and the expanded panes, clearing the sticky header',()=>{
+  const h=setup(), sidebar=h.get('terminal-sidebar'), tabs=h.get('workspace-group-tabs');
+  sidebar.clientHeight=166;
+  h.get('.sidebar-head').offsetHeight=36;
+  tabs.clientHeight=64;
+  tabs.scrollHeight=160;
+  for(let i=0;i<5;i++) h.add(0,'Tab '+i).offsetTop=100+32*i;
+  h.lists[0].children[1].disabled=true;
+  for(let i=0;i<3;i++) h.add(1,'Local '+i).offsetTop=198+32*i;
+  h.add(2,'SSH 0',{kind:'ssh'}).offsetTop=332;
+  h.add(2,'SSH 1',{kind:'ssh'}).offsetTop=364;
+  const chosen=()=>h.get('terminal-filter-selection').textContent;
+  h.focus();
+  h.key('Home',{ctrlKey:true});
+  assert.equal(chosen(),'Tab 0');
+  for(const label of ['Tab 2','Tab 4','Local 0','Local 2','SSH 1','SSH 1']){
+    assert(h.key('PageDown'));
+    assert.equal(chosen(),label);
+  }
+  h.lists[1].children[2].getBoundingClientRect=()=>({top:12});
+  sidebar.scrollTop=230;
+  h.key('PageUp');
+  assert.equal(chosen(),'Local 2');
+  assert.equal(sidebar.scrollTop,206);
+  h.get('local-tabs').open=false;
+  // Folding the locals also moves both SSH rows up in the layout.
+  for(const button of h.lists[2].children) button.offsetTop-=106;
+  h.key('End',{ctrlKey:true});
+  h.key('PageUp');
+  assert.equal(chosen(),'Tab 4');
+  h.key('PageUp');h.key('PageUp');h.key('PageUp');
+  assert.equal(chosen(),'Tab 0');
+  assert.deepEqual(h.clicks,[]);
+  assert.equal(h.document.activeElement,h.field);
+  for(const modifier of [{shiftKey:true},{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},{keyCode:229}])
+    assert.equal(h.key('PageDown',modifier),false);
+  assert.equal(chosen(),'Tab 0');
+  tabs.scrollTop=96;
+  h.field.scrolled=false;
+  h.query('Tab');
+  assert.equal(tabs.scrollTop,0);
+  assert(h.field.scrolled);
+});
+
+test('duplicate input and cancelled composition keep the chosen result, while a changed query starts fresh',()=>{
+  const h=setup();
+  h.add(0,'First');h.add(0,'Second');
+  h.query('type:local');
+  h.key('End',{ctrlKey:true});
+  h.query('type:local');
+  h.key('Enter');
+  h.field.handlers.compositionstart();
+  h.query('type:local 中');
+  assert.equal(h.key('PageUp'),false);
+  h.key('Enter');
+  assert.deepEqual(h.clicks,['Second']);
+  h.field.handlers.compositionend({data:''});
+  h.query('type:local');
+  h.field.handlers.keyup({key:'Escape'});
+  h.key('Enter');
+  h.query('First');h.key('Enter');
+  assert.deepEqual(h.clicks,['Second','Second','First']);
+});
+
+test('navigation without an available result cannot arm Enter for a later replacement',()=>{
+  const h=setup();
+  const old=h.add(0,'First');
+  h.query('type:local');
+  h.key('ArrowDown');
+  old.disabled=true;
+  h.notify();
+  h.key('PageDown');h.key('ArrowDown');
+  h.add(0,'Second');h.notify();
+  h.query('type:local');h.key('Enter');
+  assert.deepEqual(h.clicks,[]);
+  assert.match(h.status.textContent,/selection changed/i);
+  h.key('PageDown');h.key('Enter');
+  assert.deepEqual(h.clicks,['Second']);
 });
 
 test('navigation skips folded lists, disabled panes and SSH recovery buttons, then rechecks live visibility',()=>{

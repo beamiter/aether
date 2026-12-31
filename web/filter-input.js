@@ -27,6 +27,11 @@ export function bindFilterInput(field, onInput, onStart) {
     if (!composing || timer !== null) return;
     timer = setTimeout(finish, 180);
   }
+  // Native search controls can clear the whole field on the same Escape
+  // that dismisses an IME candidate, even just after an empty GTK end.
+  if (field.type === 'search') field.addEventListener('keydown', event => {
+    if (composing && event.key === 'Escape') event.preventDefault();
+  });
   field.addEventListener('compositionstart', () => begin());
   field.addEventListener('input', event => {
     if (event?.isComposing) {

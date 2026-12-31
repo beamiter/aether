@@ -1,4 +1,5 @@
 import {bindFilterInput} from './filter-input.js';
+import {pageIndex} from './list-page.js';
 import {tabQuery} from './terminal-tab-picker.js';
 
 // Only the fields exposed by setTabLabel participate in search. In
@@ -20,12 +21,32 @@ export function installTerminalFilter(document, {findPanes, leave}) {
   const field = get('terminal-filter'), status = get('terminal-filter-empty');
   const announcement = get('terminal-filter-selection');
   const panes = get('terminal-filter-panes');
+  const sidebar = get('terminal-sidebar'), header = document.querySelector('.sidebar-head');
+  const groups = get('workspace-group-tab-list'), viewport = get('workspace-group-tabs');
   const sections = [
-    [get('workspace-group-tab-list'),get('sidebar-terminals')],
+    [groups,get('sidebar-terminals')],
     [get('local-tab-list'),get('local-tabs')],
     [get('ssh-view-tab-list'),get('sidebar-remote')],
   ];
   let text = '', filter = null, selected = null, selectedKey, lost = false;
+
+  function page(available, index, step) {
+    // Only the group list has its own scrollbar. Account for its clipped
+    // rows when measuring distances to the panes below it.
+    const clipped = viewport.scrollHeight - viewport.clientHeight;
+    const height = sidebar.clientHeight - header.offsetHeight;
+    const inGroups = button => button.parentElement === groups;
+    const size = clipped && inGroups(available[index]) ? Math.min(height, viewport.clientHeight) : height;
+    return pageIndex(available, index, step, size, button =>
+      ({offsetTop:button.offsetTop + (inGroups(button) ? 0 : clipped)}));
+  }
+
+  function reveal(node) {
+    node.scrollIntoView({block:'nearest'});
+    // The sticky workspace header covers the top of the scrollable area.
+    const covered = header.getBoundingClientRect().bottom - node.getBoundingClientRect().top;
+    if (covered > 0) sidebar.scrollTop -= Math.ceil(covered);
+  }
 
   function highlight(button) {
     if (selected && selected !== button) delete selected.dataset.filterSelected;
@@ -56,7 +77,7 @@ export function installTerminalFilter(document, {findPanes, leave}) {
       highlight(null);
       lost = true;
     } else if (selected) highlight(selected);
-    if (moving) lost = false;
+    if (moving && available.length) lost = false;
     const message = filter?.error || (filter && !count ? 'No matching terminals' :
       filter && !available.length ? 'No available terminals' :
       lost ? 'The selection changed. Use ↑ or ↓ to choose again.' : '');
@@ -70,16 +91,23 @@ export function installTerminalFilter(document, {findPanes, leave}) {
     highlight(null);
   }
   function applyInput() {
-    resetSelection();
+    // A cancelled preedit or duplicate commit can emit another input for
+    // the same query. Keep the chosen row and revalidate it before Enter.
+    const changed = text !== field.value;
+    if (changed) resetSelection();
     text = field.value;
     filter = text.length > 512 || text.trim() ? tabQuery(text) : null;
     field.setAttribute('aria-invalid', String(!!filter?.error));
     panes.hidden = !filter || !!filter.error;
     panes.disabled = false;
     refresh();
+    if (changed && document.activeElement === field) {
+      // Enter will choose the first available match after a new search.
+      viewport.scrollTop = 0;
+      reveal(field);
+    }
   }
   const input = bindFilterInput(field, applyInput, () => {
-    resetSelection();
     panes.disabled = true;
   });
   panes.addEventListener('click', () => {
@@ -122,16 +150,18 @@ export function installTerminalFilter(document, {findPanes, leave}) {
     } else {
       const move = event.ctrlKey ? {n:'ArrowDown',p:'ArrowUp',home:'Home',end:'End'}[key.toLowerCase()] : key;
       const edge = event.ctrlKey && (move === 'Home' || move === 'End');
-      if (!edge && move !== 'ArrowDown' && move !== 'ArrowUp') return;
+      const paging = move === 'PageDown' || move === 'PageUp';
+      if (!edge && !paging && move !== 'ArrowDown' && move !== 'ArrowUp') return;
       event.preventDefault();
       const available = refresh(true);
       if (!available.length) return;
-      const step = move === 'ArrowUp' ? -1 : 1;
+      const step = move === 'ArrowUp' || move === 'PageUp' ? -1 : 1;
       const index = selected ? available.indexOf(selected) : step < 0 ? 0 : -1;
       const next = edge ? (move === 'Home' ? 0 : available.length-1) :
+        paging ? page(available, Math.max(0,index), step) :
         (index + step + available.length) % available.length;
       highlight(available[next]);
-      selected.scrollIntoView({block:'nearest'});
+      reveal(selected);
     }
   });
 
@@ -149,5 +179,6 @@ export function installTerminalFilter(document, {findPanes, leave}) {
     if (input.composing) return;
     field.focus();
     field.select();
+    if (document.activeElement === field) reveal(field);
   };
 }
