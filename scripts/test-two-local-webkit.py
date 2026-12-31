@@ -6006,7 +6006,25 @@ def exercise_pane_shortcuts(driver, owned, tabs, identities):
         return document.querySelector('#terminal-tab-picker-panes').getAttribute('aria-pressed') === 'true' &&
             document.querySelectorAll('#terminal-tab-picker-results button').length === 4;
     """), "Ctrl+Tab did not reveal all four panes")
-    driver.type("#terminal-tab-picker-query", f"local shell {tabs[1]}\ue007")
+    # Hide the parked shell. From slot 2, Up highlights slot 1 while the
+    # query keeps focus. A native Tab must enter the list there, not at 0.
+    driver.type("#terminal-tab-picker-query", "is:split")
+    wait_for(lambda: driver.execute("""
+        const rows = document.querySelectorAll('#terminal-tab-picker-results button:enabled');
+        return rows.length === 3 && rows[2].getAttribute('aria-current') === 'true' &&
+            rows[2].dataset.selected === 'true';
+    """), "the split picker did not start on the third pane")
+    driver.keys("\ue013")  # Up
+    wait_for(lambda: driver.execute("""
+        return document.activeElement.id === 'terminal-tab-picker-query' &&
+            document.querySelectorAll('#terminal-tab-picker-results button:enabled')[1]?.dataset.selected === 'true';
+    """), "Up did not highlight the second pane from the query")
+    driver.keys("\ue004")  # Tab
+    wait_for(lambda: driver.execute("""
+        return document.activeElement === document.querySelectorAll('#terminal-tab-picker-results button:enabled')[1] &&
+            document.activeElement.dataset.selected === 'true';
+    """), "Tab lost the second pane highlighted in the query")
+    driver.keys("\ue007")  # Enter
     verify(1, "pane-picker")
     driver.keys(ctrl, shift, alt, "P")
     verify(2, "recent")

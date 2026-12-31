@@ -1299,7 +1299,24 @@
     </div>
   </div>
 </section></div>
-<section id="paste-review" hidden aria-label="Review multiline paste"><h2>Review multiline paste</h2><p>Newlines may execute commands. Verify every line before sending. This review applies even when bracketed paste is enabled; terminal modes can change.</p><textarea id="paste-preview" readonly rows="6" spellcheck="false" aria-label="Clipboard text with visual line breaks" aria-describedby="paste-line-endings"></textarea><p id="paste-line-endings">The preview displays CR, LF and CRLF as line breaks. The original clipboard text is shown below as a quoted string: \r means carriage return, \n means line feed, \t means tab and \\ means a literal backslash. Unicode format characters, including bidirectional controls and zero-width joiners, appear as \uXXXX escapes (two escapes for a supplementary character); this does not remove them from the paste. Other characters remain literal, so this is not a complete code-point listing. On delivery, each CRLF pair, lone CR or LF becomes one carriage return. Bracketed paste markers depend on the terminal mode at delivery.</p><pre id="paste-escaped" tabindex="0" role="region" aria-label="Original clipboard text with escaped line endings and format characters" aria-describedby="paste-line-endings"></pre><button id="paste-confirm" type="button" disabled>Send reviewed paste</button> <button id="paste-cancel" type="button">Cancel paste</button></section>
+<section id="paste-review" hidden aria-labelledby="paste-title" aria-describedby="paste-warning">
+  <div class="paste-content">
+    <div class="paste-heading">
+      <h2 id="paste-title"><svg class="ui-icon" aria-hidden="true"><use href="#icon-clipboard"/></svg>Review paste</h2>
+      <span id="paste-summary"></span>
+    </div>
+    <p id="paste-warning" role="status"></p>
+    <textarea id="paste-preview" readonly rows="6" spellcheck="false" aria-label="Text with visual line breaks" aria-describedby="paste-summary paste-warning"></textarea>
+    <h3 id="paste-original">Escaped original</h3>
+    <pre id="paste-escaped" tabindex="0" role="region" aria-labelledby="paste-original" aria-describedby="paste-line-endings"></pre>
+    <p id="paste-line-endings">Each \r, \n or \r\n sends one Return. Tabs appear as \t, backslashes as \\ and hidden formatting as \uXXXX. Bracketed paste depends on the terminal mode when sent.</p>
+  </div>
+  <div class="paste-actions">
+    <button id="paste-line-only" type="button" hidden disabled>Paste without newline</button>
+    <button id="paste-confirm" type="button" disabled>Send original</button>
+    <button id="paste-cancel" type="button" aria-keyshortcuts="Escape">Cancel <kbd>Esc</kbd></button>
+  </div>
+</section>
 <div id="terminal-history-dock">
 <details id="terminal-history" class="terminal-panel" data-panel aria-keyshortcuts="Control+Shift+F">
   <summary>Terminal history</summary>

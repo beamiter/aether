@@ -227,7 +227,7 @@ export function readingCommandAtViewport(rows, cardFor, top, previous=null) {
   return candidate&&contains(candidate)?candidate:null;
 }
 
-export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
+export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVisibility,bookmark,find,filterOutput,compare,exportReview,exportRecords,recall,holdKey,correct,returnToTerminal,copyText,grid,previewOutput,prepareBatch,insertBatch,reviewRerun,canRerun=()=>true,typeAtPrompt,analyzeFailure,canAnalyzeFailure=()=>true,askBlock,canAskBlock=()=>true,announce}){
   const controls=document.querySelector('#command-blocks');
   const toggle=document.querySelector('#command-block-toggle');
   const panel=document.querySelector('#command-block-panel');
@@ -1911,6 +1911,13 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(recall&&!restored){
       const insert=element('button','Insert command at shell prompt');
       insert.type='button';insert.className='command-block-recall';
+      // Native activation runs on Enter down. The receipt can give focus
+      // back to the prompt before keyup, where a repeat would run the draft.
+      insert.addEventListener('keydown',event=>{
+        if(event.key!=='Enter'||event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+        if(event.repeat)event.preventDefault();
+        else holdKey?.(event);
+      });
       insert.addEventListener('click',()=>{
         if(getOwner()!==attachment||panel.hidden)return;
         recall(block,attachment,insert,message=>{if(getOwner()===attachment)feedback(message);});

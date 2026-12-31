@@ -1768,7 +1768,15 @@ function acceptLocalPane(result){
 }
 const pasteReviewPanel=document.querySelector('#paste-review');
 const commandBatchDialog=document.querySelector('#command-block-batch-review');
-const pasteReview=installPasteReview({panel:pasteReviewPanel,preview:document.querySelector('#paste-preview'),escaped:document.querySelector('#paste-escaped'),confirm:document.querySelector('#paste-confirm'),cancel:document.querySelector('#paste-cancel'),getEpoch:inputOwner,send:(text,attachment)=>{if(attachment===owner)enqueueLogical('paste_shell',{text});},onError:message=>{status.textContent=message;}});
+const holdKey=event=>commandPalette.holdKey(event);
+const pasteReview=installPasteReview({
+  panel:pasteReviewPanel,preview:document.querySelector('#paste-preview'),escaped:document.querySelector('#paste-escaped'),
+  summary:document.querySelector('#paste-summary'),warning:document.querySelector('#paste-warning'),
+  lineOnly:document.querySelector('#paste-line-only'),confirm:document.querySelector('#paste-confirm'),
+  cancel:document.querySelector('#paste-cancel'),getEpoch:inputOwner,holdKey,
+  send:(text,attachment)=>{if(attachment===owner)enqueueLogical('paste_shell',{text});},
+  onError:message=>{status.textContent=message;},
+});
 const historyProjection=attachment=>attachment.session===sshSession?attachment===sshHistoryOwner:typeof Channel==='function';
 const history=installHistory({older:document.querySelector('#history-older'),newer:document.querySelector('#history-newer'),refresh:document.querySelector('#history-refresh'),output:document.querySelector('#history-output'),label:document.querySelector('#history-label'),
  first:document.querySelector('#history-first'),latest:document.querySelector('#history-latest'),
@@ -1839,6 +1847,7 @@ function withReviewedInput(attachment,deliver){
 }
 let failedOutputReviewer=null;
 const blocks=installCommandBlocks(document,{
+  holdKey,
   reviewGit:attachment=>{
     if(attachment===gitOwner())gitReview.open();
   },
@@ -4881,7 +4890,7 @@ function terminalRoster(allPanes){
         const position=split&&!hidden?`Pane ${index+1}/${group.panes.length}`:'';
         title=[tab,position,label===tab||label===directory?'':label].filter(Boolean).join(' · ');
       }
-      rows.push({id:allPanes?`${group.id}/${index}`:group.id,title,directory,
+      rows.push({id:allPanes?`${group.id}/${index}`:group.id,groupId:group.id,title,directory,
         kind:binding.viewId?'ssh':remoteShellTabs.get(key)||'local',key,target:binding.owner,split,
         paneCount:group.panes.length,private:hidden,
         ...(!binding.viewId&&publicPaneMode(key,group)),

@@ -1,10 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {installPasteReview} from '../web/paste.js';
-function harness(){
+function harness(options={}){
  const el=()=>({value:'',hidden:false,disabled:false,handlers:{},addEventListener(n,fn){this.handlers[n]=fn;}});
  const panel=el(),preview=el(),escaped=el(),confirm=el(),cancel=el(),sent=[],errors=[];let epoch=1;
- const review=installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch:()=>epoch,send:(text,owner)=>sent.push({text,owner}),onError:m=>errors.push(m)});
- return {panel,preview,escaped,confirm,cancel,sent,errors,...review,setEpoch:value=>epoch=value};
+ const lineOnly=el(),summary=el(),warning=el();
+ const review=installPasteReview({panel,preview,escaped,confirm,cancel,lineOnly,summary,warning,getEpoch:()=>epoch,send:(text,owner)=>sent.push({text,owner}),onError:m=>errors.push(m),...options});
+ return {panel,preview,escaped,confirm,cancel,lineOnly,summary,warning,sent,errors,...review,setEpoch:value=>epoch=value};
 }
 test('single-line paste remains direct and exact, including tabs and Unicode',()=>{
  const h=harness();h.offer('echo\t你好');assert.deepEqual(h.sent,[{text:'echo\t你好',owner:1}]);assert.equal(h.panel.hidden,true);
@@ -14,6 +15,64 @@ test('LF CR and CRLF require original escaped preview and explicit one-shot conf
   const h=harness();h.offer(text);assert.equal(h.sent.length,0);assert.equal(h.escaped.textContent,JSON.stringify(text));assert.equal(h.panel.hidden,false);
   h.confirm.handlers.click();h.confirm.handlers.click();assert.deepEqual(h.sent,[{text,owner:1}]);assert.equal(h.panel.hidden,true);assert.equal(h.preview.value,'');
  }
+});
+test('one visible line offers a separate paste without its final Return, preserving spaces and Unicode',()=>{
+ for(const ending of ['\r\n','\n','\r']){
+  const h=harness(),line='  echo 你好  ',text=line+ending;
+  h.offer(text);
+  assert.equal(h.lineOnly.hidden,false);
+  assert.equal(h.lineOnly.disabled,false);
+  assert.equal(h.summary.textContent,'1 line · '+Buffer.byteLength(text)+' bytes');
+  assert.match(h.warning.textContent,/trailing newline/);
+  assert.equal(h.preview.rows,2);
+  assert.deepEqual(h.sent,[]);
+  h.preview.value='other';
+  h.escaped.textContent='changed';
+  h.lineOnly.handlers.click();
+  h.confirm.handlers.click();
+  assert.deepEqual(h.sent,[{text:line,owner:1}]);
+  assert.equal(h.summary.textContent+h.warning.textContent,'');
+  assert.equal(h.lineOnly.hidden,true);
+  h.offer(text);h.confirm.handlers.click();
+  assert.equal(h.sent.at(-1).text,text);
+ }
+});
+
+test('the line-only choice never edits a multiline, ambiguous, stale or recalled command',()=>{
+ const h=harness();
+ for(const text of ['\n',' \t\r\n','  \r','x\n\n','x\ry\n','a\tb\n','a\u2028b\n','a\u0085b\n','\u202Egit\n']){
+  h.offer('old\n');h.offer(text);
+  assert.equal(h.lineOnly.hidden,true);
+  assert.equal(h.lineOnly.disabled,true);
+  h.lineOnly.handlers.click();
+  assert.equal(h.panel.hidden,false);
+  assert.equal(JSON.parse(h.escaped.textContent),text);
+  assert.equal(h.sent.length,0);
+ }
+ h.offer('stale\n');h.setEpoch(2);h.lineOnly.handlers.click();
+ assert.equal(h.sent.length,0);
+ const recalled=[];
+ h.offer('stored\n',null,text=>recalled.push(text));
+ h.lineOnly.handlers.click();
+ assert.equal(h.lineOnly.hidden,true);
+ assert.deepEqual(recalled,[]);
+ h.confirm.handlers.click();
+ assert.deepEqual(recalled,['stored\n']);
+});
+
+test('review resets scroll and distinguishes CRLF, hidden formatting and Unicode line separators',()=>{
+ const h=harness();
+ h.offer('x\n'.repeat(120));
+ assert.equal(h.preview.rows,7);
+ h.preview.scrollTop=h.escaped.scrollTop=h.panel.scrollTop=100;
+ const text='一\r\n二\r三\u2028\u2029\u0085\u200b';
+ h.offer(text);
+ assert.equal(h.preview.scrollTop+h.escaped.scrollTop+h.panel.scrollTop,0);
+ assert.equal(h.summary.textContent,'3 lines · '+Buffer.byteLength(text)+' bytes');
+ assert.match(h.warning.textContent,/hidden characters/);
+ assert.ok(h.escaped.textContent.includes('\\u2028\\u2029\\u0085\\u200b'));
+ h.confirm.handlers.click();
+ assert.equal(h.sent[0].text,text);
 });
 test('cancel and reset discard text without sending',()=>{
  const h=harness();h.offer('a\nb');h.cancel.handlers.click();h.confirm.handlers.click();h.offer('c\nd');h.reset();h.confirm.handlers.click();assert.deepEqual(h.sent,[]);
@@ -103,10 +162,10 @@ test('single-line format characters retain existing direct paste policy',()=>{
  const h=harness(),text='עברית\u202e\u200d';h.offer(text);assert.deepEqual(h.sent,[{text,owner:1}]);assert.equal(h.panel.hidden,true);
 });
 
-function focusHarness(){
- const h=harness(),document={activeElement:null};let focused=0;
+function focusHarness(options){
+ const h=harness(options),document={activeElement:null};let focused=0;
  const origin={isConnected:true,focus(){focused++;document.activeElement=this;}};
- h.panel.ownerDocument=document;h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel].includes(target);
+ h.panel.ownerDocument=document;h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel,h.lineOnly].includes(target);
  return {...h,document,origin,focused:()=>focused};
 }
 function menuHarness(read){
@@ -259,4 +318,47 @@ test('pending multiline review never submits the draft on Return and does not in
  assert.equal(h.panel.hidden,false);assert.deepEqual(h.sent,[]);
  h.cancel.handlers.click();
  assert.equal(h.handleOriginKey(event),false);
+});
+
+test('a held Return cannot follow review actions or Escape into a shell draft',()=>{
+ for(const action of ['cancel','confirm','lineOnly','escape']){
+  const held=[];
+  const h=focusHarness({holdKey:event=>held.push(event.key)});
+  h.offer('echo ok\r\n',h.origin);
+  const enter={key:'Enter',target:h.origin,currentTarget:h.origin,preventDefault(){}};
+  if(action==='escape'){
+   h.document.activeElement=h.origin;
+   assert.equal(h.handleOriginKey(enter),true);
+   h.handleOriginKey({...enter,key:'Escape',stopPropagation(){}});
+   assert.deepEqual(held,['Enter','Escape']);
+  }else{
+   h.document.activeElement=h[action];
+   assert.equal(reviewKey(h,{target:h[action],key:'Enter'}).prevented,0);
+   assert.deepEqual(held,['Enter']);
+   h[action].handlers.click();
+  }
+  assert.equal(h.document.activeElement,h.origin);
+  assert.equal(h.handleOriginKey({...enter,repeat:true}),true);
+  assert.equal(h.handleOriginKey({...enter,repeat:true,isComposing:true}),false);
+  assert.equal(h.handleOriginKey(enter),false);
+ }
+});
+
+test('a Return queued before a rejected native paste consumes only that press and its repeats',async()=>{
+ for(const value of [null,{kind:'too_large'},{kind:'empty'},{kind:'text',text:'\x1b'},{kind:'text',text:''}]){
+  for(const delay of [20,1500]){
+   let time=0;
+   const h=harness({now:()=>time});
+   const read=h.readNative(Promise.resolve(value),null,false);
+   const permit=h.submitPermit();
+   assert.equal(await read(),null);
+   assert.equal(permit(),false);
+   time+=delay;
+   const enter={key:'Enter',preventDefault(){}};
+   if(delay>750)assert.equal(h.handleOriginKey({...enter,repeat:true}),true);
+   assert.equal(h.handleOriginKey(enter),false);
+   assert.equal(h.errors.length,1);
+   assert.deepEqual(h.sent,[]);
+  }
+ }
 });

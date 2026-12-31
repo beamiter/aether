@@ -4535,6 +4535,39 @@ test('plain Insert and modified non-paste Insert keep terminal key semantics',as
  await tick();assert.equal(prevented,3);assert.equal(seen.length,3);assert.deepEqual(seen.map(({event})=>[event.name,event.shift,event.ctrl,event.alt]),[['Insert',false,false,false],['Insert',true,true,false],['Insert',true,false,true]]);
 });
 
+test('native clipboard review can omit one final Return and guards the physical key across focus changes',async()=>{
+ const sent=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='read_terminal_paste')return {kind:'text',text:'  git diff 中文  \r\n'};
+  if(name==='paste_shell')sent.push(args.text);
+  if(name==='key_event_shell'){sent.push(args.event.name);return true;}
+ });
+ await h.click('#open');
+ const origin=h.el('#ime-input'),action=h.el('#paste-line-only'),panel=h.el('#paste-review');
+ origin.handlers.keydown({currentTarget:origin,key:'v',code:'KeyV',ctrlKey:true,preventDefault(){}});
+ origin.handlers.keyup({currentTarget:origin,key:'v',code:'KeyV',ctrlKey:true});
+ await tick();
+ assert.equal(action.hidden,false);
+ assert.deepEqual(sent,[]);
+ const enter={key:'Enter',code:'Enter',preventDefault(){this.defaultPrevented=true;}};
+ panel.ownerDocument={activeElement:action};panel.contains=node=>node===action;
+ origin.isConnected=true;origin.focus=()=>{panel.ownerDocument.activeElement=origin;};
+ panel.handlers.keydown({...enter,target:action,shiftKey:true});
+ await h.click('#paste-line-only');
+ await tick();
+ assert.deepEqual(sent,['  git diff 中文  ']);
+ assert.equal(panel.ownerDocument.activeElement,origin);
+ h.keyup({key:'Shift',code:'ShiftLeft'});
+ const held={...enter,target:origin};
+ h.keydown(held);
+ assert.equal(held.defaultPrevented,true,'modifier release can clear WebKit repeat');
+ h.keyup({...enter,target:origin});
+ const fresh={...enter,target:origin};
+ h.keydown(fresh);
+ assert.ok(!fresh.defaultPrevented);
+});
+
 test('paste review dismissal returns focus through the production paste event origin',async()=>{
  const sent=[];const h=harness(async(name,args)=>{if(name==='open_shell')return 1;if(name==='paste_shell')sent.push(args.text);return null;});await h.click('#open');
  const panel=h.el('#paste-review'),preview=h.el('#paste-preview'),document={activeElement:null};
@@ -6151,6 +6184,24 @@ test('pane picker opens the only split and switches directly to a parked peer wi
  assert.equal(rows().length,3);
  filter('is:split is:current');assert.equal(rows().length,1);
  assert.match(rows()[0].children[0].textContent,/Pane 1\/2/);
+});
+
+test('the picker keeps a background split selected when leaving its non-current pane',async()=>{
+ const {h,switches}=await workspaceNavigation();
+ const {get,rows,key}=tabPickerControls(h);
+ await h.click('#new-local-tab');await h.click('#split-local');await h.click('#new-local-tab');
+ h.click('#tab-list-open');
+ key('Tab',{ctrlKey:true});
+ assert.equal(rows().length,3);
+ key('Home',{ctrlKey:true});
+ assert.equal(rows()[0].dataset.selected,'true');
+ key('Tab',{ctrlKey:true,shiftKey:true});
+ assert.equal(get('tabs').getAttribute('aria-pressed'),'true');
+ assert.equal(rows()[0].tabIndex,0);
+ assert.equal(rows()[1].tabIndex,-1);
+ assert.deepEqual(switches,[2,3]);
+ key('Enter');await tick();await tick();
+ assert.deepEqual(switches,[2,3,2]);
 });
 
 test('a long public working directory stays searchable in both scopes and retires on a privacy change',async()=>{

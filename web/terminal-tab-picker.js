@@ -119,12 +119,19 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     return rows;
   }
   function capture(row){
-    return {id:row.id,kind:row.kind,target:identity(row),title:row.title,directory:row.directory??'',
+    return {id:row.id,groupId:row.groupId,kind:row.kind,target:identity(row),title:row.title,directory:row.directory??'',
       pinned:row.pinned===true,marked:row.marked===true,private:row.private===true,paneCount:row.paneCount,
       mode:modeLabel(row),current:row.current,available:row.available};
   }
   function sameTab(entry,other){
     return other&&entry.id===other.id&&entry.kind===other.kind&&entry.target===other.target;
+  }
+  function acrossScopes(available,previous){
+    if(!previous)return null;
+    // IDs differ between the two lists. Prefer the very same terminal,
+    // then its parent tab or a matching sibling in a filtered split.
+    return available.find(entry=>entry.kind===previous.kind&&entry.target===previous.target)??
+      (validId(previous.groupId)?available.find(entry=>entry.groupId===previous.groupId):null);
   }
   function resolve(view,entry){
     const row=roster(view).find(row=>row.id===entry.id);
@@ -142,11 +149,17 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     retire();
     if(dialog.open)dialog.close();
   }
+  function setHighlight(button,selected){
+    // A single Tab stop lets users enter the list at their keyboard choice
+    // and leave it without traversing every other available terminal.
+    button.dataset.selected=String(selected);
+    button.tabIndex=selected?0:-1;
+  }
   function highlight(view,entry){
     if(view.selected===entry)return;
-    if(view.selected)view.selected.button.dataset.selected='false';
+    if(view.selected)setHighlight(view.selected.button,false);
     view.selected=entry;
-    entry.button.dataset.selected='true';
+    setHighlight(entry.button,true);
   }
   function controls(view){
     if(query.disabled!==view.busy)query.disabled=view.busy;
@@ -183,7 +196,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     }
     return label;
   }
-  function render(view,refresh=false){
+  function render(view,{refresh=false,scopeChanged=false}={}){
     if(active!==view)return;
     let rows,rosterError=null;
     try{rows=roster(view);}catch(error){rows=[];rosterError=String(error?.message??error);}
@@ -193,7 +206,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     // Terminal chrome updates can arrive while a result is focused or pressed.
     if(refresh&&rosterError===view.rosterError&&entries.length===view.entries.length&&entries.every((entry,index)=>{
       const previous=view.entries[index];
-      return sameTab(entry,previous)&&entry.title===previous.title&&entry.directory===previous.directory&&entry.mode===previous.mode&&
+      return sameTab(entry,previous)&&entry.groupId===previous.groupId&&entry.title===previous.title&&
+        entry.directory===previous.directory&&entry.mode===previous.mode&&
         entry.pinned===previous.pinned&&entry.marked===previous.marked&&entry.private===previous.private&&entry.paneCount===previous.paneCount&&
         entry.current===previous.current&&entry.available===previous.available;
     }))return;
@@ -201,8 +215,9 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     view.rosterError=rosterError;
     const focused=view.entries.find(entry=>entry.button===document.activeElement);
     const retainedFocus=entries.find(entry=>entry.available&&sameTab(entry,focused));
-    const retained=entries.find(entry=>entry.available&&sameTab(entry,view.selected));
     view.available=entries.filter(entry=>entry.available);
+    const retained=scopeChanged?acrossScopes(view.available,view.selected):
+      view.available.find(entry=>sameTab(entry,view.selected));
     const firstAvailable=view.available[0];
     view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
     const token={};view.render=token;view.entries=entries;
@@ -210,7 +225,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     results.replaceChildren();
     for(const entry of entries){
       const item=document.createElement('li'),button=document.createElement('button');
-      button.type='button';button.dataset.tabId=String(entry.id);button.dataset.selected=String(entry===view.selected);
+      button.type='button';button.dataset.tabId=String(entry.id);
+      setHighlight(button,entry===view.selected);
       entry.label=labelResult(button,entry);
       button.setAttribute('aria-current',String(entry.current));
       button.addEventListener('click',()=>choose(view,entry,token));
@@ -246,7 +262,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       }
     }
   }
-  function refresh(){if(active&&dialog.open)render(active,true);}
+  function refresh(){if(active&&dialog.open)render(active,{refresh:true});}
   function setScope(view,expand){
     view.panes=!!listPanes&&expand;
     tabs.setAttribute('aria-pressed',String(!view.panes));
@@ -263,8 +279,8 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     // Keep the committed query, but retire the old result buttons even if
     // the other roster contains the same attachment and display title.
     setScope(view,expand);
-    view.selected=null;view.error=null;
-    render(view);
+    view.error=null;
+    render(view,{scopeChanged:true});
   }
   function open(expand=false,initialQuery=''){
     // Native close events are queued. Reopening in the same turn must
@@ -276,7 +292,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       setScope(active,expand);
     }
     if(!dialog.open)dialog.showModal();
-    render(active,true);if(!active.busy)query.focus();
+    render(active,{refresh:true});if(!active.busy)query.focus();
   }
   function applyInput(){
     if(!dialog.open||!active||active.busy)return;
@@ -320,7 +336,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     if(view.busy||query.value!==view.text)return;
     let key=event.key;
     if(event.ctrlKey){
-      if(key==='Tab'&&listPanes){
+      if((key==='Tab'||key==='ISOLeftTab'||key==='Unidentified'&&event.code==='Tab')&&listPanes){
         event.preventDefault();
         if(!event.repeat)changeScope(!view.panes);
         return;

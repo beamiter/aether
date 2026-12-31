@@ -80,6 +80,48 @@ test('switching between tabs and panes keeps filters and retires the previous sc
  assert.equal(h.buttons().length,2);
 });
 
+test('scope shortcuts track the chosen terminal, then a peer’s parent tab, without activating it',async()=>{
+ const current=descriptor('a','Build A','local',{current:true,groupId:'a',target:{}});
+ const other=descriptor('b','Build B','local',{groupId:'b',target:{}});
+ const first={...current,id:'a/0'};
+ const peer=descriptor('b/0','Build SSH','ssh',{groupId:'b',target:{}});
+ const selected={...other,id:'b/1'};
+ const h=setup([current,other],undefined,undefined,()=>[first,peer,selected]);
+ h.picker.open();
+ h.query('Build');
+ h.key('ArrowDown');
+ const stale=h.buttons()[1];
+ h.key('Tab',{ctrlKey:true});
+ assert.equal(h.buttons()[2].dataset.selected,'true','the exact terminal wins over its first sibling');
+ await stale.handlers.click();
+ h.key('ArrowUp');
+ assert.equal(h.buttons()[1].dataset.selected,'true');
+ assert(h.key('Unidentified',{code:'Tab',ctrlKey:true,shiftKey:true}).defaultPrevented);
+ assert.equal(h.control('tabs').attributes['aria-pressed'],'true');
+ assert.equal(h.focused(),h.control('query'));
+ assert.equal(h.focused().value,'Build');
+ assert.equal(h.buttons()[1].dataset.selected,'true');
+ assert.deepEqual(h.selected,[]);
+ h.key('Enter');await tick();
+ assert.deepEqual(h.selected,[other]);
+});
+
+test('scope changes only retain available matches with a known target or group',()=>{
+ const tab=descriptor('chosen','Public','local',{target:{},groupId:3});
+ const other=descriptor('peer','Public','local',{target:{},groupId:3});
+ const first=descriptor('first','Public');
+ const current=descriptor('current','Public','local',{current:true});
+ for(const peer of [{...other,available:false,target:tab.target},{...other,title:'Private pane',private:true},other]){
+   const h=setup([tab],undefined,undefined,()=>[first,current,peer]);
+   h.picker.open();h.query('Public');
+   h.control('panes').handlers.click();
+   assert.equal(h.buttons().find(b=>b.dataset.selected==='true').dataset.tabId,peer===other?'peer':'current');
+ }
+ const h=setup([descriptor('a','Public')],undefined,undefined,()=>[first,current]);
+ h.picker.open();h.key('Tab',{ctrlKey:true});
+ assert.equal(h.buttons()[1].dataset.selected,'true','absent group identifiers cannot match');
+});
+
 test('pane scope rejects replaced attachments and cannot change during IME or pending activation',async()=>{
  const row=descriptor(1,'SSH','ssh',{target:{},split:true});
  let panes=[row],release;
@@ -182,6 +224,32 @@ test('arrows move focused results without detaching them, and skip unavailable e
  assert.equal(h.key('Enter',{target:last}).prevented,undefined);
  await last.handlers.click();
  assert.deepEqual(h.selected,[c]);
+});
+
+test('Tab from the query reaches only the highlighted result, even after a live update',async()=>{
+ const rows=Array.from({length:64},(_,i)=>descriptor(i,'Build '+i,'local',{available:i!==4,current:i===3}));
+ const h=setup(rows);h.picker.open();h.query('build');
+ const tabStops=()=>h.buttons().filter(b=>b.tabIndex===0&&!b.disabled);
+ assert.deepEqual(tabStops(),[h.buttons()[3]]);
+ assert(!h.key('Tab').defaultPrevented);
+ h.key('End',{ctrlKey:true});
+ assert.deepEqual(tabStops(),[h.buttons()[63]]);
+ tabStops()[0].focus();
+ h.key('ArrowUp',{target:h.focused()});
+ assert.equal(h.focused(),h.buttons()[62]);
+ assert.deepEqual(tabStops(),[h.focused()]);
+ h.rows([...rows].reverse());h.picker.refresh();
+ assert.equal(h.focused(),h.buttons()[1]);
+ assert.deepEqual(tabStops(),[h.focused()]);
+ assert(!h.key('Tab',{target:h.focused(),shiftKey:true}).defaultPrevented);
+ h.control('query').focus();
+ h.query('is:unavailable');
+ assert.deepEqual(tabStops(),[]);
+ h.query('title:build 1');
+ const button=h.buttons()[3];button.focus();
+ assert.deepEqual(tabStops(),[button],'a pointer can still focus any enabled result');
+ await button.handlers.click();
+ assert.deepEqual(h.selected,[rows[16]]);
 });
 test('opening, filtering and reordering the picker reveal the active keyboard choice',()=>{
  const a=descriptor('a','Dev'),b=descriptor('b','Build','ssh',{current:true});

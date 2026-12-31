@@ -1,42 +1,86 @@
 // Clipboard text is untrusted. Review multiline text before enqueueing it; Rust
 // remains the authority for paste encoding and protocol state at delivery time.
-// JSON alone leaves format characters (including bidi controls) invisible.
+// JSON alone leaves format characters, C1 controls and line separators invisible.
 // Escape those code points as JSON UTF-16 units in the secondary review only;
 // keep the readable preview and the original delivery payload untouched.
 function quotedOriginal(text) {
-  return JSON.stringify(text).replace(/\p{Cf}/gu, character =>
+  return JSON.stringify(text).replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu, character =>
     character.split('').map(unit => '\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
 }
 
-export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoch,send,onError,now=()=>performance.now()}) {
+// Only offer to drop a single final Return after one visible line. Tabs
+// can invoke completion, and hidden controls can change the displayed text.
+function withoutFinalReturn(text) {
+  const line = text.replace(/(?:\r\n?|\n)$/, '');
+  if (line === text || !line.trim() || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(line)) return null;
+  return line;
+}
+
+export function installPasteReview({
+  panel,preview,escaped,summary,warning,lineOnly,confirm,cancel,getEpoch,send,onError,holdKey,now=()=>performance.now(),
+}) {
+  const content=panel.querySelector?.('.paste-content');
   let pending=null, rejected=null, blockedReturn=null;
   let generation=0, latestRead=null;
   let dismissMenu=null;
   function cancelReads(){generation++;latestRead=null;dismissMenu?.();}
-  function clearReview(){pending=null;rejected=null;blockedReturn=null;preview.value='';escaped.textContent='';panel.hidden=true;confirm.disabled=true;}
+  function clearReview(){
+    pending=null;rejected=null;blockedReturn=null;
+    panel.hidden=true;confirm.disabled=true;
+    if(lineOnly)lineOnly.hidden=lineOnly.disabled=true;
+    if(summary)summary.textContent='';
+    if(warning)warning.textContent='';
+    preview.value='';escaped.textContent='';
+  }
   function reset(){cancelReads();clearReview();}
   reset();
   function guardSubmit(){
     const epoch=getEpoch();
     if(epoch!==null)rejected={epoch,until:now()+750};
   }
-  function refuse(message){
-    guardSubmit();
+  function refuse(message,read){
+    // A Return already queued behind V will fail its permit. Block only
+    // its repeats, even if the clipboard reply took longer than 750 ms.
+    if(read?.returnQueued)blockedReturn=getEpoch();
+    else guardSubmit();
     onError(message);
+    return null;
   }
-  function prepare(text,returnFocus,deliver){
+  function prepare(text,returnFocus,deliver,read){
     const epoch=getEpoch();if(epoch===null)return;
     // UTF-8 needs at least one byte per UTF-16 code unit, including lone
     // surrogates. Reject oversized strings before allocating an encoded copy.
-    if(typeof text!=='string'||text.length>4096||new TextEncoder().encode(text).length>4096){refuse('Paste exceeds 4096-byte limit; nothing sent.');return;}
+    const bytes=typeof text==='string'&&text.length<=4096?new TextEncoder().encode(text).length:Infinity;
+    if(bytes>4096)return refuse('Paste exceeds 4096-byte limit; nothing sent.',read);
     // Reject controls early without locking an otherwise healthy terminal.
-    if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)){refuse('Paste contains unsupported control characters; nothing sent.');return;}
-    if(!text){refuse('Clipboard has no text. Nothing pasted.');return;}
+    if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))return refuse('Paste contains unsupported control characters; nothing sent.',read);
+    if(!text)return refuse('Clipboard has no text. Nothing pasted.',read);
     if(!/[\r\n]/.test(text))return text;
     // Textarea value normalizes CR/CRLF. Keep an escaped original separately,
     // using textContent (never HTML), and never send either rendered preview.
     // The original has already passed the 4096-byte guard above.
-    pending={text,epoch,returnFocus,deliver};preview.value=text;escaped.textContent=quotedOriginal(text);panel.hidden=false;confirm.disabled=false;
+    // Command recall resolves a stored revision, not clipboard text. Never
+    // offer an edited variant to a callback that would replay the original.
+    const line=lineOnly&&deliver===send?withoutFinalReturn(text):null;
+    pending={text,line,epoch,returnFocus,deliver};
+    preview.value=text;
+    escaped.textContent=quotedOriginal(text);
+    if(summary&&warning){
+      const breaks=text.match(/\r\n?|\n/g).length;
+      const endsWithReturn=/[\r\n]$/.test(text);
+      const lines=endsWithReturn?breaks:breaks+1;
+      summary.textContent=lines+(lines===1?' line':' lines')+' · '+bytes+(bytes===1?' byte':' bytes');
+      preview.rows=Math.min(7,breaks+1);
+      const hidden=/[\p{Cf}\p{Zl}\p{Zp}\u0080-\u009f]/u.test(text);
+      const risk=lines===1?'The trailing newline may run this command.':
+        endsWithReturn?'Line breaks may run every line, including the last.':'Line breaks may run commands.';
+      warning.textContent=risk+(hidden?' Check hidden characters in the escaped original.':'');
+    }
+    if(lineOnly)lineOnly.hidden=lineOnly.disabled=line===null;
+    panel.hidden=false;confirm.disabled=false;
+    // A replacement must start at the first line even after a long review.
+    panel.scrollTop=preview.scrollTop=escaped.scrollTop=0;
+    if(content)content.scrollTop=0;
   }
   function offer(text,returnFocus=null,deliver=send){
     // A new clipboard event supersedes an earlier review, including invalid data.
@@ -100,25 +144,14 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
       if(latestRead===read)latestRead=null;
       if(started!==generation||epoch===null||epoch!==getEpoch())return null;
       clearReview();
-      if(!value){
-        // A Return already queued behind V will fail its permit. Block its
-        // repeats without swallowing another deliberate press.
-        if(read.returnQueued)blockedReturn=epoch;
-        else guardSubmit();
-        onError('Clipboard read failed. Nothing pasted.');
-        return null;
-      }
       // Only a physical Ctrl+V can fall through on an empty clipboard.
-      if(value.kind==='empty'&&!forwardEmpty){
-        refuse('Clipboard has no text or image. Nothing pasted.');
-        return null;
+      if(value?.kind==='empty'&&!forwardEmpty)return refuse('Clipboard has no text or image. Nothing pasted.',read);
+      if(value?.kind==='too_large')return refuse('Paste exceeds 4096-byte limit; nothing sent.',read);
+      if(value?.kind==='text'){
+        if(!prepare(value.text,origin,send,read))return null;
+      }else if(value?.kind!=='image'&&value?.kind!=='empty'){
+        return refuse('Clipboard read failed. Nothing pasted.',read);
       }
-      if(value.kind==='image'||value.kind==='empty'){
-        read.accepted=true;
-        return value;
-      }
-      if(value?.kind==='too_large')refuse('Paste exceeds 4096-byte limit; nothing sent.');
-      if(value?.kind!=='text'||!prepare(value.text,origin,send))return null;
       read.accepted=true;
       return value;
     };
@@ -131,28 +164,44 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     read.returnQueued=true;
     return ()=>read.accepted;
   }
-  function finish(deliver){
+  function finish(action){
     const item=pending;
+    if(!item||action==='line'&&item.line===null)return;
     // Only return focus that still belongs to this review. Lifecycle resets,
     // an explicit move elsewhere, and old sessions must never steal focus.
     const ownedFocus=panel.contains?.(panel.ownerDocument?.activeElement)===true;
     reset();
-    if(!item||item.epoch!==getEpoch())return;
-    if(deliver)item.deliver(item.text,item.epoch);
+    if(item.epoch!==getEpoch())return;
+    // Native buttons activate on Enter down. A held Return may also be
+    // waiting at the origin when Escape dismisses the review. Its repeats
+    // must never submit a pasted line or the previous draft.
+    blockedReturn=item.epoch;
+    if(action==='original')item.deliver(item.text,item.epoch);
+    if(action==='line')item.deliver(item.line,item.epoch);
     if(ownedFocus&&item.epoch===getEpoch()&&item.returnFocus?.isConnected)
       item.returnFocus.focus();
   }
-  confirm.addEventListener('click',()=>finish(true));
-  cancel.addEventListener('click',()=>finish(false));
+  confirm.addEventListener('click',()=>finish('original'));
+  lineOnly?.addEventListener('click',()=>finish('line'));
+  cancel.addEventListener('click',()=>finish('cancel'));
   function reviewKey(event,fromOrigin=false){
     // WebKit dispatches paste in key order. Refusal must not let an adjacent
     // Return run the old draft. Modifier keyups still belong to the PTY.
-    if(fromOrigin&&!event.defaultPrevented&&!event.isComposing&&event.keyCode!==229){
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return false;
+    // WebKit may clear repeat when a modifier is released before Enter.
+    // Keep the original physical key held across the focus transfer.
+    if(!fromOrigin&&pending&&event.key==='Enter'&&
+       (event.target===confirm||event.target===cancel||lineOnly&&event.target===lineOnly)){
+      if(event.repeat)event.preventDefault();
+      else holdKey?.(event);
+      return false;
+    }
+    if(fromOrigin){
       const epoch=getEpoch();
       if(event.key==='Enter'&&epoch!==null){
         if(pending?.epoch===epoch || (rejected?.epoch===epoch&&now()<=rejected.until) ||
             (event.repeat&&blockedReturn===epoch)){
-          blockedReturn=epoch;rejected=null;event.preventDefault();return true;
+          blockedReturn=epoch;rejected=null;holdKey?.(event);event.preventDefault();return true;
         }
         blockedReturn=null;
       }else if(!['Control','Shift','Alt','Meta','Super'].includes(event.key)){
@@ -164,8 +213,7 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     const cancelReview=event.key==='Escape'&&!event.shiftKey;
     // Composition cancellation and modified shortcuts belong to the input
     // method or focused control.
-    if(!pending||panel.hidden||(!enterReview&&!cancelReview)||event.defaultPrevented||
-      event.isComposing||event.keyCode===229||event.ctrlKey||event.altKey||
+    if(!pending||panel.hidden||(!enterReview&&!cancelReview)||event.ctrlKey||event.altKey||
       event.metaKey||event.getModifierState?.('AltGraph'))return false;
     if(fromOrigin){
       // Opening the review leaves focus in place. Tab gives its original
@@ -176,7 +224,7 @@ export function installPasteReview({panel,preview,escaped,confirm,cancel,getEpoc
     }else if(!panel.contains?.(event.target))return false;
     event.preventDefault();event.stopPropagation();
     if(enterReview)(event.shiftKey?cancel:preview).focus();
-    else finish(false);
+    else {holdKey?.(event);finish('cancel');}
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));

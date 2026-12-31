@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readingCommandAtViewport,capturedFileReferences,installCommandBlocks,commandDuration,materializeCommandWindow,validateCommandBlockSnapshot,validateFrozenReview} from '../web/command-blocks.js';
 import {commandExitLabel,commandOutcome,commandFailed} from '../web/command-outcome.js';
 import {comparisonTarget,comparisonDetails,comparisonChanges,installComparisonNavigation} from '../web/command-comparison.js';
+import {installTerminalShell} from '../web/terminal-shell.js';
 
 const owner={session:'a'.repeat(32),epoch:3,generation:2};
 const block={
@@ -201,6 +202,40 @@ function commandBlockDom(){
   const get=selector=>{if(!elements.has(selector))elements.set(selector,create());return elements.get(selector);};
   return {get,document:{querySelector:get,createElement:create},focused:()=>focused};
 }
+
+test('holding Enter on Insert command cannot repeat into the button or the refocused prompt',async()=>{
+  const {get,document,focused}=commandBlockDom(),recalled=[],keys={};
+  const input=get('#ime-input');
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>snapshot,returnToTerminal(){},holdKey:event=>shell.holdKey(event),
+    recall:record=>recalled.push(record.command),
+  });
+  document.addEventListener=(name,fn)=>{keys[name]=fn;};
+  const shell=installTerminalShell(document,{actions:[],isComposing:()=>false,keyboardScope:()=>false});
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'4','block');
+  await new Promise(setImmediate);
+  const insert=get('#command-block-list').querySelector('.command-block-recall');
+  insert.focus();
+  const down=(extra={})=>{
+    const event={key:'Enter',code:'Enter',target:focused(),preventDefault(){this.defaultPrevented=true;},...extra};
+    keys.keydown(event);
+    event.target.events.keydown?.(event);
+    if(!event.defaultPrevented&&event.target===insert)insert.click();
+    return !!event.defaultPrevented;
+  };
+  assert.equal(down(),false);
+  assert.equal(down({repeat:true}),true);
+  assert.deepEqual(recalled,[block.command]);
+  input.focus();
+  assert.equal(down({repeat:true}),true);
+  assert.equal(down({code:'NumpadEnter'}),false);
+  keys.keyup({key:'Shift',code:'ShiftLeft'});
+  assert.equal(down(),true,'GTK may reset repeat after a modifier release');
+  keys.keyup({key:'Enter',code:'Enter'});
+  assert.equal(down(),false);
+  insert.click();
+  assert.deepEqual(recalled,[block.command,block.command]);
+});
 
 test('long blocks show and copy the retained end without warning text or stale scroll resets',async()=>{
   const {get,document}=commandBlockDom(),copied=[];

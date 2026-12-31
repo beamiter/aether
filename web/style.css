@@ -2442,24 +2442,59 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 /* Multiline Paste Security Review Sheet */
 #paste-review {
   position: fixed;
+  display: flex;
+  flex-direction: column;
   z-index: 9;
   inset: calc(var(--header-height) + 10px) 14px auto auto;
   box-sizing: border-box;
-  width: min(40rem, calc(100% - 28px));
+  width: min(42rem, calc(100% - 28px));
   max-height: calc(100vh - var(--header-height) - 24px);
   overflow: auto;
-  padding: 16px 18px;
+  overscroll-behavior: contain;
   background: var(--panel);
   border: 1px solid var(--warning-border);
   border-top: 3px solid var(--warning);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
 }
-#paste-review h2 {margin: 0 0 6px; font-size: 16px; color: var(--warning);}
+#paste-review .paste-content {overflow: auto; padding: 16px 18px 12px; min-height: 4em;}
+#paste-review .paste-heading, #paste-review h2, #paste-review .paste-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+#paste-review h2 {margin: 0; font-size: 1.23rem;}
+#paste-review h2 .ui-icon {color: var(--warning); width: 1.15em; height: 1.15em;}
+#paste-summary {margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums;}
+#paste-warning {margin: 8px 0 10px; color: var(--warning);}
+#paste-preview {margin: 0; resize: vertical; max-height: max(5rem, 24vh); unicode-bidi: plaintext;}
+#paste-original {margin: 12px 0 5px; font-size: .95rem; font-weight: 600;}
+#paste-escaped {margin: 0; max-height: max(4rem, 14vh); line-height: 1.5;}
+#paste-line-endings {margin: 6px 0 0; font-size: .92rem; overflow-wrap: anywhere;}
+#paste-review .paste-actions {
+  flex: none;
+  padding: 12px 18px;
+  background: var(--surface-1);
+  border-top: 1px solid var(--border);
+}
+#paste-line-only {background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);}
+#paste-line-only:hover:enabled {background: var(--accent-mid);}
+#paste-cancel {margin-left: auto;}
+#paste-cancel kbd {margin-left: 4px;}
 #paste-confirm:not(:disabled) {
   background: var(--warning-soft);
   border-color: var(--warning-border);
   color: var(--warning);
+}
+#paste-confirm:hover:enabled {border-color: var(--warning);}
+@media (max-width: 560px), (max-height: 480px) {
+  #paste-review .paste-content, #paste-review .paste-actions {padding: 10px 12px;}
+  #paste-review .paste-actions button {padding: 5px 8px;}
+  #paste-cancel kbd {display: none;}
+}
+@media (max-width: 470px) {
+  #paste-line-only {width: 100%;}
 }
 
 /* ===================== Spotlight Command Palette, Tab Picker & Shortcuts ===================== */

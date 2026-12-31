@@ -184,8 +184,11 @@ visible pane sizes. Restored read-only SSH panes keep their remote geometry.
 
 In **Find tab** (`Ctrl+Shift+L`), choose **Panes** to search individual
 terminals across all tabs. With one split tab, the picker opens in **Panes**.
-Inside the picker, `Ctrl+Tab` switches between **Tabs** and **Panes** without
-clearing the query. `Ctrl+F` selects the query for editing. The command palette
+Use the arrow keys to highlight a result. `Tab` moves focus directly to
+that result and `Enter` activates it. `Ctrl+Tab` switches between **Tabs**
+and **Panes** while keeping the query. The picker keeps the same terminal
+highlighted where possible, then looks for a match in the same tab.
+`Ctrl+F` selects the query for editing. The command palette
 also offers **Find terminal pane** (`session:find_pane` in shortcut settings).
 
 Try `is:split -is:active` in **Panes** to find another pane in a split.
@@ -285,8 +288,14 @@ reloads edits while running and keeps the previous bindings if the file cannot
 be read or parsed. Shortcut chords use the same aliases as the other terminals.
 The dialog, `--check-config`, `--doctor` and backup recovery validate action
 names and reserve Ctrl+V, Ctrl+Shift+V, Super+V and Shift+Insert for paste.
-In the terminal, Ctrl+V pastes a single line directly and opens a review for
-multiline text. For images, local applications receive Ctrl+V so they can
+In the terminal, Ctrl+V pastes text without line breaks directly. For text
+with line breaks, check the preview and escaped original first. A line break
+can execute a command. Press `Tab` to enter the review or `Esc` to cancel.
+For one plain command followed by a single CR, LF or CRLF, **Paste without
+newline** drops just that ending and keeps the spaces. **Send original**
+keeps all line breaks. The terminal handles bracketed paste at delivery.
+
+For images, local applications receive Ctrl+V so they can
 read the desktop clipboard. In a recognized fullscreen Codex session over
 SSH, the shortcut uploads a clipboard image to the connected host.
 Ctrl+Alt+V stays available to terminal applications. Vim keeps plain Ctrl+V
@@ -804,9 +813,10 @@ With jsh installed on the application's PATH, **New session → jsh with blocks*
 starts an integrated local shell. **Block** shows completed commands with
 their reported exit status, directory, source, and bounded plain-text output.
 Right-click a card header or choose **Actions** to copy its command or output.
-**Insert command at shell prompt** inserts
-the selected retained revision into the active jsh line for editing. Press
-Enter to execute it. A foreground program or a retired record cannot receive
+**Insert command at shell prompt** inserts the selected retained revision
+into the active jsh line for editing. If you used Enter to insert it,
+release the key and press it again to run the command.
+A foreground program or a retired record cannot receive
 the insertion. **Back to live terminal** returns keyboard
 focus to the same PTY. Aether keeps up to **64 completed records** per
 observed shell. The live cache has a 1 MiB budget for serialized records.
