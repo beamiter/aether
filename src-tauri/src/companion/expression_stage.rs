@@ -45,6 +45,7 @@ impl Stage {
         native: &gtk::ApplicationWindow,
         container: &gtk::Box,
         resident: &gtk::DrawingArea,
+        cancel: &gtk::Button,
         state: &Rc<RefCell<Companion>>,
     ) -> Rc<Self> {
         let overlay = gtk::Overlay::new();
@@ -82,6 +83,7 @@ impl Stage {
         overlay.set_overlay_pass_through(resident, true);
         overlay.add_overlay(&cover);
         overlay.set_overlay_pass_through(&cover, false);
+        overlay.add_overlay(cancel);
         overlay.show();
         if let Some(widget) = focused {
             widget.grab_focus();

@@ -319,8 +319,9 @@ const copySelection = document.querySelector('#copy-selection');
 // Dense SSH frames carry the live row boundaries and copy proofs used locally.
 const joinLiveWraps = frame => frame.session !== sshSession || frame.version === CHANNEL_DENSE_VERSION;
 let liveFramePaintDepth=0;
-let gridChanged=()=>{};
+let gridChanged=()=>{},evaLayoutChanged=()=>{};
 function terminalSelectionChanged(available) {
+  evaLayoutChanged();
   if (copySelection) copySelection.disabled = !available;
   if (available && owner && document.activeElement !== canvas && document.activeElement !== imeInput)
     (input.disabled ? canvas : imeInput).focus({preventScroll:true});
@@ -452,6 +453,7 @@ function refreshTerminalControls(){
   terminalChat.updateOwner();
   syncStartupWelcome();
   organism?.updateOwner();
+  evaLayoutChanged();
   workflows.updateOwner();
   commandHistory.updateOwner();
   if(shellAgent)updateShellAgent();
@@ -598,6 +600,7 @@ const codexScroll=installCodexScroll({canvas,
   getOwner:()=>owner,
 });
 function paintTerminalFrame(frame) {
+  evaLayoutChanged();
   workbench.setAlternateScreen(frame.screen==='alternate');
   noteWallpaperActivity();
   lastPaintScale = globalThis.devicePixelRatio || 1;
@@ -2099,6 +2102,7 @@ function showShellStatus(info,mode){
   mouseView = canReportMouse(owner) && mouse ? {owner, mouse} : null;
   terminalMouse?.frameChanged();
   organism?.status(info);
+  evaLayoutChanged();
   workflows.updateOwner();
   commandHistory.updateOwner();
   if(document.activeElement===imeInput||document.activeElement===canvas)terminalChat.followCursor();
@@ -5541,15 +5545,26 @@ async function activateEvaConversationPane({session,epoch}) {
   await startLocalTab(epoch);
   return !changingTab && owner?.epoch === epoch && owner.session === session;
 }
+function companionOwner(){
+  const active=localView();
+  return active&&!startupSettings?.safeMode&&!terminalPanel.hidden&&!pendingTerminalClose&&!input.disabled&&
+    !remoteShellTabs.has(active.epoch)&&!privatePane(active.epoch)&&mouseView?.owner!==active&&
+    visibleLiveFrame()?.screen==='primary'&&terminalChat.currentSurface()!=='fullscreen'?active:null;
+}
+const companionInputBusy=()=>ime.isComposing()||!!visibleGridSelection()?.snapshot()||!pasteReviewPanel.hidden||
+  !document.querySelector('#block-region-controls').hidden;
 const eva=installEvaWorkCard(document,{
   invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
   activateConversationPane:activateEvaConversationPane,
+  terminalFrame:()=>companionOwner()&&!changingTab&&!inlineHistory.active()&&!companionInputBusy()&&
+    document.querySelector('#terminal-paste-menu').hidden?visibleLiveFrame():null,
   onReviewAvailability:()=>blocks.refreshFailureControls(),
   readSendMode:()=>readPreference('aether.eva-send-mode'),
   writeSendMode:mode=>writePreference('aether.eva-send-mode',mode),
   fallbackFocus:()=>(input.disabled?canvas:imeInput).focus(),
   onAvailability:()=>commandPalette.refreshAvailability(),
 });
+evaLayoutChanged=eva.layoutChanged;
 failedOutputReviewer=eva;
 blocks.refreshFailureControls();
 setWorkspaceEvaReviewer((identity, revision)=>eva.reviewWorkspaceContext(identity, revision));
@@ -5588,14 +5603,8 @@ shellAgentButton.addEventListener('click',()=>{
 document.addEventListener('aether-tab-privacy-changed',updateShellAgent);
 organism=installOrganism(document,{
   invoke,focusTerminal,report:message=>{status.textContent=message;},
-  getOwner:()=>{
-    const active=localView();
-    return active&&!startupSettings?.safeMode&&!terminalPanel.hidden&&!pendingTerminalClose&&!input.disabled&&
-      !remoteShellTabs.has(active.epoch)&&!privatePane(active.epoch)&&mouseView?.owner!==active&&
-      visibleLiveFrame()?.screen==='primary'&&terminalChat.currentSurface()!=='fullscreen'?active:null;
-  },
-  protectedInput:()=>ime.isComposing()||!!visibleGridSelection()?.snapshot()||!pasteReviewPanel.hidden||
-    !document.querySelector('#block-region-controls').hidden,
+  getOwner:companionOwner,
+  protectedInput:companionInputBusy,
   toggleCare:()=>appearance.toggleCare(),
 });
 const canBrowseCompletedCommands=()=>!!localView()&&localShellKinds.get(owner.session)==='jsh'&&

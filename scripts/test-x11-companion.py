@@ -1151,10 +1151,10 @@ def run(args, *, pixel_timing=None):
             resize(360)
             try:
                 wait_for(lambda: not native_entry_visible(),
-                         "the GTK Eva footer was still visible at 360 pixels")
+                         "the Eva body was still visible at 360 pixels")
             finally:
                 state = journal()
-                state["native_footer_visible"] = native_entry_visible()
+                state["native_body_visible"] = native_entry_visible()
                 (root / "compact-residence.json").write_text(json.dumps(state, indent=2) + "\n")
                 command("import", "-window", "root", str(root / "compact-body.png"))
             assert state["phase"] == "active" and state["possible_body"] == initial
@@ -1168,7 +1168,7 @@ def run(args, *, pixel_timing=None):
             forge_token = None
             if compact_peer:
                 forge_token = open_forge(compact_peer, initial)
-                wait_for(lambda: not native_entry_visible(), "the footer stayed visible after retirement")
+                wait_for(lambda: not native_entry_visible(), "the body stayed visible after retirement")
                 (root / "compact-handoff-residence.json").write_text(json.dumps(journal(), indent=2) + "\n")
                 command("import", "-window", "root", str(root / "compact-handoff.png"))
                 command("xdotool", "windowactivate", "--sync", window)

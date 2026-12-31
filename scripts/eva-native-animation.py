@@ -87,25 +87,27 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
 
     Atspi.init()
 
-    def eva_toggle(name="Eva"):
+    def body_rect():
         pending = [Atspi.get_desktop(0)]
         while pending:
             widget = pending.pop()
             if widget is None:
                 continue
             role = widget.get_role()
-            if (role == Atspi.Role.TOGGLE_BUTTON and widget.get_process_id() == pid
-                    and widget.get_name() == name
+            if (role == Atspi.Role.DRAWING_AREA and widget.get_process_id() == pid
+                    and widget.get_name()
                     and widget.get_state_set().contains(Atspi.StateType.SHOWING)):
-                return widget
+                return widget.get_extents(Atspi.CoordType.WINDOW)
             if role not in (Atspi.Role.DOCUMENT_WEB, Atspi.Role.DOCUMENT_FRAME):
                 pending.extend(widget.get_child_at_index(i) for i in range(widget.get_child_count()))
         return None
 
-    switch = wait(eva_toggle, "the visible native GTK Eva toggle was unavailable")
-
-    def flip():
-        assert Atspi.Action.do_action(switch.get_action_iface(), 0), "GTK rejected the Eva toggle"
+    def toggle(selector):
+        driver.click("#eva-open")
+        if not driver.execute("return document.querySelector('#eva-window').open"):
+            driver.click("#eva-window > summary")
+        driver.click(selector)
+        driver.click("#eva-close")
 
     with closing(HistoryPeer(endpoint, "aether-animation-settings")) as controls:
         def appearance(motion):
@@ -122,10 +124,10 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
         appearance("full")
         resumed = transition("animated", "static", static["presented_ns"])
 
-        flip()
+        toggle("#eva-show-body")
         hidden = transition("hidden", "animated", resumed["presented_ns"])
         time.sleep(dwell)
-        flip()
+        toggle("#eva-show-body")
         shown = transition("animated", "hidden", hidden["presented_ns"])
         moving_after = observe(lambda row: row["mode"] == "animated" and row["submissions"] > shown["submissions"],
                                "Full motion did not resume native animation after showing the body")
@@ -136,26 +138,31 @@ def measure(driver, fixtures, command, jwm_command, root, endpoint, binary, comp
                 "return Math.abs(innerWidth-arguments[0])<18 && Math.abs(innerHeight-arguments[1])<4",
                 [width, expect_height]), "the native body did not adapt to the available space")
 
-        def expand():
-            action = wait(lambda: eva_toggle("Expand Eva"), "missing native size control")
-            assert Atspi.Action.do_action(action.get_action_iface(), 0)
+        def body_size(width):
+            rect = body_rect()
+            return rect and rect.width == width and rect
 
         pane = driver.execute(fixtures["READ"])["current_tab"]
         assert pane, "resizing Eva must start from a live local tab"
         compact = driver.execute("return innerHeight")
-        expand()
-        large = wait(lambda: driver.execute("return innerHeight<=arguments[0]-170 && innerHeight", [compact]),
-                     "the full character did not receive enough space")
+        first = wait(lambda: body_size(120), "missing compact Eva")
+        wait(lambda: (r := body_rect()) and (abs(r.x-first.x) + abs(r.y-first.y)) >= 8,
+             "the idle resident never moved across the terminal")
+        toggle("#eva-expand")
+        wait(lambda: body_size(300), "missing expanded Eva")
+        large = driver.execute("return innerHeight")
+        assert compact == large, "expanding Eva reduced the terminal height"
         command("import", "-window", active, str(root / "expanded-body.png"))
         resize(620, compact)
-        wait(lambda: eva_toggle("Expand Eva") is None, "small windows retained the expansion control")
-        resize(880, large)
-        driver.command("POST", "/window/rect", {"width": 360, "height": 720})
-        wait(lambda: driver.execute("return Math.abs(innerWidth-360)<18 && innerHeight>arguments[0]+50", [compact]),
-             "an expanded character prevented the native narrow window layout")
-        resize(880, large)
-        expand()
+        wait(lambda: body_size(84), "narrow window did not show the mini body")
         resize(880, compact)
+        wait(lambda: body_size(300), "widening did not restore the expanded body")
+        resize(360, compact)
+        wait(lambda: body_rect() is None, "the body did not hide in the narrow window")
+        resize(880, compact)
+        wait(lambda: body_size(300), "the expanded body did not return")
+        toggle("#eva-expand")
+        wait(lambda: body_size(120), "the compact body did not return")
         assert driver.execute(fixtures["READ"])["current_tab"] == pane
 
     assert process_start() == started

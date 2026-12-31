@@ -9,6 +9,30 @@ use std::{collections::BTreeMap, time::Instant};
 const JVIDE_TUI: &str = "JTERM_JVIDE_TUI";
 const JVIDE_BACKGROUND: &str = "JTERM_JVIDE_BACKGROUND";
 
+// Even a one-page less -F emits keypad/erase sequences. The command
+// recorder correctly declines screen edits, so ask Git for ordinary
+// branch output in integrated desktop shells. Leave other pagers alone.
+fn inline_git_branches(env: &mut Vec<(&str, &str)>, inherited: impl Fn(&str) -> bool) {
+    // Do not replace a caller's Git environment (including an empty pager).
+    if [
+        "GIT_PAGER",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+    ]
+    .iter()
+    .any(|&name| inherited(name) || env.iter().any(|(key, _)| *key == name))
+    {
+        return;
+    }
+    env.extend([
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "pager.branch"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+    ]);
+}
+
 // The family PTY accepts an overlay. Clear only nonempty inherited
 // identities of the outer PTY. Explicit child settings take priority.
 fn detach_parent(env: &mut Vec<(&str, &str)>, inherited: impl Fn(&str) -> bool) {
@@ -186,7 +210,10 @@ impl LiveBridge {
             "aether"
         };
         let journal_bound = integrated && self.local_desktop;
-        let overrides = self.desktop_shell_environment(extra);
+        let mut overrides = self.desktop_shell_environment(extra);
+        if journal_bound {
+            inline_git_branches(&mut overrides, |name| std::env::var_os(name).is_some());
+        }
         let epoch =
             self.open_session(close_work::Profile::interactive(integrated), |epoch, id| {
                 let mut environment =
@@ -549,6 +576,35 @@ impl LiveBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_paging_default_preserves_explicit_git_settings() {
+        let mut env = vec![("LESS", "FR")];
+        inline_git_branches(&mut env, |_| false);
+        assert_eq!(
+            env,
+            [
+                ("LESS", "FR"),
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "pager.branch"),
+                ("GIT_CONFIG_VALUE_0", "false"),
+            ]
+        );
+        for setting in [
+            "GIT_PAGER",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+        ] {
+            let mut env = Vec::new();
+            inline_git_branches(&mut env, |key| key == setting);
+            assert!(env.is_empty());
+            env.push((setting, ""));
+            inline_git_branches(&mut env, |_| false);
+            assert_eq!(env, [(setting, "")]);
+        }
+    }
 
     #[test]
     fn fresh_shell_detaches_only_inherited_pty_markers() {

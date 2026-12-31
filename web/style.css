@@ -2724,6 +2724,8 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   border-color: var(--accent-border);
   color: var(--accent);
 }
+#eva-window label {display: inline-flex; align-items: center; gap: 4px; margin-right: 6px;}
+#eva-window p {font-size: .88rem; color: var(--muted);}
 #eva-look-current {font-size: .92em; font-weight: 400; color: var(--muted);}
 #eva-card .eva-look-picker {display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;}
 #eva-card .eva-look-picker label {display: grid; gap: 4px; min-width: 0; flex: 1 1 108px;}

@@ -4,6 +4,7 @@ mod animation_trace;
 mod body;
 mod expression_stage;
 mod presentation;
+mod roam;
 pub(crate) mod work_card;
 
 use crate::LocalSessions;
@@ -24,7 +25,6 @@ use tauri::{ipc::Channel, Manager, WebviewWindow, Window, WindowEvent};
 
 const FEEDBACK_DURATION: Duration = Duration::from_secs(2);
 const COMPACT_EVA_WIDTH: i32 = 480;
-const SMALL_BODY: (i32, i32) = (152, 70);
 
 // Installing the GTK surface is part of window creation. Freeze this choice
 // for the window lifetime so a later settings write cannot also wake the
@@ -64,26 +64,6 @@ pub(crate) fn startup() -> Startup {
             || crate::appearance::saved_preferences().shared_eva,
         )
     })
-}
-
-// Keep the full atlas out of the way of short windows and leave at least
-// 398 logical pixels for the terminal. The user's choice survives resizes.
-fn expanded_body(width: i32, height: i32) -> Option<(i32, i32)> {
-    if width < 760 || height < 640 {
-        return None;
-    }
-    let height = (height / 3).clamp(242, 338);
-    // A wide minimum here would prevent the window manager from ever
-    // shrinking past this breakpoint. Distribute spare width in the row.
-    Some((SMALL_BODY.0, height))
-}
-
-fn resident_slot_width(window_width: i32) -> i32 {
-    if window_width < 720 {
-        88
-    } else {
-        SMALL_BODY.0
-    }
 }
 
 thread_local! {
@@ -202,7 +182,10 @@ struct Companion {
     advertised: Option<Advertised>,
     revision: u64,
     scene: Option<Paint>,
-    mouse_area: Option<Rect>,
+    play_area: Option<Rect>,
+    hidden: bool,
+    expanded: bool,
+    roam: roam::Roam,
     clearance_requested: Option<(Token, u64)>,
     closing: bool,
     close_ready: bool,
@@ -244,7 +227,7 @@ impl Companion {
         &mut self,
         area: &gtk::DrawingArea,
         visible: bool,
-        covered: bool,
+        playground: Option<(Rect, (f64, f64))>,
         view: Option<ShellView>,
         wake: &Arc<Wake>,
     ) -> bool {
@@ -276,6 +259,7 @@ impl Companion {
         }
         let Some(client) = self.client.as_mut() else {
             self.scene = None;
+            self.roam.park();
             Paint::sync_label(area, None);
             if !self.closing && !self.presentation.proven() && self.presentation.needs_draw() {
                 // The work card still needs admission when the window is too
@@ -297,7 +281,13 @@ impl Companion {
             let next = Advertised {
                 admission: client.gate.admission_generation(),
                 viewport,
-                session: self.feedback.session.clone(),
+                // Do not invite a transfer to a window that cannot yet
+                // present the body. A brief retreat keeps an existing lease.
+                session: self
+                    .feedback
+                    .session
+                    .clone()
+                    .filter(|_| playground.is_some() || client.gate.token().is_some()),
             };
             if self.advertised.as_ref() != Some(&next) {
                 self.revision += 1;
@@ -313,7 +303,9 @@ impl Companion {
             }
         }
         let token = client.gate.token().filter(|token| {
-            !covered && self.feedback.session.is_some() && self.presentation.can_draw(token)
+            playground.is_some()
+                && self.feedback.session.is_some()
+                && self.presentation.can_draw(token)
         });
         let next_scene =
             token
@@ -335,6 +327,34 @@ impl Companion {
                         .settings()
                         .is_some_and(|settings| !settings.is_gtk_enable_animations()),
                 });
+        let position = if let Some((scene, (bounds, size))) = next_scene.as_ref().zip(playground) {
+            let motion = if scene.reduced_motion {
+                atlas::Motion::Static
+            } else {
+                scene.motion
+            };
+            self.roam.step(now, bounds, size, motion)
+        } else {
+            self.roam.park();
+            None
+        };
+        if let Some(rect) = position {
+            let size = (rect.width as i32, rect.height as i32);
+            if area.size_request() != size {
+                area.set_size_request(size.0, size.1);
+            }
+            area.set_margin_start(rect.x as i32);
+            area.set_margin_top(rect.y as i32);
+        } else {
+            // A resize can put the old position outside the window. Keep
+            // blank retirement paints fully visible to the compositor.
+            area.set_margin_start(0);
+            area.set_margin_top(0);
+            if area.size_request() != (120, 78) {
+                area.set_size_request(120, 78);
+            }
+        }
+        let next_scene = next_scene.filter(|_| position.is_some());
         let mut paint_changed =
             if self.scene.as_ref().map(|paint| &paint.scene) != next_scene.as_ref() {
                 self.scene = next_scene.map(|scene| Paint::new(scene, now));
@@ -349,7 +369,7 @@ impl Companion {
                 now,
             );
         }
-        Paint::sync_label(area, self.scene.as_ref().filter(|_| eligible && !covered));
+        Paint::sync_label(area, self.scene.as_ref());
         let clearance = client
             .gate
             .pending_retirement_boundary()
@@ -370,11 +390,11 @@ impl Companion {
         received || card_changed || connected
     }
 
-    fn status(&self, enabled: bool) -> String {
+    fn status(&self) -> String {
         let status = if self.closing {
             "Waiting for Eva to leave this window before closing."
-        } else if !enabled {
-            ""
+        } else if self.hidden {
+            "Eva is hidden in this window."
         } else if !self.presentation.supported_backend() {
             "Native presentation feedback is unavailable on this display."
         } else if !self.presentation.proven() {
@@ -382,7 +402,7 @@ impl Companion {
         } else if self.feedback.session.is_none() {
             "Eva follows the focused local shell."
         } else if let Some(client) = &self.client {
-            if self.scene.is_some() && !client.gate.body_presentation_pending() {
+            if client.gate.token().is_some() && !client.gate.body_presentation_pending() {
                 let cognition = client
                     .gate
                     .admits_work_card()
@@ -412,11 +432,8 @@ impl Companion {
                     && rect.y() + rect.height() >= height
             })
         });
-        cr.set_source_rgb(0.043, 0.067, 0.094);
-        if cr.paint().is_err() {
-            self.presentation.discard_current_frame();
-            return;
-        }
+        // GtkOverlay repaints the backing under this transparent child.
+        // Leave it mapped for probe and retirement frames, even when hidden.
         let allowed = self.client.as_ref().and_then(|client| client.gate.token());
         let body = self
             .scene
@@ -450,13 +467,8 @@ const MAX_PRESENTATION_RETRY: Duration = Duration::from_secs(1);
 struct Driver {
     window: WebviewWindow,
     native: glib::WeakRef<gtk::ApplicationWindow>,
-    row: glib::WeakRef<gtk::Box>,
     area: glib::WeakRef<gtk::DrawingArea>,
-    home: glib::WeakRef<gtk::DrawingArea>,
     _pointer: gtk::EventControllerMotion,
-    toggle: glib::WeakRef<gtk::ToggleButton>,
-    expand: glib::WeakRef<gtk::ToggleButton>,
-    status: glib::WeakRef<gtk::Label>,
     cancel: glib::WeakRef<gtk::Button>,
     state: Rc<RefCell<Companion>>,
     sessions: Arc<Mutex<LocalSessions>>,
@@ -480,26 +492,11 @@ impl Drop for Driver {
 
 impl Driver {
     fn update(self: &Rc<Self>) {
-        let (
-            Some(native),
-            Some(row),
-            Some(area),
-            Some(home),
-            Some(toggle),
-            Some(expand),
-            Some(status),
-            Some(cancel),
-        ) = (
+        let (Some(native), Some(area), Some(cancel)) = (
             self.native.upgrade(),
-            self.row.upgrade(),
             self.area.upgrade(),
-            self.home.upgrade(),
-            self.toggle.upgrade(),
-            self.expand.upgrade(),
-            self.status.upgrade(),
             self.cancel.upgrade(),
-        )
-        else {
+        ) else {
             return;
         };
         let view = match self.sessions.try_lock() {
@@ -516,27 +513,17 @@ impl Driver {
             Err(TryLockError::Poisoned(_)) => return,
         };
         let mut state = self.state.borrow_mut();
-        let enabled = toggle.is_active();
-        let compact = native.allocated_width() < COMPACT_EVA_WIDTH;
-        let large = expanded_body(native.allocated_width(), native.allocated_height())
-            .filter(|_| enabled && !state.closing);
-        if expand.is_visible() != large.is_some() {
-            expand.set_visible(large.is_some());
+        let window = (native.allocated_width(), native.allocated_height());
+        let enabled = !state.hidden && native.is_active() && window.0 >= COMPACT_EVA_WIDTH;
+        let playground = state
+            .play_area
+            .filter(|_| enabled && !self.expression_stage.is_active())
+            .and_then(|area| play_bounds(area, window.0, window.1))
+            .and_then(|bounds| roam::playground(bounds, state.expanded, window));
+        if !enabled {
+            state.roam.observe(None);
         }
-        let expanded = large.filter(|_| expand.is_active());
-        let body = expanded
-            .unwrap_or_else(|| (resident_slot_width(native.allocated_width()), SMALL_BODY.1));
-        if home.size_request() != body {
-            row.set_child_expand(&home, expanded.is_some());
-            home.set_size_request(body.0, body.1);
-        }
-        let card_changed = state.update(
-            &area,
-            enabled && native.is_active() && !compact,
-            self.expression_stage.is_active(),
-            view,
-            &self.wake,
-        );
+        let card_changed = state.update(&area, enabled, playground, view, &self.wake);
         let toplevel = native.is_mapped().then(|| native.window()).flatten();
         let owner_retry = {
             let Companion {
@@ -557,66 +544,13 @@ impl Driver {
                 .as_mut()
                 .and_then(|host| progress.update(host, *closing))
         };
-        // Narrowing parks eligibility without withdrawing the work card. If
-        // the lease is revoked, remap the original slot so the compositor can
-        // confirm a full blank paint on the same native surface.
-        let hide_row = compact
-            && !state.closing
-            && state.clearance_requested.is_none()
-            && state
-                .client
-                .as_ref()
-                .is_some_and(|client| client.gate.admits_work_card());
-        if row.is_visible() == hide_row {
-            row.set_visible(!hide_row);
-            if !hide_row {
-                area.queue_draw();
-            }
-        }
-        // Keep the footer allocation stable. Only move the original resident
-        // after admission, never create a WebView copy or forward a pointer.
-        let now = Instant::now();
-        let motion = state.scene.as_ref().map(|paint| {
-            if paint.scene.reduced_motion {
-                atlas::Motion::Static
-            } else {
-                paint.scene.motion
-            }
-        });
-        if !native.is_active() || !enabled || state.closing || self.expression_stage.is_active() {
-            state.card.mouse_follow.observe(None);
-        }
-        let origin = home.translate_coordinates(&native, 0, 0);
-        let walk = motion.and_then(|motion| {
-            let (_, bottom) = row.translate_coordinates(&native, 0, 0)?;
-            let bounds = play_bounds(state.mouse_area?, native.allocated_width(), bottom)?;
-            state
-                .card
-                .mouse_follow
-                .step(now, bounds, (120., 78.), motion)
-        });
-        if walk.is_none() {
-            state.card.mouse_follow.park();
-        }
-        if let Some((x, y)) = origin {
-            let r = walk.unwrap_or(Rect {
-                x: x as f64,
-                y: y as f64,
-                width: home.allocated_width() as f64,
-                height: home.allocated_height() as f64,
-            });
-            if area.size_request() != (r.width as i32, r.height as i32) {
-                area.set_size_request(r.width as i32, r.height as i32);
-            }
-            area.set_margin_start(r.x.max(0.) as i32);
-            area.set_margin_top(r.y.max(0.) as i32);
-        }
-        area.set_visible(!hide_row && origin.is_some());
-        let message = state.status(enabled);
-        let status_changed = status.text().as_str() != message;
+        let message = state.status();
+        let status_changed = state.card.resident_status != message;
         if status_changed {
-            status.set_text(&message);
-            status.set_tooltip_text((!message.is_empty()).then_some(&message));
+            if let Some(accessible) = area.accessible() {
+                accessible.set_description(&message);
+            }
+            state.card.resident_status = message;
         }
         if cancel.is_visible() != state.closing {
             cancel.set_visible(state.closing);
@@ -654,7 +588,7 @@ impl Driver {
             .chain(progress_deadline)
             .chain(outcome)
             .chain(state.scene.as_ref().and_then(Paint::deadline))
-            .chain(state.card.mouse_follow.deadline())
+            .chain(state.roam.deadline())
             .chain(state.card.work_card_deadline())
             .min();
         drop(state);
@@ -721,86 +655,20 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     area.set_halign(gtk::Align::Start);
     area.set_valign(gtk::Align::Start);
     area.set_no_show_all(true);
-    let expression_stage = expression_stage::Stage::install(&native, &container, &area, &state);
-
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let toggle = gtk::ToggleButton::with_label("Eva");
-    toggle.set_active(true);
-    toggle.set_valign(gtk::Align::Center);
-    toggle.set_focus_on_click(false);
-    let expand = gtk::ToggleButton::with_label("Expand Eva");
-    expand.set_tooltip_text(Some("Show the full character when the window has room"));
-    expand.set_valign(gtk::Align::Center);
-    expand.set_focus_on_click(false);
-    expand.set_no_show_all(true);
-    let home = gtk::DrawingArea::new();
-    home.set_has_window(false);
-    home.set_size_request(SMALL_BODY.0, SMALL_BODY.1);
-    let follow = gtk::ToggleButton::with_label("Follow mouse");
-    follow.set_tooltip_text(Some("Walk beside the pointer in this terminal window"));
-    follow.set_valign(gtk::Align::Center);
-    follow.set_focus_on_click(false);
-    let status = gtk::Label::new(None);
-    status.set_line_wrap(true);
-    // The width hint is computed before the resize hides the footer. A
-    // long status word must not raise the window's minimum above 360px.
-    status.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-    status.set_width_chars(1);
-    status.set_max_width_chars(28);
-    status.set_lines(3);
-    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    area.set_size_request(120, 78);
     let cancel = gtk::Button::with_label("Cancel close");
-    // The slot and stage have a dark Cairo backing even under a light GTK
-    // theme. Scope matching, readable chrome to this footer only.
-    let style = gtk::CssProvider::new();
-    if style
-        .load_from_data(include_bytes!("companion/footer.css"))
-        .is_ok()
-    {
-        for widget in [
-            row.upcast_ref::<gtk::Widget>(),
-            status.upcast_ref(),
-            toggle.upcast_ref(),
-            expand.upcast_ref(),
-            follow.upcast_ref(),
-            cancel.upcast_ref(),
-        ] {
-            widget
-                .style_context()
-                .add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        }
-    }
-    cancel.set_valign(gtk::Align::Center);
-    status.set_xalign(0.0);
-    row.pack_start(&toggle, false, false, 4);
-    row.pack_start(&home, false, false, 0);
-    row.pack_start(&status, true, true, 0);
-    row.pack_end(&expand, false, false, 4);
-    row.pack_end(&follow, false, false, 4);
-    row.pack_end(&cancel, false, false, 4);
-    container.pack_end(&row, false, false, 0);
-    row.show_all();
-    cancel.hide();
+    cancel.set_tooltip_text(Some("Waiting for Eva to leave this window before closing."));
+    cancel.set_no_show_all(true);
+    cancel.set_halign(gtk::Align::Center);
+    cancel.set_valign(gtk::Align::Start);
+    cancel.set_margin_top(12);
+    let expression_stage =
+        expression_stage::Stage::install(&native, &container, &area, &cancel, &state);
+    area.show();
 
     let wake = Arc::new(Wake::default());
     let pointer = gtk::EventControllerMotion::new(&native);
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let follow_state = Rc::downgrade(&state);
-    let follow_wake = wake.clone();
-    follow.connect_toggled(move |button| {
-        if let Some(state) = follow_state.upgrade() {
-            let mut state = state.borrow_mut();
-            state.card.mouse_follow.set_enabled(button.is_active());
-            state.mouse_area = None;
-            drop(state);
-            MAIN_DRIVER.with_borrow(|slot| {
-                if let Some(driver) = slot.upgrade() {
-                    driver.notify_work_card();
-                }
-            });
-            follow_wake.notify();
-        }
-    });
     let observe = {
         let state = Rc::downgrade(&state);
         let wake = wake.clone();
@@ -809,7 +677,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
             let Ok(mut s) = state.try_borrow_mut() else {
                 return;
             };
-            if s.card.mouse_follow.observe(position) && s.card.mouse_follow.deadline().is_none() {
+            if s.roam.observe(position) {
                 wake.notify();
             }
         }
@@ -824,22 +692,12 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     };
     pointer.connect_enter(moved.clone());
     pointer.connect_motion(moved);
-    let leave = observe.clone();
-    pointer.connect_leave(move |_| leave(None));
-    native.connect_key_press_event(move |_, _| {
-        observe(None);
-        glib::Propagation::Proceed
-    });
+    pointer.connect_leave(move |_| observe(None));
     let driver = Rc::new(Driver {
         window: window.clone(),
         native: native.downgrade(),
-        row: row.downgrade(),
         area: area.downgrade(),
-        home: home.downgrade(),
         _pointer: pointer,
-        toggle: toggle.downgrade(),
-        expand: expand.downgrade(),
-        status: status.downgrade(),
         cancel: cancel.downgrade(),
         state: state.clone(),
         sessions,
@@ -876,10 +734,6 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         }
     });
 
-    let toggled = wake.clone();
-    toggle.connect_toggled(move |_| toggled.notify());
-    let expanded = wake.clone();
-    expand.connect_toggled(move |_| expanded.notify());
     let focus = wake.clone();
     native.connect_is_active_notify(move |_| focus.notify());
     let mapped = wake.clone();
@@ -897,9 +751,21 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         owner_unmapped.notify();
     });
     let geometry = wake.clone();
-    home.connect_size_allocate(move |_, _| geometry.notify());
+    let previous_size = Cell::new((0, 0));
+    area.connect_size_allocate(move |_, allocation| {
+        let size = (allocation.width(), allocation.height());
+        if previous_size.replace(size) != size {
+            geometry.notify();
+        }
+    });
     let window_size = wake.clone();
-    native.connect_size_allocate(move |_, _| window_size.notify());
+    let previous_window = Cell::new((0, 0));
+    native.connect_size_allocate(move |_, allocation| {
+        let size = (allocation.width(), allocation.height());
+        if previous_window.replace(size) != size {
+            window_size.notify();
+        }
+    });
     let scale = wake.clone();
     area.connect_scale_factor_notify(move |_| scale.notify());
     if let Some(settings) = area.settings() {
@@ -921,7 +787,7 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-// Only the terminal's normalized layout crosses the WebView boundary.
+// Only normalized layout and window-local display preferences cross this boundary.
 // Mouse events and the resident token both stay on the GTK side.
 fn play_bounds(area: Rect, width: i32, height: i32) -> Option<Rect> {
     if !area.valid()
@@ -944,9 +810,12 @@ fn play_bounds(area: Rect, width: i32, height: i32) -> Option<Rect> {
 }
 
 #[tauri::command]
-pub(crate) fn eva_mouse_area<R: tauri::Runtime>(
+pub(crate) fn eva_play_area<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     area: Option<Rect>,
+    enabled: bool,
+    expanded: bool,
+    follow: bool,
 ) -> Result<(), String> {
     crate::require_terminal_window(&window)?;
     window
@@ -954,10 +823,11 @@ pub(crate) fn eva_mouse_area<R: tauri::Runtime>(
             MAIN_DRIVER.with_borrow(|slot| {
                 if let Some(driver) = slot.upgrade() {
                     let mut state = driver.state.borrow_mut();
-                    if state.card.mouse_follow.enabled() && state.mouse_area != area {
-                        state.mouse_area = area;
-                        driver.wake.notify();
-                    }
+                    state.hidden = !enabled;
+                    state.play_area = area;
+                    state.expanded = expanded;
+                    state.roam.set_follow(follow);
+                    driver.wake.notify();
                 }
             });
         })
@@ -968,7 +838,7 @@ pub(crate) fn reset_work_card_subscriber() {
     MAIN_DRIVER.with_borrow(|slot| {
         if let Some(driver) = slot.upgrade() {
             driver.work_card_subscriber.borrow_mut().take();
-            driver.state.borrow_mut().mouse_area = None;
+            driver.state.borrow_mut().play_area = None;
             driver.wake.notify();
         }
     });
@@ -1072,24 +942,6 @@ mod tests {
         .is_none());
     }
 
-    #[test]
-    fn resident_body_shrinks_before_the_footer_parks() {
-        assert_eq!(resident_slot_width(COMPACT_EVA_WIDTH), 88);
-        assert_eq!(resident_slot_width(719), 88);
-        assert_eq!(resident_slot_width(720), SMALL_BODY.0);
-    }
-
-    #[test]
-    fn full_body_respects_terminal_space_and_atlas_bounds() {
-        assert_eq!(super::expanded_body(759, 900), None);
-        assert_eq!(super::expanded_body(1080, 639), None);
-        for height in [640, 720, 780, 960, 1200, 2160] {
-            let (w, h) = super::expanded_body(760, height).unwrap();
-            assert!((242..=338).contains(&h));
-            assert_eq!(w, super::SMALL_BODY.0);
-            assert!(height - h >= 398);
-        }
-    }
     use super::*;
 
     fn view(session: &str, completed: u64, exit: Option<i32>) -> Option<ShellView> {
@@ -1151,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn footer_preserves_concurrent_cognition_and_terminal_facts() {
+    fn status_preserves_concurrent_cognition_and_terminal_facts() {
         assert_eq!(activity_status(None, None), "Eva ready");
         assert_eq!(
             activity_status(Some("Waiting for a reply…"), None),

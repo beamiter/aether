@@ -1481,7 +1481,7 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             #[cfg(target_os = "linux")]
             companion::eva_expression,
             #[cfg(target_os = "linux")]
-            companion::eva_mouse_area,
+            companion::eva_play_area,
             #[cfg(target_os = "linux")]
             companion::work_card::eva_work_card,
             #[cfg(target_os = "linux")]

@@ -442,7 +442,7 @@ impl SharedAppearance {
 #[derive(Default, Serialize)]
 pub struct View {
     available: bool,
-    mouse_follow: bool,
+    resident_status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     appearance: Option<SharedAppearance>,
     connected: bool,
@@ -519,7 +519,7 @@ struct ConversationPane {
 
 #[derive(Default)]
 pub(super) struct Card {
-    pub(super) mouse_follow: companion_host::mouse_follow::MouseFollow,
+    pub(super) resident_status: String,
     generation: (u64, u64),
     context: Option<ContextRef>,
     revision: u64,
@@ -1155,6 +1155,7 @@ impl Card {
             return View {
                 available: true,
                 status: host.gate.status().into(),
+                resident_status: self.resident_status.clone(),
                 ..View::default()
             };
         }
@@ -1177,7 +1178,7 @@ impl Card {
         let resetting = self.conversation.reset_pending();
         View {
             available: true,
-            mouse_follow: self.mouse_follow.enabled(),
+            resident_status: self.resident_status.clone(),
             connected: true,
             appearance: Some(SharedAppearance::current(host)),
             owner_wait,
@@ -2322,7 +2323,6 @@ pub(crate) async fn eva_work_card<R: tauri::Runtime>(
                 if state.closing {
                     return Err("Eva is leaving this window.".into());
                 }
-                let unavailable_status = state.status(true).to_owned();
                 let super::Companion { client, card, .. } = &mut *state;
                 let Some(host) = client else {
                     if !matches!(action, Action::Snapshot {}) {
@@ -2330,7 +2330,8 @@ pub(crate) async fn eva_work_card<R: tauri::Runtime>(
                     }
                     return Ok(View {
                         available: true,
-                        status: unavailable_status,
+                        status: card.resident_status.clone(),
+                        resident_status: card.resident_status.clone(),
                         ..Default::default()
                     });
                 };

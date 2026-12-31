@@ -1787,6 +1787,68 @@ mod tests {
     }
 
     #[test]
+    fn git_branch_retains_the_real_colored_listing_in_an_integrated_shell() {
+        use std::{os::fd::AsFd, process::Command};
+        if !jsh_available() {
+            return;
+        }
+        // Exercise the default in a private environment, even on CI where
+        // GIT_PAGER=cat would mask a regression.
+        const CHILD: &str = "AETHER_TEST_BRANCH_PAGER";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("HOME", home.path())
+                .env("LESS", "FR")
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+            &["branch", "topic"],
+        ] {
+            assert!(Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let dir = std::fs::File::open(repo.path()).unwrap();
+        let mut bridge = LiveBridge::local_desktop();
+        let epoch = bridge
+            .open_desktop_shell_in_directory(24, 100, true, None, "test", Some(dir.as_fd()))
+            .unwrap();
+        wait_prompt(&mut bridge, epoch, 0);
+        bridge.text(epoch, "git branch").unwrap();
+        bridge.key(epoch, "Enter", false, false, false).unwrap();
+        wait_prompt(&mut bridge, epoch, 1);
+        let snapshot = bridge.command_blocks(epoch).unwrap();
+        let block = snapshot.blocks.last().unwrap();
+        assert_eq!(block.command, "git branch");
+        assert_eq!(block.captured_output(), Some("* main\n  topic\n"));
+        assert!(block.output_annotations.is_some());
+        bridge.close_shell_fixture(epoch).unwrap();
+    }
+
+    #[test]
     fn long_jsh_output_keeps_the_result_and_round_trips_the_tail_flag() {
         if !jsh_available() {
             return;

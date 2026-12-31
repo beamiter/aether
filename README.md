@@ -1135,6 +1135,14 @@ through the same terminal. Fullscreen programs occupy the pane, and ordinary
 shells retain the live terminal. The selected presentation follows the local
 tab while its PTY remains open.
 
+New integrated desktop jsh sessions set `pager.branch=false` in Git's
+environment so `git branch` leaves a colored, copyable listing in the
+transcript. This overrides the branch pager in Git configuration files for
+that shell without editing the files. Aether skips this default when it
+inherits `GIT_PAGER` or Git environment configuration. Other commands such
+as `git log` keep their usual pager. Use `git --paginate branch` to page a
+long list or `git --no-pager branch` to print it in an existing shell.
+
 In **Block** and **Chat**, scroll up inside the latest command's long output
 to read it. The toolbar shows **History** even if the command list is at the
 bottom. Choose **Live** or press **Ctrl+End** at the prompt to see the last
@@ -1210,18 +1218,22 @@ the saved choice. Use `shared` to enable it and `off` to disable it for
 the launch. Safe mode always disables both companions.
 Use `scripts/install.sh --shared-eva` to force Shared Eva in the desktop
 launcher. Reinstalling preserves this override, and `--no-shared-eva`
-restores the saved startup choice. The **Eva** control shows
-or hides its native slot in this window. Eva follows the selected local shell.
-When jsh reports a finished
-command, the slot shows its success or failure and the daemon receives the
-outcome with an opaque command ID. The feedback clears when the active tab
-changes or enters an alternate-screen program.
+restores the saved startup choice.
 
-Turn on **Follow mouse** in the native footer, then move the pointer over
-the active local terminal. Eva walks beside it without taking clicks or
-changing the grid. Leaving the play area or turning the switch off returns
-Eva to the footer. The switch starts off in each window. Static and reduced
-motion move the character directly without a chase animation.
+Eva roams through empty space in the active local terminal, including the
+space below completed commands. The overlay lets clicks through and takes
+no terminal rows. Eva steps aside during typing, selection, scrolling,
+full-screen programs and when the pointer approaches. Command feedback
+appears on the **Ask Eva** tooltip. The coordinator receives the outcome
+and an opaque command ID.
+
+Under **Ask Eva → Eva in this window**, clear **Show Eva** to hide the
+character or turn on **Follow mouse** to walk beside the pointer in free
+space. **Expand Eva** uses the 40 × 22 character when the window is at least
+760 × 640 and there is room in the terminal. Eva shrinks to 16 × 6 or 9 × 4
+as space decreases, then hides when no portrait fits or the window is
+narrower than 480 logical pixels. The work card remains available.
+With Static or reduced motion, Eva stays still or follows the pointer directly.
 
 Open **Ask Eva** in the toolbar or the command palette. The work card keeps a
 draft for each conversation and shows the status of the reply. To include local
@@ -1231,12 +1243,6 @@ analyze** applies your choice to share it once or for this conversation when
 the coordinator supports that option. The same card provides memory review
 and local task watches. Approved repair suggestions open the existing native
 task composer, where you can choose a repository and save a task draft.
-
-By default the native footer shows a 16 × 6 body at window widths of
-720 logical pixels or more and a 9 × 4 portrait from 480 to 719. Below
-480 the body steps aside while the work card stays available. Choose
-**Expand Eva** in a window at least 760 × 640 to use the 40 × 22 body.
-A smaller window temporarily restores the default size.
 
 The card docks beside the terminal when there is room for 80 columns.
 Otherwise it covers the terminal and keeps the navigation rail accessible.

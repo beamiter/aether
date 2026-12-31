@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {evaPlayArea, installEvaWorkCard} from '../web/eva-work-card.js';
+import {evaPlayArea} from '../web/eva-play-area.js';
+import {installEvaWorkCard} from '../web/eva-work-card.js';
 
 test('mouse play area is clipped to the WebView and excludes offscreen or hidden panes', () => {
   const area = {left:300, top:80, right:1200, bottom:640};

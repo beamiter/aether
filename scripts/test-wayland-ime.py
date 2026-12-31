@@ -163,7 +163,7 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
     Atspi.init()
     wait_for = fixtures["wait_for"]
 
-    def named(role, name, process=None):
+    def resident(process=None):
         pending = [Atspi.get_desktop(0)]
         while pending:
             node = pending.pop()
@@ -171,7 +171,7 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
                 continue
             try:
                 actual = node.get_role()
-                if (actual == role and node.get_name() == name and node.get_state_set().contains(Atspi.StateType.SHOWING)
+                if (actual == Atspi.Role.DRAWING_AREA and node.get_description() and node.get_state_set().contains(Atspi.StateType.SHOWING)
                         and (process is None or node.get_process_id() == process)):
                     return node
                 if actual not in (Atspi.Role.DOCUMENT_WEB, Atspi.Role.DOCUMENT_FRAME):
@@ -182,7 +182,8 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
         return None
 
     def label(text):
-        return named(Atspi.Role.LABEL, text, process)
+        area = resident(process)
+        return area and area.get_description() == text
 
     def residence():
         return json.loads((profile / "residence.json").read_text())
@@ -212,8 +213,8 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
             return []
         return [record for record in ledger["results"] if record["status"] == outcome]
 
-    toggle = wait_for(lambda: named(Atspi.Role.TOGGLE_BUTTON, "Eva"), "Eva's GTK control did not appear")
-    process = toggle.get_process_id()
+    area = wait_for(resident, "Eva's native overlay did not appear")
+    process = area.get_process_id()
     process_birth = fixtures["birth"](process)
     assert process_birth is not None, "native Eva application has no live process identity"
     assert not active_body(), "a window without a local shell acquired Eva"
@@ -308,7 +309,8 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
         wait_for(lambda: label("Eva ready"), "Aether did not resume its native slot after the handoff")
     if compact_test:
         def native_entry_visible():
-            return named(Atspi.Role.TOGGLE_BUTTON, "Eva", process) is not None
+            area = resident(process)
+            return bool(area and area.get_name())
 
         live_token = compact_test(process, live_token, native_entry_visible)
         wait_for(lambda: label("Eva ready"), "Aether did not restore its native slot after expansion")
