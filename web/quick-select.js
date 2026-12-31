@@ -425,7 +425,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const marked=new Set();
   let bulk=[],pathValues=[],nameValues=[],directoryValues=[],markFilter=null,beforeReview=null,summary='';
   let generation=0,owner=null,snapshot=null,items=[],rows=[],index=-1,copying=false,composing=false,loading=false;
-  let appliedQuery='',appliedType='',compositionTimer=null,implicit=false,followEnd=false;
+  let appliedQuery='',appliedType='',filterRevision=0,compositionTimer=null,implicit=false,followEnd=false;
   const current=id=>id===generation&&dialog.open&&owner&&owner===getOwner();
   const committed=()=>!composing&&appliedQuery===query.value&&appliedType===type.value;
   const canSelect=()=>document.hasFocus?.()!==false&&!copying&&!!snapshot&&committed()&&current(generation);
@@ -483,15 +483,22 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     code.append(leaf);
     return code;
   }
+  let followedHeight=0;
   function revealChoice(){
     if(!dialog.open||index<0)return;
     list.children[index].scrollIntoView({block:'nearest'});
-    if(followEnd)detail.scrollTop=detail.scrollHeight;
+    if(followEnd){
+      followedHeight=detail.scrollHeight;
+      detail.scrollTop=followedHeight;
+    }
   }
   const Observe=document.defaultView?.ResizeObserver;
   if(Observe)new Observe(revealChoice).observe(list);
   detail.addEventListener('scroll',()=>{
-    if(detail.scrollTop+detail.clientHeight<detail.scrollHeight-1)followEnd=false;
+    // A scroll queued before a reflow is not a request to leave the file
+    // name. Only stop following if the preview still has the same height.
+    if(followEnd&&detail.scrollHeight===followedHeight&&detail.scrollTop+detail.clientHeight<followedHeight-1)
+      followEnd=false;
   });
   function choose(next){
     if(index>=0)list.children[index].removeAttribute('data-active');
@@ -535,6 +542,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     // Canceling the IME or receiving a trailing input for the same commit
     // must not move the selection that Enter is about to copy.
     if(!force&&committed())return;
+    filterRevision++;
     appliedQuery=query.value;appliedType=type.value;
     // A new committed filter supersedes a review, but IME cancellation,
     // mark changes and trailing input events must keep its return point.
@@ -632,6 +640,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     const selected=format==='selected'?[rows[index]]:bulk,id=generation;
     const values=format==='paths'||format==='args'?pathValues:format==='names'?nameValues:format==='directories'?directoryValues:selected.map(row=>row.value);
     if(!values.length)return;
+    // The filter remains editable during a native write. A later edit,
+    // even one undone before the reply, owns the focus and the results.
+    const revision=filterRevision;
+    const sameFilter=()=>revision===filterRevision&&committed();
     const action=document.activeElement;
     const restoreAction=[paths,args,names,directories,json,all].includes(action);
     // Keep host shortcuts out of an in-flight copy and make Enter retry
@@ -645,6 +657,10 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
         format==='json'?JSON.stringify(values):values.join('\n');
       await copy(text);
       if(!current(id))return;
+      if(!sameFilter()){
+        status.textContent+=' · Previous selection copied.';
+        return;
+      }
       dialog.close();
       if(format==='json')report('Copied JSON array ('+values.length+').');
       else if(format==='args')report('Copied '+values.length+' POSIX shell argument'+(values.length===1?'':'s')+'.');
@@ -654,11 +670,12 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       }
       else report(selected.length===1?'Copied '+selected[0].kind.toLowerCase()+'.':selected.length+' values copied.');
     }catch{
-      if(current(id))status.textContent='Could not write to the clipboard. Try again.';
+      if(current(id))status.textContent=sameFilter()?'Could not write to the clipboard. Try again.':
+        status.textContent+' · Previous clipboard write failed.';
     }finally{
       if(current(id)){
         copying=false;syncButtons();
-        if(restoreAction&&document.activeElement===dialog&&!action.disabled)action.focus();
+        if(restoreAction&&sameFilter()&&document.activeElement===dialog&&!action.disabled)action.focus();
       }
     }
   }
@@ -669,6 +686,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
     clearCompositionTimer();
     if(!inferred||!composing)implicit=inferred;
     if(composing)return;
+    filterRevision++;
     composing=true;syncButtons();
   }
   function finishComposition(){
@@ -747,6 +765,7 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   const close=get('-close');
   const buttons=[close,back,review,clear,refresh,mark,paths,args,names,directories,json,all];
   close.addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('cancel',event=>{if(composing)event.preventDefault();});
   dialog.addEventListener('close',()=>{
     if(dialog.open)return;
     const same=owner===getOwner();
@@ -781,8 +800,13 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
   },true);
   document.defaultView?.addEventListener?.('blur',()=>held.clear());
   dialog.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||composing||event.isComposing||event.keyCode===229||event.metaKey||
-        event.getModifierState?.('AltGraph'))return;
+    if(composing||event.isComposing||event.keyCode===229){
+      // The search field can clear the committed filter before the dialog
+      // receives a native cancel, including just after an empty GTK end.
+      if(event.key==='Escape')event.preventDefault();
+      return;
+    }
+    if(event.defaultPrevented||event.metaKey||event.getModifierState?.('AltGraph'))return;
     if(event.key===' '&&event.ctrlKey&&event.shiftKey&&!event.altKey&&buttons.includes(event.target)){
       // Repeating the picker shortcut must not activate a focused button.
       event.preventDefault();return;
@@ -811,7 +835,9 @@ export function installQuickSelect(document,{getOwner,capture,scan,copy,report,r
       return;
     }
     if(event.key==='Escape'){
-      event.preventDefault();if(!event.repeat)dialog.close();return;
+      event.preventDefault();
+      if(!event.repeat){holdShortcut(event);dialog.close();}
+      return;
     }
     if(event.key==='F5'){
       event.preventDefault();

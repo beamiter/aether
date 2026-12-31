@@ -2619,7 +2619,8 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   color: inherit;
 }
 #terminal-tab-picker-scope button:hover:enabled {color: var(--accent);}
-#terminal-tab-picker-results {overscroll-behavior: contain;}
+#terminal-tab-picker-results {min-height: 0; overscroll-behavior: contain;}
+#terminal-tab-picker-results:not(:empty) {min-height: calc(5.25rem + 24px);}
 #terminal-tab-picker-results button {overflow-wrap: anywhere;}
 #terminal-tab-picker-results span {min-width: 0; unicode-bidi: isolate;}
 #terminal-tab-picker-results span:first-child {font-weight: 600;}
@@ -2640,8 +2641,11 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
 #terminal-tab-picker-results button[aria-current="true"] span:last-child small {color: var(--accent);}
 #terminal-tab-picker-status {flex: 1 1 9rem; font-size: .93rem; overflow-wrap: anywhere;}
 .terminal-picker-foot span {color: var(--muted); font-size: .86rem;}
-@media (max-width: 480px) {
+@media (max-width: 560px), (max-height: 480px) {
+  #terminal-tab-picker[open] {top: 3vh; max-height: 94vh; gap: 6px; padding: 10px;}
   .terminal-picker-foot span {display: none;}
+  #terminal-tab-picker-scope button {padding-inline: 8px;}
+  #terminal-tab-picker-results button {padding: 6px 8px; gap: 8px;}
 }
 
 #command-block-batch-review {

@@ -557,10 +557,10 @@
     <details id="sidebar-terminals" open>
       <summary>Terminals <svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></summary>
       <div class="terminal-filter-tools">
-        <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="514" autocomplete="off" spellcheck="false" aria-describedby="terminal-filter-help" aria-controls="workspace-group-tab-list local-tab-list ssh-view-tab-list" title="Try is:private or panes:2+ · ↑ ↓ to choose · Ctrl+Enter to find panes"></label>
+        <label class="sidebar-search" id="terminal-filter-row"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" id="terminal-filter" placeholder="Filter tabs" aria-label="Filter terminal tabs" maxlength="514" autocomplete="off" spellcheck="false" aria-describedby="terminal-filter-help" aria-controls="workspace-group-tab-list local-tab-list ssh-view-tab-list" title="Try is:private or panes:2+ · ↑ ↓ to choose · Page Up / Down · Ctrl+Home / End · Ctrl+Enter to find panes"></label>
         <button id="tab-list-open" type="button" aria-label="Find terminal tab or pane" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Find terminal tab or pane (Ctrl+Shift+L)" hidden><span></span><svg class="ui-icon" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>
       </div>
-      <span id="terminal-filter-help" class="sr-only">Filter by title, type, mode, directory or status. Use the arrow keys to choose, Enter to switch, Ctrl+Enter to search all panes.</span>
+      <span id="terminal-filter-help" class="sr-only">Filter by title, type, mode, directory or status. Use Up and Down to choose, Page Up and Page Down to move a page, Ctrl+Home and Ctrl+End to jump to the first and last rows. Press Enter to switch or Ctrl+Enter to search all panes.</span>
       <span id="terminal-filter-selection" class="sr-only" role="status" aria-atomic="true"></span>
       <p id="terminal-filter-empty" role="status" hidden></p>
       <button id="terminal-filter-panes" type="button" aria-keyshortcuts="Control+Enter" aria-haspopup="dialog" aria-controls="terminal-tab-picker" title="Search all panes with this filter (Ctrl+Enter)" hidden>Search all panes <kbd>Ctrl+↵</kbd></button>
@@ -2566,7 +2566,7 @@
   <span id="terminal-tab-picker-selection" class="sr-only" role="status" aria-atomic="true"></span>
   <div class="terminal-picker-foot">
     <p id="terminal-tab-picker-status" role="status"></p>
-    <span>Ctrl+Shift+L · Find terminal · Ctrl+Tab · Switch scope</span>
+    <span>↑ ↓ Choose · Ctrl+Tab Scope</span>
     <button id="terminal-tab-picker-close" type="button">Close</button>
   </div>
 </dialog>
@@ -2647,8 +2647,8 @@
 <dialog id="quick-select" aria-labelledby="quick-select-title">
   <div class="workspace-search-head">
     <h2 id="quick-select-title">Quick Select</h2>
-    <button id="quick-select-back" type="button" aria-keyshortcuts="Control+M" title="Restore filters and highlighted value (Ctrl+M)" hidden>Back to filters</button>
-    <button id="quick-select-review" type="button" aria-keyshortcuts="Control+M" title="Review all marked values (Ctrl+M)" hidden>Show marked</button>
+    <button id="quick-select-back" type="button" aria-label="Back to filters" aria-keyshortcuts="Control+M" title="Restore filters and highlighted value (Ctrl+M)" hidden>Back<span> to filters</span></button>
+    <button id="quick-select-review" type="button" aria-label="Show marked" aria-keyshortcuts="Control+M" title="Review all marked values (Ctrl+M)" hidden><span>Show </span>marked</button>
     <button id="quick-select-clear" type="button" aria-label="Clear marks" title="Unmark all values, including hidden ones" hidden>Clear<span> marks</span></button>
     <button id="quick-select-close" type="button" aria-label="Close Quick Select" title="Close (Esc)"><svg class="ui-icon" aria-hidden="true"><use href="#icon-close"></use></svg></button>
   </div>
@@ -2719,7 +2719,7 @@
     <button id="command-palette-close" type="button" title="Close (Esc)">Close</button>
   </div>
   <input id="command-palette-query" type="search" maxlength="4096" aria-label="Find a command or session" aria-controls="command-palette-results" aria-keyshortcuts="Control+F" title="Ctrl+F to edit · ↑ / ↓ or Ctrl+P / Ctrl+N to browse · Page Up / Page Down to move one page" placeholder="Search commands and open tabs…" autocomplete="off" spellcheck="false" autofocus>
-  <div id="palette-scopes" role="group" aria-label="Search in" aria-keyshortcuts="Control+Tab Control+Shift+Tab" title="Cycle scopes with Ctrl+Tab or Ctrl+Shift+Tab">
+  <div id="palette-scopes" role="group" aria-label="Search in" aria-keyshortcuts="Control+Tab Control+Shift+Tab" title="← / → to browse · Enter to choose · Ctrl+Tab or Ctrl+Shift+Tab to cycle">
     <button type="button" data-scope=">">&gt; Actions</button>
     <button type="button" data-scope="#" title="Filter tabs by title, is:split, dir:/work or 状态：置顶 · F5 to refresh"># Tabs</button>
     <button type="button" data-scope="@">@ History</button>

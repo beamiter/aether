@@ -237,9 +237,10 @@ window revalidates results before enabling selection.
 The sidebar's **Filter tabs** field accepts the same filters. Press
 `Ctrl+Shift+Alt+L` to reveal it and select the query. Use ↑ / ↓ or
 `Ctrl+P` / `Ctrl+N` to highlight an available row in the expanded sections,
-then press Enter to switch. `Ctrl+Home` and `Ctrl+End` jump to the first and
-last available rows. Escape clears the filter. With the field empty, Escape
-returns focus to the workspace. Remap the shortcut with `ui:filter_tabs`.
+then press Enter to switch. `Page Up` and `Page Down` move one visible page.
+`Ctrl+Home` and `Ctrl+End` jump to the first and last available rows.
+Escape clears the filter. With the field empty, Escape returns focus to
+the workspace. Remap the shortcut with `ui:filter_tabs`.
 
 A tab row represents its selected pane. To find a background pane without
 expanding **Local panes**, choose **Search all panes** or press `Ctrl+Enter`.
@@ -251,9 +252,12 @@ The palette matches command names, shortcuts and visible tab titles. Use
 `!` for workspace command search and `=` to draft a Shell Agent request.
 Opening a draft leaves it unsent. Full-width prefixes such as `＃` and `？`
 also work. Use `Ctrl+Tab` or `Ctrl+Shift+Tab` to change the scope without
-retyping. Press `Ctrl+F` from any result to select just the search text,
-keeping the prefix. Press Enter to open the selected search. History and workflows still require
-an explicit insertion and a separate Enter at the shell.
+retyping. From the search field, press Tab to focus the scope buttons.
+Browse them with ← / → and press Enter to choose a scope. Press Tab twice
+from the search field to jump directly to the highlighted result. Press `Ctrl+F`
+from a result to select just the search text, keeping the prefix. Press
+Enter to open the selected search. History and workflows still require an
+explicit insertion and a separate Enter at the shell.
 
 In **# Tabs**, try `# is:split -is:current`, `# panes:2+` or
 `# dir:"/work/Client A"`. The tab picker’s filters work here too. Plain text
@@ -895,6 +899,8 @@ item, or Ctrl+Enter to copy the filtered list. It sends nothing to the shell.
 The list stays fixed as new text arrives. Press `F5` to refresh this pane,
 keep the filter and select the first match. Refresh clears old results.
 Finish or cancel any input-method composition before copying or refreshing.
+If you start a new search while a copy is pending, the picker stays open
+and reports the previous copy’s outcome alongside the new results.
 The search field keeps focus after a refresh. Use ↑ / ↓ or `Ctrl+P` /
 `Ctrl+N` to move one item at a time. `Page Up` and `Page Down` move by
 the visible list height, including wrapped rows. `Ctrl+Home` and `Ctrl+End`

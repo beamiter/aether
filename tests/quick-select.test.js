@@ -220,7 +220,9 @@ test('long paths keep their exact values and reveal the selection after reflow',
   h.key('ArrowDown');
   const selected=list.children[1];
   assert.equal(detail.textContent,values[1]);
-  detail.scrollHeight=1600;h.resize();
+  // A queued scroll from the previous layout can arrive after wrapping
+  // changes but before the ResizeObserver notification for the new size.
+  detail.scrollHeight=1600;detail.events.scroll();h.resize();
   assert.equal(detail.scrollTop,1600);assert.equal(selected.shown,2);
   detail.scrollTop=20;detail.events.scroll();h.resize();
   assert.equal(detail.scrollTop,20);
@@ -287,6 +289,30 @@ test('canceling an IME candidate preserves the selected path and ignores a dupli
   assert.equal(query.attributes['aria-activedescendant'],'quick-select-option-1');
   h.key('Enter');await tick();
   assert.deepEqual(h.writes,['./a.rs:42']);
+});
+
+test('Escape during IME cancellation leaves the search and dialog intact until a fresh press',async()=>{
+  const h=harness(),query=h.get('-query'),dialog=h.get();
+  function cancel(){
+    const event=new Event('cancel',{cancelable:true});
+    dialog.events.cancel(event);
+    return event.defaultPrevented;
+  }
+  h.picker.open();h.reads[0](results);await tick();
+  h.filter('type:path');h.key('ArrowDown');
+  query.events.compositionstart();
+  assert.equal(h.key('Escape',{isComposing:true}).defaultPrevented,true);
+  assert.equal(cancel(),true);
+  query.events.compositionend({data:''});
+  assert.equal(h.key('Escape',{repeat:true}).defaultPrevented,true);
+  assert.equal(cancel(),true);
+  query.events.keyup({key:'Escape',isComposing:false});
+  assert.equal(dialog.open,true);
+  assert.equal(query.value,'type:path');
+  assert.equal(h.get('-detail').textContent,'./a.rs:42');
+  assert.equal(cancel(),false);
+  h.key('Escape');
+  assert.equal(dialog.open,false);
 });
 
 test('preedit from input alone and a late cancel cannot expose a reopened snapshot',async()=>{
@@ -486,6 +512,71 @@ test('an old JSON write cannot dismiss or announce success in a new terminal sna
   assert.equal(h.get('-detail').textContent,results.items[1].value);
   assert.equal(h.get('-json').disabled,false);
   assert.deepEqual(h.messages,[]);
+});
+
+test('a delayed copy keeps later typing, type changes and IME candidates in the picker',async()=>{
+  for(const edit of ['query','type','preedit','uncommitted','reverted']){
+    let finish;
+    const h=harness(()=>h.writes.length===1?new Promise(resolve=>{finish=resolve;}):undefined);
+    const query=h.get('-query'),type=h.get('-type');
+    h.picker.open();h.reads[0](results);await tick();
+    h.key('ArrowDown');
+    h.key('Enter',{code:'NumpadEnter'});
+    h.release('Enter','NumpadEnter');
+    if(edit==='type'){type.value='Path';type.events.change();}
+    else if(edit==='preedit')query.events.compositionstart();
+    else if(edit==='uncommitted')query.value='中';
+    else{h.filter('中');if(edit==='reverted')h.filter('');}
+    finish();await tick();
+    assert.equal(h.get().open,true,edit);
+    assert.equal(h.focus(),query);
+    assert.deepEqual(h.writes,[results.items[1].value]);
+    assert.deepEqual(h.messages,[]);
+    assert.match(h.get('-status').textContent,/previous selection/i);
+    if(edit==='preedit'){
+      h.key('Enter');assert.equal(h.writes.length,1);
+      query.value='中';query.events.compositionend({data:'中'});
+    }
+    if(edit==='uncommitted')query.events.input();
+    assert.equal(h.get('-detail').textContent,'./中 文');
+    h.key('Enter');await tick();
+    assert.deepEqual(h.writes,[results.items[1].value,'./中 文']);
+    assert.equal(h.get().open,false);
+  }
+});
+
+test('a duplicate input during copy still returns to the terminal',async()=>{
+  let finish;
+  const h=harness(()=>new Promise(resolve=>{finish=resolve;}));
+  h.picker.open();h.reads[0](results);await tick();
+  h.filter('中');h.key('Enter');h.filter('中');
+  finish();await tick();
+  assert.equal(h.get().open,false);
+  assert.deepEqual(h.writes,['./中 文']);
+});
+
+test('a failed copy while filtering preserves the new filter error',async()=>{
+  let fail;
+  const h=harness(()=>new Promise((_,reject)=>{fail=reject;}));
+  h.picker.open();h.reads[0](results);await tick();
+  const button=h.get('-json');
+  button.focus();button.click();
+  h.filter('type:');
+  fail(Error('busy'));await tick();
+  assert.match(h.get('-status').textContent,/Invalid type/);
+  assert.match(h.get('-status').textContent,/clipboard/i);
+  assert.equal(h.get('-query').attributes['aria-invalid'],'true');
+  assert.equal(button.disabled,true);
+});
+
+test('Escape suppresses repeats after dismissal and releases the next independent keypress',async()=>{
+  const h=harness();
+  h.picker.open();h.reads[0](results);await tick();
+  assert.equal(h.key('Escape',{code:'Escape'}).defaultPrevented,true);
+  assert.equal(h.get().open,false);
+  assert.equal(h.key('Escape',{code:'Escape',repeat:true}).defaultPrevented,true);
+  h.release('Escape','Escape');
+  assert.equal(h.key('Escape',{code:'Escape'}).defaultPrevented,undefined);
 });
 
 test('held Enter stays out of the terminal when WebKit resets repeat on modifier release',async()=>{
