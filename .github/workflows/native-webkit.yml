@@ -123,7 +123,10 @@ jobs:
   two-local-webkit:
     name: Local and SSH project journeys
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # The serial X11, Wayland and OpenSSH journeys can take 35 minutes
+    # before the previous host is rebuilt for Debian upgrade and rollback.
+    # Allow time for that rehearsal and upload while keeping step deadlines.
+    timeout-minutes: 50
     env:
       CARGO_BUILD_JOBS: 2
     steps:
