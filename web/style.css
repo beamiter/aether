@@ -905,7 +905,7 @@ dialog .buttons {
 
 .viewport {position: relative; max-height: 480px; overscroll-behavior: contain;}
 #cols, #rows {width: 5.5em;}
-#cursor-status {font: 12.5px ui-monospace, monospace;}
+#cursor-status {font: 12.5px ui-monospace, monospace; font-variant-numeric: tabular-nums;}
 
 #paste-escaped, #workspace-paste-escaped {
   white-space: break-spaces;

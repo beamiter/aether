@@ -1,8 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {contrastCursorInk,installTerminalCursor} from '../web/terminal-cursor.js';
 import {paint} from '../web/frames.js';
 import {acceptChannelFrame} from '../web/frames-v4.js';
 import {packedRow} from './fixtures/packed-channel.js';
+
+test('cursor coordinates use equal-width digits to keep Diagnostics controls still',()=>{
+ const css=readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+ const rule=css.match(/#cursor-status\s*\{([^}]+)\}/)?.[1];
+ assert.match(rule,/font-variant-numeric:\s*tabular-nums;/);
+});
 
 function fixture(defaultView){
  let work=0,left=10,scale=1,fail=false;const fontEvents=new Map(),canvasEvents=new Map(),parent={};
