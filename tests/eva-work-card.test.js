@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {evaPlayArea} from '../web/eva-play-area.js';
 import {installEvaWorkCard} from '../web/eva-work-card.js';
+import {configureTerminalFont} from '../web/frames.js';
 
 test('mouse play area is clipped to the WebView and excludes offscreen or hidden panes', () => {
   const area = {left:300, top:80, right:1200, bottom:640};
@@ -179,6 +180,7 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null, def
   });
   return {
     card, actions, expressions, document,
+    emit(name) { listeners.get(name)?.(); },
     key(name, key, options = {}) {
       const target = document.activeElement;
       const event = {key, code: key, target, preventDefault() { this.defaultPrevented = true; },
@@ -202,6 +204,42 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null, def
     },
   };
 }
+
+test('Eva updates the dock on font zoom at a fixed window size and ignores zoom after closing', async t => {
+  const {card, document, input, actions, emit} = fixture({defaultView: {
+    addEventListener() {}, getComputedStyle: node => node.style,
+  }});
+  const get = document.getElementById, main = get('terminal-main'), terminal = get('terminal-content');
+  const viewport = get('.viewport'), docked = () => main.classList.contains('eva-docked');
+  main.style.setProperty('--eva-dock-width', '340px');
+  main.style.setProperty('--eva-dock-gap', '10px');
+  viewport.offsetWidth = viewport.clientWidth = 898;
+  viewport.getBoundingClientRect = () => ({width:docked() ? 548 : 898, height:500});
+  function zoom(size) {
+    configureTerminalFont(document, {font_family:'monospace', font_size:size});
+    emit('aether-terminal-font');
+  }
+  t.after(() => zoom(18));
+  zoom(8);
+  await card.open();
+  assert.equal(docked(), true);
+  input.value = 'keep this draft';
+  zoom(10); // 548 pixels now fit only 78 columns.
+  assert.equal(docked(), false);
+  assert.equal(terminal.inert, true);
+  zoom(8);
+  assert.equal(docked(), true);
+  assert.equal(terminal.inert, false);
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, 'keep this draft');
+  assert.deepEqual(actions, [{operation:'snapshot'}]);
+  card.close();
+  terminal.focus();
+  zoom(9);
+  assert.equal(docked(), false);
+  assert.equal(terminal.inert, false);
+  assert.equal(document.activeElement, terminal);
+});
 
 test('a docked card gives up the terminal column during window resize, before the observer runs', async () => {
   const handlers = new Map();

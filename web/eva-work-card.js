@@ -1005,6 +1005,8 @@ export function installEvaWorkCard(document, {
     if (active && coveredScroll && tools.dataset.center) close(false);
   });
   const layoutObserver = document.defaultView?.ResizeObserver;
+  // Font zoom changes how many columns fit without resizing the viewport.
+  if (invoke) document.addEventListener('aether-terminal-font', updateLayout);
   // WebKit can expose the resized window to hit testing before it delivers
   // the observer callback. Drop a dock that no longer fits on that frame.
   if (invoke) document.defaultView?.addEventListener('resize', () => {
