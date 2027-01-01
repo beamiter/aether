@@ -17,12 +17,19 @@ export function notifyWorkspaceChange(document) {
 }
 
 export function installSendShortcut(editor, button) {
+  // GTK can report a new keydown when a modifier changes or preedit
+  // ends. Only the initial Return press can authorize a submission.
+  const held = new Set();
+  editor.ownerDocument?.addEventListener('keyup', event => held.delete(event.code), true);
+  editor.ownerDocument?.defaultView?.addEventListener('blur', () => held.clear());
   editor.addEventListener('keydown', event => {
+    const continued = event.repeat || held.has(event.code);
+    if (event.code === 'Enter' || event.code === 'NumpadEnter') held.add(event.code);
     if (event.key !== 'Enter' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
         event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         event.getModifierState?.('AltGraph')) return;
     event.preventDefault();
     // Go through the ordinary form submission and all existing consent gates.
-    if (!event.repeat && !button.disabled) button.click();
+    if (!continued && !button.disabled) button.click();
   });
 }

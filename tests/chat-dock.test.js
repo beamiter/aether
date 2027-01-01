@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installChatDock} from '../web/chat-dock.js';
+import {registerWorkspaceView, notifyWorkspaceChange} from '../web/workspace-views.js';
+
+function harness() {
+  const nodes = new Map(), state = {id:'first'};
+  function get(id) {
+    if (nodes.has(id)) return nodes.get(id);
+    const events = {}, attrs = new Set();
+    const node = {
+      addEventListener(type,fn) { events[type] = fn; },
+      dispatchEvent(event) { events[event.type](event); },
+      click() { events.click(); },
+      hasAttribute:key => attrs.has(key), setAttribute:key => attrs.add(key), removeAttribute:key => attrs.delete(key),
+      getBoundingClientRect:() => ({top:0,bottom:0,height:0}),
+      getClientRects:() => [1],
+      focus() { state.focus = id; },
+      scrollIntoView(options) { state.revealed = [id,options.block]; },
+    };
+    nodes.set(id,node);
+    return node;
+  }
+  const document = get('document'), thread = get('chat-thread'), draft = get('chat-draft');
+  document.getElementById = get;
+  registerWorkspaceView(document,'Api',{current:() => state.id});
+  const mounted = () => get('api-dock').hasAttribute('data-docked');
+  const history = get('chat-history');
+  function row(narrow,wide,height) {
+    return {getBoundingClientRect() {
+      const top = 40 + (mounted() ? narrow : wide) - thread.scrollTop;
+      return {top,bottom:top + height,height};
+    }};
+  }
+  history.children = [row(0,0,100),row(200,119.8,140)];
+  Object.defineProperty(history,'lastElementChild',{get:() => history.children.at(-1)});
+  history.querySelector = () => state.mark;
+  thread.contains = item => item === thread || item === state.mark || history.children.includes(item);
+  thread.getBoundingClientRect = () => ({top:40,bottom:140});
+  Object.assign(thread,{scrollHeight:700,clientHeight:0});
+  Object.assign(draft,{scrollHeight:537,clientHeight:71});
+  for (const node of [thread,draft]) {
+    let offset = 0;
+    Object.defineProperty(node,'scrollTop',{get:() => offset,
+      set(value) { offset = Math.max(0,Math.min(value,node.scrollHeight - node.clientHeight)); }});
+  }
+  get('chat-block').hidden = get('chat-latest').hidden = true;
+  get('chat-find-bar').contains = item => item === get('chat-find-query');
+  // Like a browser, reset both scroll containers on reparenting.
+  get('chat-dock-body').append = get('chat-already-docked').after = () => {
+    thread.scrollTop = draft.scrollTop = 0;
+  };
+  const noop = () => {};
+  const dock = installChatDock(document,{
+    read:noop, write:noop, requestFit:noop, refresh:noop, focusWorkspace:noop, closeCenter:noop,
+    showCenter:() => thread.clientHeight = 100,
+    layout:{dismissDrawer:noop, endChatResize:noop, layout:() => thread.clientHeight = mounted() ? 100 : 0},
+  });
+  dock.show();
+  thread.scrollTop = 226;
+  Object.assign(draft,{scrollTop:174,selectionStart:218,selectionEnd:224});
+  const focus = id => get('workspace-api').dispatchEvent({type:'focusin',target:get(id)});
+  return {dock,document,get,state,thread,draft,history,row,focus};
+}
+
+test('moving Chat preserves the visible message across reflow and the scrolled draft', () => {
+  const {get,state,thread,draft,history,row,dock} = harness();
+  get('chat-expand').click();
+  assert.equal(thread.scrollTop,146);
+  assert.equal(draft.scrollTop,174);
+  assert.deepEqual(state.revealed,['chat-draft','nearest']);
+  get('chat-pin').click();
+  assert.equal(thread.scrollTop,226);
+  thread.scrollTop = 249;
+  dock.hide();
+  history.children.push(row(350,270,100));
+  dock.show();
+  assert.equal(thread.scrollTop,249);
+  assert.equal(draft.scrollTop,174);
+});
+
+test('a wrapped draft follows the end caret only when the writer was already there', () => {
+  const {get,draft} = harness();
+  Object.assign(draft,{textLength:509,selectionStart:509,selectionEnd:509,clientHeight:71,scrollTop:301});
+  Object.defineProperty(draft,'scrollHeight',{get:() => get('api-dock').hasAttribute('data-docked') ? 375 : 840});
+  get('chat-expand').click();
+  assert.equal(draft.scrollTop,769);
+  draft.scrollTop = 145;
+  get('chat-pin').click();
+  assert.equal(draft.scrollTop,145);
+});
+
+test('Chat drops stale positions after message replacement, a changed draft selection or detach', () => {
+  const {dock,thread,draft,history,state,document} = harness();
+  dock.hide();
+  history.children.pop();
+  draft.selectionStart++;
+  dock.show();
+  assert.equal(thread.scrollTop,0);
+  assert.equal(draft.scrollTop,0);
+  thread.scrollTop = draft.scrollTop = 50;
+  dock.hide();
+  state.id = null;
+  notifyWorkspaceChange(document);
+  state.id = 'first';
+  dock.show();
+  assert.equal(thread.scrollTop,0);
+  assert.equal(draft.scrollTop,0);
+});
+
+test('Chat leaves the live tail to the controller but restores the bottom of older history', () => {
+  const {get,thread} = harness();
+  thread.scrollTop = 599;
+  get('chat-expand').click();
+  assert.equal(thread.scrollTop,0);
+  thread.scrollTop = 600;
+  get('chat-latest').hidden = false;
+  get('chat-pin').click();
+  assert.equal(thread.scrollTop,600);
+});
+
+test('moving Chat keeps visible search hits and respects a reader who scrolled away', () => {
+  const {focus,get,state,row,thread} = harness();
+  state.mark = row(265,165,12);
+  focus('chat-find-query');
+  get('chat-expand').click();
+  assert.equal(thread.scrollTop,126);
+  assert.deepEqual(state.revealed,['chat-find-query','nearest']);
+  thread.scrollTop = 201;
+  focus('chat-thread');
+  get('chat-pin').click();
+  assert.equal(thread.scrollTop,281);
+  assert.equal(state.focus,'chat-thread');
+  assert.deepEqual(state.revealed,['chat-thread','nearest']);
+});
+
+test('a search at the bottom stays there only while the same message is last', () => {
+  const {dock,get,state,row,thread,history} = harness();
+  state.mark = row(292,200,12);
+  thread.scrollHeight = 326;
+  get('chat-expand').click();
+  assert.equal(thread.scrollTop,226);
+  get('chat-pin').click();
+  thread.scrollTop = 226;
+  dock.hide();
+  history.children.push(row(350,270,100));
+  thread.scrollHeight = 450;
+  dock.show();
+  assert.equal(thread.scrollTop,226);
+});

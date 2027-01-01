@@ -53,6 +53,8 @@
 #api-dock #workspace-api > summary, #api-dock #chat-status:empty {display: none;}
 /* The anonymous contents box inside <details> has no percentage height in WebKit. */
 #api-dock #chat-main {height: 100cqh; min-height: 23rem; min-width: 0;}
+/* The flexible thread keeps the composer at the bottom. When the controls
+   outgrow the dock, scroll them together so the draft cannot cover search. */
 #api-dock #chat-view {flex: 1 1 0; min-height: 0;}
 #api-dock #chat-thread {max-height: none; flex: 1 1 0;}
 #api-dock :is(form,label,.workspace-controls) {min-width: 0; flex-wrap: wrap;}
@@ -61,5 +63,4 @@
 #api-dock .chat-heading {gap: 5px;}
 #api-dock #chat-catalog .workspace-controls {row-gap: 6px;}
 #api-dock #chat-select {width: 100%;}
-#api-dock #chat-form {position: sticky; bottom: 0;}
 #api-dock #chat-feedback {overflow-wrap: anywhere;}

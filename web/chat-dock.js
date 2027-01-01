@@ -16,7 +16,56 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
   const section = get('workspace-api'), marker = get('chat-already-docked');
   const title = get('chat-dock-heading'), inspector = get('session-tools');
   const body = get('chat-dock-body'), rail = get('workspace-chat-open');
-  let mode = read(preference), remembered;
+  const thread = get('chat-thread'), draft = get('chat-draft');
+  const history = get('chat-history'), block = get('chat-block');
+  const current = () => workspaceView(document,'Api')?.current();
+  const atEnd = node => node.scrollHeight - node.clientHeight - node.scrollTop < 8;
+  let mode = read(preference), remembered, position, reading;
+  // Toolbar clicks can move focus before the editor changes parents.
+  section.addEventListener('focusin',({target}) => {
+    reading = thread.contains(target) ? thread :
+      get('chat-find-bar').contains(target) ? get('chat-find-query') : null;
+  });
+
+  // Moving the editor resets both native scroll offsets. Anchor to a visible
+  // message across wrapping changes without retaining discarded messages.
+  function capture() {
+    const id = current();
+    if (!id || !thread.clientHeight) return;
+    const {top,bottom} = thread.getBoundingClientRect();
+    const tail = atEnd(thread);
+    const match = history.querySelector('.chat-match-current mark');
+    let row;
+    if (tail) {
+      // Only anchor the bottom when Chat suspends automatic tail following.
+      if (!block.hidden) row = block;
+      else if (!get('chat-latest').hidden || match) row = history.lastElementChild;
+    } else {
+      const hit = match?.getBoundingClientRect();
+      row = hit && hit.bottom > top && hit.top < bottom ? match :
+        [block, ...history.children, get('chat-live'), get('chat-recovery')]
+          .find(item => item.getBoundingClientRect().bottom > top);
+    }
+    // Keep an end caret visible after wrapping unless the writer scrolled up.
+    const draftTop = draft.selectionStart === draft.textLength && atEnd(draft) ? null : draft.scrollTop;
+    position = {id, tail, anchor:row && new WeakRef(row), offset:row && top - row.getBoundingClientRect().top,
+      draftTop, start:draft.selectionStart, end:draft.selectionEnd};
+  }
+  function restorePosition() {
+    const saved = position;
+    position = null;
+    if (!saved || saved.id !== current()) return;
+    const row = saved.anchor?.deref();
+    if (row && thread.contains(row)) {
+      const box = row.getBoundingClientRect();
+      if (saved.tail && (row === block || row === history.lastElementChild)) thread.scrollTop = thread.scrollHeight;
+      else if (box.height) thread.scrollTop += Math.round(box.top - thread.getBoundingClientRect().top +
+        Math.min(saved.offset, box.height - 1));
+    }
+    if (saved.start === draft.selectionStart && saved.end === draft.selectionEnd) {
+      draft.scrollTop = saved.draftTop ?? draft.scrollHeight;
+    }
+  }
   const mounted = () => dock.hasAttribute('data-docked');
   const visible = () => mounted() && !dock.hidden && !get('terminal-panel').hidden;
   const preferred = () => useChatDock(mode,content.clientWidth);
@@ -25,8 +74,9 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
     write(preference,value);
   }
   function remember() {
+    const id = current();
+    if (!id || position && position.id !== id) reading = position = null;
     if (!mounted()) return;
-    const id = workspaceView(document,'Api')?.current();
     if (id === remembered) return;
     remembered = id;
     write(lastId, id ?? '');
@@ -37,12 +87,15 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
     refresh();
   }
   function focus() {
-    const target = get('chat-view').hidden ? get('chat-new') : get('chat-draft');
-    if (!target.disabled && !target.hidden) target.focus({preventScroll:true});
-    else title.focus({preventScroll:true});
+    const target = get('chat-view').hidden ? get('chat-new') : reading?.getClientRects().length ? reading : draft;
+    if (!target.disabled && !target.hidden) {
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'nearest',inline:'nearest'});
+    } else title.focus({preventScroll:true});
   }
   function show(restore = false) {
     if (section.hidden) return;
+    if (!mounted()) capture();
     if (!restore) {
       layout.dismissDrawer();
       if (inspector.open) inspector.open = false;
@@ -57,11 +110,13 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
     }
     remember();
     update();
+    restorePosition();
     if (!restore) title.focus({preventScroll:true});
     return title;
   }
   function unmount(expand) {
     if (!mounted()) return;
+    capture();
     layout.endChatResize();
     dock.removeAttribute('data-docked');
     dock.hidden = true;
@@ -79,7 +134,10 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
   get('chat-pin').addEventListener('click',() => { if (show()) focus(); });
   get('chat-expand').addEventListener('click',() => {
     unmount(true);
-    if (showCenter()) focus();
+    if (showCenter()) {
+      restorePosition();
+      focus();
+    }
   });
   get('chat-hide').addEventListener('click',() => hide());
   get('chat-dock-new').addEventListener('click',newChat);

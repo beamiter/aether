@@ -61,6 +61,7 @@ async function fixture(t,onRequest,initial={},options={}){
     return elements.get(id);
   };
   const document={getElementById:get,createElement:element,defaultView:{localStorage:options.storage,addEventListener(){}}};
+  get('chat-draft').ownerDocument=element('document');
   installWorkspaceChat(document,async(command,{request,action,text})=>{
     if(command==='copy_terminal_text'){copies.push(text);return options.copy?.(text);}
     assert.equal(command,'workspace_chat');
@@ -75,6 +76,260 @@ async function fixture(t,onRequest,initial={},options={}){
     status:()=>get('chat-status').textContent,
     history:()=>get('chat-history').children.map(article=>article.children[1].textContent)};
 }
+
+test('changing modifiers or confirming an IME candidate cannot trigger a second Ctrl+Enter',async t=>{
+  const h=await fixture(t,()=>assert.fail('unexpected host call'));
+  h.edit('草稿');
+  let sends=0;
+  h.get('chat-send').addEventListener('click',()=>sends++);
+  const press=(code,extra={})=>h.draft.fire('keydown',{key:'Enter',code,ctrlKey:true,...extra});
+  const up=code=>h.draft.ownerDocument.fire('keyup',{key:'Enter',code});
+  for(const code of ['Enter','NumpadEnter']){
+    for(const lead of [{shiftKey:true},{ctrlKey:false},{key:'Process',keyCode:229},{isComposing:true},{defaultPrevented:true}]){
+      press(code,lead);
+      press(code);
+      assert.equal(sends,0);
+      up(code);
+    }
+  }
+  press('Enter');
+  press('Enter',{repeat:true});
+  press('Enter');
+  assert.equal(sends,1);
+  up('Enter');
+  press('NumpadEnter');
+  assert.equal(sends,2);
+});
+
+test('IME preedit cannot be saved, sent or detached before the Chinese commit',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}));
+  h.edit('草稿');
+  h.draft.fire('compositionstart');
+  h.edit('草稿 hao',{isComposing:true});
+  for(const id of ['chat-send','chat-save','chat-detach']){
+    assert.equal(h.get(id).disabled,true);
+    let prevented=false;
+    h.get(id).fire('pointerdown',{preventDefault(){prevented=true;}});
+    assert.ok(prevented);
+  }
+  h.draft.fire('compositionend',{data:''});
+  h.get('chat-form').fire('submit');
+  await h.api.open(second.conversation);
+  await settle();
+  assert.deepEqual(h.actions.map(a=>a.operation),['create']);
+  assert.equal(h.draft.value,'草稿 hao');
+  h.edit('草稿 好',{isComposing:true,data:'好'});
+  h.draft.fire('compositionend',{data:'好'});
+  assert.equal(h.get('chat-send').disabled,false);
+  await h.later();
+  assert.deepEqual(h.actions,[{operation:'create'},{operation:'save',identity,revision:'1',text:'草稿 好'}]);
+});
+
+test('input-only composition keeps preedit out of the host and saves the final edit once',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}));
+  h.edit('ni',{isComposing:true});
+  assert.equal(h.get('chat-save').disabled,true);
+  assert.equal(h.get('chat-send').disabled,true);
+  h.get('chat-form').fire('submit');
+  assert.equal(h.timers.size,0);
+  assert.deepEqual(h.actions.map(a=>a.operation),['create']);
+  h.edit('你');
+  await h.later();
+  assert.deepEqual(h.actions,[{operation:'create'},{operation:'save',identity,revision:'1',text:'你'}]);
+});
+
+test('starting preedit while a save is pending cancels the earlier Send gesture',async t=>{
+  let finish;
+  const h=await fixture(t,()=>new Promise(resolve=>{finish=resolve;}));
+  h.edit('old');
+  h.get('chat-form').fire('submit');
+  h.draft.fire('compositionstart');
+  finish(reply({draft:'old',draft_revision:'2',revision:'2'}));
+  await settle();
+  assert.deepEqual(h.actions.map(a=>a.operation),['create','save']);
+  h.edit('old 拼',{isComposing:true,data:'拼'});
+  h.draft.fire('compositionend',{data:'拼'});
+  assert.equal(h.draft.value,'old 拼');
+  assert.equal(h.get('chat-save').disabled,false);
+});
+
+test('an incomplete preedit survives focus loss or an empty end without saving phonetic input',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}));
+  h.edit('草稿');
+  h.draft.fire('compositionstart');
+  h.edit('草稿 zhong',{isComposing:true});
+  h.draft.fire('compositionend',{data:''});
+  h.draft.fire('blur');
+  h.draft.fire('keyup',{key:'Enter'});
+  assert.equal(h.timers.size,0);
+  assert.ok(h.get('chat-send').disabled);
+  h.edit('草稿 中',{isComposing:true});
+  h.draft.fire('keyup',{key:'Enter'});
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'草稿 中']);
+});
+
+test('cancelling composition restores the pending save of the previous edit',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,revision:'2',draft_revision:'2'}));
+  h.edit('草稿');
+  h.draft.fire('compositionstart');
+  h.edit('草稿 zhong',{isComposing:true});
+  h.edit('草稿',{isComposing:true});
+  h.draft.fire('compositionend',{data:''});
+  assert.equal(h.get('chat-send').disabled,false);
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'草稿']);
+});
+
+test('editing or undoing after a lost IME end restores saving',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,revision:'2',draft_revision:'2'}));
+  h.edit('草稿');
+  h.draft.fire('compositionstart');
+  h.edit('草稿 zhong',{isComposing:true});
+  h.draft.fire('blur');
+  assert.match(h.status(),/edit the draft/);
+  assert.equal(h.timers.size,0);
+  h.edit('草稿',{inputType:'historyUndo'});
+  assert.equal(h.get('chat-send').disabled,false);
+  assert.match(h.status(),/unsaved/);
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'草稿']);
+  h.draft.fire('compositionstart');
+  h.edit('草稿 wo',{isComposing:true});
+  h.edit('',{inputType:'deleteContentBackward'});
+  assert.equal(h.get('chat-save').disabled,false);
+  assert.equal(h.get('chat-send').disabled,true);
+});
+
+test('a shared draft matching preedit is still a conflict after the local edit commits',async t=>{
+  const h=await fixture(t,()=>reply({draft:'zh',draft_revision:'2',revision:'2'}));
+  h.draft.fire('compositionstart');
+  h.edit('zh',{isComposing:true});
+  h.api.renamed(identity.conversation);
+  await h.poll();
+  assert.equal(h.get('chat-conflict').hidden,false);
+  assert.equal(h.get('chat-use-shared').disabled,true);
+  h.edit('中',{isComposing:true});
+  h.draft.fire('compositionend',{data:'中'});
+  assert.equal(h.get('chat-send').disabled,true);
+  assert.equal(h.timers.size,0);
+  assert.equal(h.draft.value,'中');
+  h.get('chat-use-shared').click();
+  assert.equal(h.draft.value,'zh');
+  assert.equal(h.get('chat-save').disabled,true);
+});
+
+test('a send receipt does not clear the next composition',async t=>{
+  let finish;
+  const h=await fixture(t,()=>new Promise(resolve=>{finish=resolve;}),{draft:'old'});
+  h.get('chat-form').fire('submit');
+  h.draft.fire('compositionstart');
+  h.edit('xin',{isComposing:true});
+  finish({kind:'job',identity,job:{
+    epoch:'1',sequence:'2',state:'Running',user_text:'old',preview:'in progress',can_cancel:true,
+  }});
+  await settle();
+  assert.deepEqual(h.actions.map(a=>a.operation),['create','send']);
+  assert.equal(h.draft.value,'xin');
+  assert.equal(h.timers.size,0);
+  h.edit('新',{isComposing:true});
+  h.draft.fire('compositionend',{data:'新'});
+  assert.equal(h.get('chat-save').disabled,false);
+});
+
+test('an existing suffix cannot confirm preedit in the middle of a selection',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,revision:'2',draft_revision:'2'}));
+  h.edit('原文…你');
+  h.draft.selectionStart=0;
+  h.draft.selectionEnd=2;
+  h.draft.fire('compositionstart');
+  h.edit('ni…你',{isComposing:true,data:'ni'});
+  h.draft.fire('compositionend',{data:'你'});
+  assert.equal(h.get('chat-send').disabled,true);
+  assert.equal(h.timers.size,0);
+  h.edit('你…你');
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'你…你']);
+  h.draft.selectionStart=1;
+  h.draft.selectionEnd=2;
+  h.draft.fire('compositionstart');
+  h.edit('你和你',{isComposing:true,data:'和'});
+  h.draft.fire('compositionend',{data:'和'});
+  assert.equal(h.get('chat-send').disabled,false);
+});
+
+test('input-only composition ignores an unchanged early input and accepts the actual edit',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,revision:'2',draft_revision:'2'}));
+  h.draft.selectionStart=4;
+  h.edit('ni…你',{isComposing:true});
+  h.draft.fire('compositionend',{data:'你'});
+  assert.equal(h.get('chat-send').disabled,true);
+  h.draft.selectionStart=2;
+  h.edit('ni…你',{isComposing:true,data:'ni'});
+  h.edit('ni…你',{isComposing:false,data:'ni'});
+  assert.equal(h.get('chat-send').disabled,true);
+  h.draft.fire('compositionend',{data:'你'});
+  assert.equal(h.get('chat-send').disabled,true);
+  assert.equal(h.timers.size,0);
+  h.edit('你…你');
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'你…你']);
+});
+
+test('a late save receipt keeps pending IME feedback and cannot detach the next edit',async t=>{
+  let finish;
+  const h=await fixture(t,()=>new Promise(resolve=>{finish=resolve;}));
+  h.edit('old');
+  await h.later();
+  const detached=h.get('chat-detach').click();
+  h.draft.fire('compositionstart');
+  h.edit('oldni',{isComposing:true});
+  h.draft.fire('compositionend',{data:''});
+  finish(reply({draft:'old',draft_revision:'2',revision:'2'}));
+  await detached;
+  assert.match(h.status(),/resume saving/);
+  assert.equal(h.draft.value,'oldni');
+  assert.equal(h.draft.disabled,false);
+  assert.equal(h.timers.size,0);
+  assert.deepEqual(h.actions.map(a=>a.operation),['create','save']);
+  h.edit('old',{inputType:'historyUndo'});
+  assert.equal(h.status(),'Draft saved.');
+  assert.equal(h.timers.size,0);
+});
+
+test('reload keeps later preedit and a confirmed edit made while the request is pending',async t=>{
+  let finish;
+  const h=await fixture(t,()=>new Promise(resolve=>{finish=resolve;}),{draft:'old'});
+  const loaded=h.get('chat-reload').click();
+  h.draft.fire('compositionstart');
+  h.edit('oldni',{isComposing:true});
+  h.draft.fire('compositionend',{data:''});
+  finish(reply({draft:'old'}));
+  await loaded;
+  assert.match(h.status(),/resume saving/);
+  assert.equal(h.draft.value,'oldni');
+  assert.equal(h.timers.size,0);
+  h.edit('old你');
+  const again=h.get('chat-reload').click();
+  h.edit('final');
+  finish(reply({draft:'old'}));
+  await again;
+  assert.equal(h.draft.value,'final');
+  assert.match(h.status(),/unsaved/);
+  assert.equal(h.timers.size,1);
+});
+
+test('a nonempty composition end can arrive before its final text',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,revision:'2',draft_revision:'2'}));
+  h.draft.fire('compositionstart');
+  h.edit('zhong',{isComposing:true});
+  h.draft.fire('compositionend',{data:'中'});
+  assert.equal(h.get('chat-send').disabled,true);
+  assert.equal(h.timers.size,0);
+  h.edit('中');
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'中']);
+});
 
 test('autosave coalesces IME edits and never submits a draft, even with no API provider',async t=>{
   const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}),{provider_configured:false});
@@ -287,6 +542,18 @@ test('direct catalog actions focus enabled controls without stealing subsequent 
     if(action.operation==='open')return new Promise(resolve=>{finish=resolve;});
     assert.fail(action.operation);
   });
+  const revealed=[];
+  for(const node of [h.draft,h.get('chat-select')]){
+    const focus=node.focus;
+    node.focus=options=>{
+      assert.ok(!options?.preventScroll,'let the browser reveal the caret in a restored draft');
+      focus.call(node);
+    };
+    node.scrollIntoView=options=>{
+      assert.equal(options.block,'nearest');
+      revealed.push(node);
+    };
+  }
   h.get('workspace-api').open=true;
   h.get('chat-detach').focus();
   await h.get('chat-detach').click();
@@ -298,12 +565,14 @@ test('direct catalog actions focus enabled controls without stealing subsequent 
   finish(reply({}));
   await opening;
   assert.equal(h.document.activeElement,h.get('ime-input'));
+  assert.deepEqual(revealed,[h.get('chat-select')],'a delayed response must not scroll another surface');
   h.get('chat-detach').focus();
   await h.get('chat-detach').click();
   h.get('chat-new').focus();
   await h.get('chat-new').click();
   assert.equal(h.document.activeElement,h.draft);
   assert.equal(h.draft.disabled,false);
+  assert.deepEqual(revealed,[h.get('chat-select'),h.get('chat-select'),h.draft]);
 });
 
 test('hiding the API section admits the local save immediately and never sends',async t=>{

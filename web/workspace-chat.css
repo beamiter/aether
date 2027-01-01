@@ -172,6 +172,7 @@
 #chat-draft {
   width: 100%;
   display: block;
+  scroll-margin-block: 10px;
   min-height: 3rem;
   max-height: 20vh;
   padding: 5px 8px;

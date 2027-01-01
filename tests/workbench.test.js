@@ -1,4 +1,4 @@
-import {installWelcomeThemes} from '../web/workbench.js';
+import {installWelcomeThemes, installWorkbench} from '../web/workbench.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installGrip, installWorkbenchLayout, savedWidth, workbenchWidths} from '../web/workbench-layout.js';
@@ -1004,4 +1004,46 @@ test('resizing into a drawer preserves active sidebar controls until explicit di
   root.clientWidth=520;layout.layout();
   assert.equal(sidebar.hidden,true);
   assert.deepEqual(writes,[]);
+});
+
+test('dismissing the sidebar returns focus to the visible workspace above the terminal', () => {
+  for (const mode of ['overlay','docked','terminal','center','modal']) {
+    const {document,get} = fixture();
+    const sidebar = get('terminal-sidebar'), field = get('library-query'), panel = get('terminal-tools');
+    const modal = get('conversation-actions'), dock = get('api-dock');
+    document.defaultView.MutationObserver = class { observe() {} };
+    document.documentElement = get('html');
+    document.querySelectorAll = () => [];
+    document.querySelector = selector => selector === 'dialog:modal' ? (modal.open ? modal : null) : get(selector);
+    get('.terminal-workbench').getBoundingClientRect = () => ({left:0,top:0,width:360,bottom:740});
+    panel.querySelector = get;
+    get('terminal-content').clientWidth = mode === 'docked' ? 800 : 320;
+    if (mode !== 'terminal') dock.setAttribute('data-docked','');
+    get('chat-draft').scrollIntoView = () => {};
+    sidebar.append(field);
+    get('chat-already-docked').after = () => {};
+    installWorkbench(document,{read:() => '',write(){},composing:() => false,
+      requestFit() {
+        if (mode === 'modal' && sidebar.hidden) { modal.showModal(); modal.focus(); }
+      },
+      focusTerminal:() => get('ime-input').focus()});
+    get('terminal-sidebar-toggle').click();
+    field.focus();
+    if (mode === 'center') { panel.dataset.center = 'all'; panel.open = true; }
+    const escape = extra => document.emit('keydown',{key:'Escape',target:field,...extra});
+    for (const guard of [{isComposing:true},{keyCode:229},{repeat:true},{defaultPrevented:true}]) {
+      escape(guard);
+      assert.equal(sidebar.hidden,false);
+      assert.equal(document.activeElement,field);
+    }
+    escape();
+    assert.equal(sidebar.hidden,true);
+    const expected = {overlay:'chat-draft',docked:'ime-input',terminal:'ime-input',center:'center-heading',modal:'conversation-actions'};
+    assert.equal(document.activeElement,get(expected[mode]),mode);
+    if (mode === 'overlay') {
+      dock.emit('keydown',{key:'Escape',target:{closest:() => null}});
+      assert.equal(dock.hidden,true);
+      assert.equal(document.activeElement,get('ime-input'));
+    }
+  }
 });

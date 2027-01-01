@@ -247,7 +247,9 @@ export function installWorkbench(document, options) {
   setSize(read('aether.ui-font-size'),false);
   terminal.dataset.workbench = 'true';
   function focusWorkspace() {
+    if (document.querySelector('dialog:modal')) return;
     if (panel.dataset.center && panel.open) heading.focus({preventScroll:true});
+    else if (dock.visible() && layout.chatOverlay()) dock.focus();
     else focusTerminal();
   }
   const layout = installWorkbenchLayout(document,{...options,focusTerminal:focusWorkspace});

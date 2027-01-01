@@ -127,7 +127,7 @@ export function installWorkspaceChat(document,invoke){
       context.cwd,context.cmd,context.output,
     ].filter(Boolean).join('\n'):'';
   }
-  let request=0,active=null,busy=false,detaching=false,cursor=null,catalogLoaded=false,composing=false;
+  let request=0,active=null,busy=false,detaching=false,cursor=null,catalogLoaded=false,composing=null;
   let messages=[],matches=[],matchIndex=0,limited=false,term='',copyTicket=0;
 
   function canReview(view){
@@ -191,10 +191,11 @@ export function installWorkspaceChat(document,invoke){
     more.disabled=refresh.disabled||!cursor;
     select.disabled=refresh.disabled||!select.options.length;
     open.disabled=select.disabled||!select.value;
-    detach.disabled=reload.disabled=busy||!active;
+    const blocked=busy||!!composing;
+    detach.disabled=reload.disabled=blocked||!active;
     draft.disabled=!active||active.server.archived||detaching;
-    save.disabled=busy||draft.disabled||active.edited===active.saved;
-    send.disabled=busy||draft.disabled||active.conflict||awaitingJob(active)||!active.server.background_supported||
+    save.disabled=blocked||draft.disabled||active.edited===active.saved;
+    send.disabled=blocked||draft.disabled||active.conflict||awaitingJob(active)||!active.server.background_supported||
       active.server.provider_configured===false||!draft.value.trim();
     include.disabled=remove.disabled=busy||!active?.block;
     suggest.hidden=!active?.block||!!draft.value||busy;
@@ -205,7 +206,7 @@ export function installWorkspaceChat(document,invoke){
     cancel.hidden=!live(active?.job);
     cancel.disabled=busy||!active?.job?.can_cancel;
     byId('chat-conflict').hidden=!active?.conflict;
-    shared.disabled=busy||!active?.conflict;
+    shared.disabled=blocked||!active?.conflict;
     byId('chat-pages').hidden=!active?.server.has_older&&!active?.pages.length;
     older.disabled=busy||!active||active.next===null;
     newer.hidden=latest.hidden=!active?.pages.length;
@@ -519,7 +520,7 @@ export function installWorkspaceChat(document,invoke){
     if(!sameJob(chat.job,view.job)||!sameContext(previous?.shared_context,chat.shared_context)||
        chat.archived||chat.draft!==chat.job?.user_text)view.retry=false;
     if(!replaceDraft&&!confirmed&&previous&&chat.draft_revision!==previous.draft_revision&&
-       chat.draft!==draft.value&&chat.draft!==previous.draft){
+       (composing||chat.draft!==draft.value)&&chat.draft!==previous.draft){
       view.conflict=true;
       clearTimeout(view.delayed);
     }
@@ -581,6 +582,11 @@ export function installWorkspaceChat(document,invoke){
     notifyWorkspaceChange(document);
   }
 
+  function draftReceipt(message){
+    if(composing)composing.previousStatus=message;
+    status.textContent=composing?preeditHint:message;
+  }
+
   async function acknowledgeDraft(view,text,edited){
     if(text.length>65536||encoder.encode(text).length>65536)throw new Error('The draft exceeds 64 KiB.');
     const revision=view.server.draft_revision;
@@ -594,7 +600,7 @@ export function installWorkspaceChat(document,invoke){
     applyChat(view,chat,false,true);
     view.saved=edited;
     view.conflict=false;
-    status.textContent=view.edited===edited?'Draft saved.':'Earlier draft saved. New edits are pending.';
+    draftReceipt(view.edited===edited?'Draft saved.':'Earlier draft saved. New edits are pending.');
   }
 
   function scheduleSave(view,delay=saveDelay){
@@ -625,7 +631,7 @@ export function installWorkspaceChat(document,invoke){
     const reply=await call({operation:'reload',identity:view.identity});
     if(active!==view||(version!==null&&version!==view.readVersion))return;
     if(reply?.kind!=='chat')throw new Error('Missing API conversation reload receipt.');
-    applyChat(view,validateChatView(reply.chat,view.identity),view.edited===view.saved);
+    applyChat(view,validateChatView(reply.chat,view.identity),!composing&&view.edited===view.saved);
     view.refreshPending=false;
     view.unconfirmed=false;
     // Cancel and fast completions can go directly to a final snapshot
@@ -648,6 +654,7 @@ export function installWorkspaceChat(document,invoke){
       status.textContent='The previous request changed. Review the conversation before sending again.';
       return;
     }
+    if(composing){status.textContent=preeditHint;return;}
     if(active!==view||view.edited!==edited||view.conflict||text!==draft.value||view.server.archived||
        view.server.provider_configured===false||!view.server.background_supported){
       status.textContent='The draft changed while saving. Select Send message for the updated draft.';
@@ -675,11 +682,11 @@ export function installWorkspaceChat(document,invoke){
     if(block)showBlock(null);
     // Admission consumed exactly this persisted revision. Never clear a
     // later edit, even if it contains the same text.
-    if(view.edited===edited)draft.value='';
+    if(view.edited===edited&&!composing)draft.value='';
     view.refreshPending=!live(view.job);
     closeFind();
     showLatest(view);
-    status.textContent='Request admitted by the Workspace host.';
+    draftReceipt('Request admitted by the Workspace host.');
     notifyWorkspaceChange(document);
   }
 
@@ -742,8 +749,13 @@ export function installWorkspaceChat(document,invoke){
 
   async function release(){
     const view=active;
+    // The user may have started composing while work() waited for autosave.
+    // Check before disabling the editor, which itself can end preedit.
+    if(composing){status.textContent=preeditHint;return;}
     if(view.conflict)throw new Error('Resolve the draft conflict before switching conversations.');
+    detaching=true;controls();
     if(view.edited!==view.saved)await acknowledgeDraft(view,draft.value,view.edited);
+    if(composing){status.textContent=preeditHint;return;}
     if(view.edited!==view.saved){
       status.textContent='Save your newer edits before detaching.';return;
     }
@@ -751,7 +763,7 @@ export function installWorkspaceChat(document,invoke){
     if(reply?.kind!=='ack')throw new Error('API conversation detach could not be confirmed.');
     if(view.block)showBlock(null);
     showSharedContext(null);
-    active=null;composing=false;syncPolling(view);history.replaceChildren();draft.value='';
+    active=null;composing=null;syncPolling(view);history.replaceChildren();draft.value='';
     messages=[];closeFind();
     question.textContent=partial.textContent=retryNote.textContent='';
     prompt.textContent=preview.textContent=jobStatus.textContent='';
@@ -779,10 +791,10 @@ export function installWorkspaceChat(document,invoke){
     },
     open(id,_generation,_origin,block){
       if(busy){status.textContent='Wait for the current conversation action to finish.';return;}
+      if(composing){status.textContent=preeditHint;return;}
       if(id&&active?.identity.conversation===id)return;
       return work(async()=>{
         if(active){
-          detaching=true;controls();
           try{await release();}finally{detaching=false;}
           if(active)return;
         }
@@ -894,7 +906,9 @@ export function installWorkspaceChat(document,invoke){
     if(previous===active||!root.open||busy||
        (document.activeElement!==button&&document.activeElement!==document.body))return;
     const target=active?(draft.disabled?detach:draft):(select.disabled?create:select);
-    target.focus({preventScroll:true});
+    // Native focus also reveals the caret inside a long restored draft.
+    target.focus();
+    target.scrollIntoView?.({block:'nearest',inline:'nearest'});
   }
   open.addEventListener('click',()=>switchView(open,()=>choose({operation:'open',conversation:select.value})));
   create.addEventListener('click',()=>switchView(create,()=>choose({operation:'create'})));
@@ -903,7 +917,7 @@ export function installWorkspaceChat(document,invoke){
   latest.addEventListener('click',()=>showLatest(active));
   follow.addEventListener('click',()=>{closeFind();showLatest(active);});
   shared.addEventListener('click',()=>{
-    if(!active?.conflict||busy)return;
+    if(!active?.conflict||busy||composing)return;
     draft.value=active.server.draft;
     active.saved=active.edited;
     active.conflict=false;
@@ -912,31 +926,94 @@ export function installWorkspaceChat(document,invoke){
     controls();draft.focus();
   });
   save.addEventListener('click',()=>work(async()=>{
-    if(active.edited!==active.saved)await acknowledgeDraft(active,draft.value,active.edited);
+    if(!composing&&active.edited!==active.saved)await acknowledgeDraft(active,draft.value,active.edited);
   }));
-  reload.addEventListener('click',()=>work(async()=>{await reloadChat(active);status.textContent='Conversation reloaded.';}));
+  reload.addEventListener('click',()=>work(async()=>{
+    if(composing)return;
+    await reloadChat(active);
+    if(!composing&&active.edited===active.saved)status.textContent='Conversation reloaded.';
+  }));
   detach.addEventListener('click',()=>switchView(detach,async()=>{
-    detaching=true;controls();
     try{await release();}finally{detaching=false;}
     if(!active){
       await list();
       status.textContent='Conversation detached.';
     }
   }));
-  draft.addEventListener('compositionstart',()=>{composing=true;controls();});
-  draft.addEventListener('compositionend',()=>{composing=false;controls();if(active)scheduleSave(active);});
-  draft.addEventListener('input',event=>{
-    if(!active)return;
-    active.retry=false;
-    active.edited++;
-    status.textContent=encoder.encode(draft.value).length>65536?'The draft exceeds 64 KiB.':'Draft has unsaved edits.';
+  // Avoid turning a click on a disabled button into a submission when
+  // the pointer press blurs the editor and ends preedit before click.
+  for(const button of [send,save,detach,reload,shared,retry]){
+    button.addEventListener('pointerdown',event=>{
+      if(composing)event.preventDefault();
+    });
+  }
+  const preeditHint='Finish composing or edit the draft to resume saving.';
+  function startPreedit(before){
+    composing={before,start:draft.selectionStart,end:draft.selectionEnd,previousStatus:status.textContent};
+    if(active)clearTimeout(active.delayed);
     controls();
-    if(event.isComposing)clearTimeout(active.delayed);
-    else scheduleSave(active);
+  }
+  function editDraft(){
+    const previous=composing;
+    composing=null;
+    if(!active)return;
+    if(draft.value!==previous?.before){
+      active.retry=false;
+      active.edited++;
+      status.textContent=encoder.encode(draft.value).length>65536?'The draft exceeds 64 KiB.':'Draft has unsaved edits.';
+    }else if(status.textContent===preeditHint)status.textContent=previous.previousStatus;
+    controls();
+    scheduleSave(active);
+  }
+  function commitVisible(data){
+    const {before,start,end,input}=composing;
+    if(!data)return draft.value===before;
+    // Match the edited range even when a later word contains the same character.
+    // An input-only sequence has no original selection to compare.
+    if(before!==undefined&&start!==undefined){
+      return draft.value===before.slice(0,start)+data+before.slice(end);
+    }
+    if(input!=null)return input===data;
+    return draft.value===data;
+  }
+  draft.addEventListener('compositionstart',()=>startPreedit(draft.value));
+  draft.addEventListener('compositionend',event=>{
+    // GTK can leave phonetic text in the field until a later input.
+    // Neither focus loss nor a timeout confirms that text as a draft.
+    if(!composing)return;
+    if(!commitVisible(event.data)){
+      composing.ended=draft.value;
+      composing.commit=event.data;
+      status.textContent=preeditHint;
+      return;
+    }
+    editDraft();
+  });
+  draft.addEventListener('blur',()=>{
+    if(!composing)return;
+    if(composing.before===draft.value)editDraft();
+    else status.textContent=preeditHint;
+  });
+  draft.addEventListener('input',event=>{
+    if(!event.isComposing&&(!composing||event.inputType!=='insertCompositionText')){
+      // A repeated input without an edit can still contain preedit.
+      if(composing&&composing.value===draft.value&&draft.value!==composing.before&&
+         event.inputType!=='insertFromComposition')return;
+      return editDraft();
+    }
+    if(!composing)startPreedit();
+    composing.value=draft.value;
+    composing.input=event.data;
+    if(composing.ended!==undefined){
+      composing.pending=composing.commit?commitVisible(composing.commit):draft.value!==composing.ended;
+    }
+  });
+  draft.addEventListener('keyup',event=>{
+    if(composing?.pending&&!event.isComposing&&event.keyCode!==229)editDraft();
   });
   byId('chat-form').addEventListener('submit',event=>{
     event.preventDefault();
-    if(!send.disabled&&!composing){
+    if(!send.disabled&&!composing&&!event.isComposing){
       const view=active,edited=view.edited,text=draft.value;
       const block=view.block?{review_id:view.block,include_output:include.checked}:null;
       const context=view.server.shared_context,job=view.job;
