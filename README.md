@@ -270,6 +270,11 @@ from a result to select just the search text, keeping the prefix. Press
 Enter to open the selected search. History and workflows still require an
 explicit insertion and a separate Enter at the shell.
 
+In **@ History**, a trailing space is part of the search. For example,
+type `@ git` followed by a space to look for `git status` without matching
+`git-lfs`. If a search exceeds the palette limit, press `Ctrl+F` and type
+a shorter query. The palette keeps Enter inactive until the query fits.
+
 In **# Tabs**, try `# is:split -is:current`, `# panes:2+` or
 `# dir:"/work/Client A"`. The tab picker’s filters work here too. Plain text
 also matches visible tab details and title abbreviations. Use `title:` to
@@ -1263,7 +1268,9 @@ is selected by default. Clear it too to disable both companions.
 
 One window-local companion uses spare space beside or below the welcome card,
 then below the transcript. When space is tight or in Shell view, it appears
-as a compact glyph in the status bar. Ordinary typing and short clicks on
+as a compact glyph in the status bar. It stays in place when a Git review
+hint appears or **Send line** waits for the shell to accept input.
+Ordinary typing and short clicks on
 terminal output hold the current pose still. Dragging or holding the mouse
 button down moves the companion out of the way. It normally waits 250 ms
 for space to settle before expanding. After a command it waits 700 ms.
@@ -1576,10 +1583,15 @@ Press `Ctrl+G` and enter a line or a position such as `12:5`. Lines and
 columns start at 1, and each Unicode code point counts as one column.
 Escape in Find clears the query and returns to your last jump. Searching
 and jumping work locally even for SSH and Docker snapshots.
+Press Escape in the line number box to return to the text, then Escape
+in the text to focus the selected file. The preview keeps its scroll
+position and download version. Press Escape in the list to return to the terminal.
 
 Use **Back**, **Forward**, **Project root**, or the absolute path field to move
 within the project. Outside the preview, press `Ctrl+F` to filter the current page
-by name. Down or Up moves to the list and keeps any selection. With nothing
+by name. You can start typing the filter while a refresh is in progress.
+File actions stay disabled until the new listing arrives.
+Down or Up moves to the list and keeps any selection. With nothing
 selected, Down chooses the first match and Up chooses the last. Switching
 projects or following the terminal to a different folder leaves the list
 unselected. Choose the upload file and enter any new name again if the
