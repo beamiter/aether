@@ -105,6 +105,7 @@ export function installGitPatchSearch(document,patch,onMatch){
     if(!hits.length||input.composing)return;
     index=(index+direction+hits.length)%hits.length;
     highlightCurrent();
+    patch.scrollIntoView({block:'nearest',inline:'nearest'});
   }
   function close(focus){
     revision++;
@@ -114,13 +115,17 @@ export function installGitPatchSearch(document,patch,onMatch){
     sensitive.setAttribute('aria-pressed','false');
     toggle.setAttribute('aria-expanded','false');
     bar.hidden=true;
-    if(focus)patch.focus({preventScroll:true});
+    if(focus){
+      patch.focus({preventScroll:true});
+      patch.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
   }
   function open(){
     revision++;
     bar.hidden=false;
     toggle.setAttribute('aria-expanded','true');
     field.focus();field.select();
+    bar.scrollIntoView({block:'start',inline:'nearest'});
   }
   toggle.addEventListener('click',()=>bar.hidden?open():close(true));
   get('close').addEventListener('click',()=>close(true));

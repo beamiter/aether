@@ -557,6 +557,27 @@ test('F3 and Enter wrap in the active diff without opening files or changing the
   assert.equal(h.pending.length,1);
 });
 
+test('Git Find reveals the bar and explicit match steps without moving the panel on input',async()=>{
+  const h=await withDiff(),{get,find,key}=h;
+  const patch=get('git-patch'),nearest={block:'nearest',inline:'nearest'};
+  key('F3');
+  assert.deepEqual(get('git-find').scroll,{block:'start',inline:'nearest'});
+  h.query('value');
+  assert.equal(patch.scroll,undefined);
+  key('F3',{isComposing:true});
+  assert.equal(patch.scroll,undefined);
+  key('F3');
+  assert.deepEqual(patch.scroll,nearest);
+  assert.equal(h.document.activeElement,find('query'));
+  patch.scroll=undefined;
+  find('previous').handlers.click();
+  assert.deepEqual(patch.scroll,nearest);
+  patch.scroll=undefined;
+  key('Escape');
+  assert.equal(h.document.activeElement,patch);
+  assert.deepEqual(patch.scroll,nearest);
+});
+
 test('F7 moves between Git hunks and leaves match navigation and input method keys independent',async()=>{
   const h=await withDiff();
   const lines=h.get('git-patch').children;

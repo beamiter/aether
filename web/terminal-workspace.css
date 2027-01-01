@@ -525,6 +525,7 @@
   #git-changes .git-file-heading :is(button,select) {padding-block: 3px; font-size: .86rem;}
   #git-hunks {gap: 2px;}
   #git-changes #git-find {padding-block: 2px;}
+  #git-find:not([hidden]) ~ #git-patch {min-height: clamp(2rem, 100% - 4rem, 3.5rem);}
   #git-find :is(input,select,button) {padding-block: 3px;}
 }
 
