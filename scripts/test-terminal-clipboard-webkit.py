@@ -755,10 +755,19 @@ int main(int argc, char **argv) {
             require(clipboard() == approved, "retired native write replayed on focus")
             payload, done = emit(b"DENIED_PARKED_OWNER", operation="wait")
             open_shell(second=True)
-            wait(
-                lambda: state()["writable"] and len(state()["tabs"]) == 2,
-                "second writer unavailable",
-            )
+
+            def second_writer():
+                # Inspect the controls and tab strip in the same WebKit turn.
+                current = state()
+                if not current["writable"] or len(current["tabs"]) != 2:
+                    return False
+                selected = current["current_tab"]
+                require(selected and selected != first["epoch"] and
+                        set(current["tabs"]) == {first["epoch"], selected},
+                        "writable second terminal did not identify its tab")
+                return True
+
+            wait(second_writer, "second writer unavailable")
             second = identity("second")
             Path(str(payload) + ".go").touch()
             wait(done.exists, "parked application did not emit")

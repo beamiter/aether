@@ -3006,6 +3006,9 @@ async function showManagedSsh(result,id,destination,{returned=false,catalogId=nu
   localTransport='channel';localInputSuspended=false;state=frame;
   keyQueue={chain:Promise.resolve(),pending:0,locked:returned};
   setActiveControls(!returned);setLocalTools(false);
+  // A new SSH writer is usable before its first poll returns. Publish the
+  // selected tab with its controls, including when both PTYs have epoch 1.
+  if(!returned)renderTerminalStage();
   if(frame){
     paintLiveFrame(frame);describeCursor();
     const confirmed=await confirmSnapshot(attachment,frame,writable);

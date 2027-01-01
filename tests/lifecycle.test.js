@@ -3297,6 +3297,34 @@ test('a search keeps keyboard focus during SSH startup, fallback and workspace r
  }
 });
 
+test('a newly writable SSH tab identifies its writer before a slow first poll',async()=>{
+ const first={session:'a'.repeat(32),epoch:1,generation:1};
+ const second={...first,session:'b'.repeat(32)};
+ const firstView='c'.repeat(32),secondView='d'.repeat(32),receipt=deferred();
+ const h=harness(async(name,{action})=>{
+  assert.equal(name,'ssh_terminal');
+  if(action.operation==='open')return {owner:first,view_id:firstView};
+  if(action.operation==='open_view')return {view_id:secondView,response:{owner:second}};
+  if(action.operation==='view')return {view_id:action.view_id,response:null};
+  if(action.command?.kind==='status')return channelHealth(1);
+  if(action.command?.kind==='poll')return action.command.owner.session===second.session?receipt.promise:null;
+  throw Error('unexpected SSH command');
+ });
+ const selected=()=>h.el('#ssh-view-tab-list').children
+   .filter(tab=>tab.getAttribute('aria-current')==='true').map(tab=>tab.dataset.sshView);
+ h.el('#ssh-terminal-host').value='first';await h.submitSsh();
+ assert.deepEqual(selected(),[firstView]);
+ h.el('#ssh-terminal-host').value='second';const opening=h.submitSsh();await tick();
+ assert.equal(h.el('#input').disabled,false);
+ assert.equal(h.el('#send').disabled,false);
+ assert.deepEqual(selected(),[secondView]);
+ assert.equal(h.el('#terminal-empty').hidden,true);
+ assert.ok(h.el('#ssh-view-tab-list').children.every(tab=>tab.disabled),'no second switch while opening');
+ receipt.resolve(null);await opening;
+ assert.deepEqual(selected(),[secondView]);
+ assert.equal(h.el('#ssh-view-tab-list').children[0].disabled,false);
+});
+
 for(const inputAllowed of [true,false]){
 test(`SSH tab activation focuses the rendered ${inputAllowed?'input':'read-only canvas'} after its first receipt`,async()=>{
  const local={session:'a'.repeat(32),epoch:1,generation:1};
