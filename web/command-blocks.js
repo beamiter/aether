@@ -736,7 +736,11 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     const clamped=Math.min(saved.outer,list.scrollHeight-list.clientHeight);
     // WebKit may clamp Live at an intermediate size while a toolbar wraps.
     const shrinkingLive=saved.follow&&saved.outer>clamped&&!currentCommandBlock()&&!selectedRecords.size;
-    if((shrinkingLive||Math.abs(list.scrollTop-clamped)<2)&&!lines?.isOpen()){
+    // Width and height can settle separately. A reading position can hit
+    // the new content's limit while the list still has its old height.
+    const priorLimit=Math.max(0,list.scrollHeight-saved.height);
+    const firstClamp=saved.outer>priorLimit&&Math.abs(list.scrollTop-priorLimit)<2;
+    if((shrinkingLive||firstClamp||Math.abs(list.scrollTop-clamped)<2)&&!lines?.isOpen()){
       if(saved.follow)list.scrollTop=list.scrollHeight;
       else if(saved.sequence&&list.clientWidth!==saved.width){
         const card=searchCard(saved);

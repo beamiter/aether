@@ -1695,7 +1695,7 @@ async function unifiedResizeFixture(){
     Object.assign(list,{clientWidth:width,scrollHeight:firstHeight+lastHeight});
     for(const [card,start,height] of [[first,0,firstHeight],[last,firstHeight,lastHeight]]){
       card.getBoundingClientRect=()=>({top:10+start-top,bottom:10+start-top+height,height});
-      card.querySelector('summary').getBoundingClientRect=()=>({bottom:10+start-top+20,height:20});
+      card.querySelector('summary').getBoundingClientRect=()=>({top:10+start-top,bottom:10+start-top+20,height:20});
     }
   }
   layout(800,400);
@@ -1728,6 +1728,28 @@ test('Unified resize follows Live and keeps the first visible heading or output 
   assert.equal(list.scrollTop,1100,'a newer manual scroll wins');
   layout(950,300);list.events.wheel({deltaY:-50});scroll(950);resize();
   assert.equal(list.scrollTop,950,'scrolling away from Live during a resize wins too');
+});
+
+test('Unified reflow distinguishes a clamp at the prior viewport height from deliberate scrolling',async()=>{
+  const {list,get,last,layout,scroll,resize}=await unifiedResizeFixture();
+  const narrow=()=>{
+    list.clientHeight=200;layout(400,900);resize();scroll(1100);
+  };
+  function widen(top,wheel=false){
+    list.clientHeight=120;layout(800,400);
+    if(wheel)list.events.wheel({deltaY:-80});
+    scroll(top);resize();
+  }
+  narrow();
+  get('#block-older').click();
+  assert.equal(last.dataset.current,'true');
+  widen(1000); // 1200px reflowed content minus the previous 200px viewport.
+  assert.equal(list.scrollTop,600);
+  assert.equal(last.dataset.current,'true');
+  narrow();widen(980);
+  assert.equal(list.scrollTop,980,'a scroll away from either limit wins');
+  narrow();widen(1000,true);
+  assert.equal(list.scrollTop,1000,'a wheel gesture wins even at the intermediate limit');
 });
 
 test('Unified resize handles native clamping and never moves a different revision or pane',async()=>{
