@@ -1547,3 +1547,172 @@ test('history distinguishes collapsed directory labels without changing filters,
   assert.deepEqual(copied, paths);
   assert.deepEqual(h.insertions, []);
 });
+
+test('held history navigation and editing cannot alter a recalled prompt', async () => {
+  for (const key of ['ArrowDown', 'PageDown', 'ArrowRight', 'Backspace', 'Delete', 'Tab']) {
+    const h = setup(async () => history([row]));
+    h.picker.open(); await tick();
+    const dialog = h.control('');
+    dialog.contains = target => target === h.control('query') || target === h.focused();
+    h.key(key, {code:key, currentTarget:dialog});
+    const press = target => {
+      const next = {target, key, code:key, repeat:true, stopImmediatePropagation() {},
+        preventDefault() { this.defaultPrevented = true; }};
+      h.handlers.keydown(next);
+      return !!next.defaultPrevented;
+    };
+    assert(!press(h.focused()));
+    await h.control('results').children[0].children[0].handlers.click();
+    assert.equal(h.insertions.length, 1);
+    assert(press({}));
+    h.handlers.keyup({key, code:key});
+    assert(!press({}));
+  }
+});
+
+test('Process without keyCode 229 still owns its physical Enter after Shift comes up', async () => {
+  const h = setup(async () => history([row]));
+  h.picker.open(); await tick();
+  for (const code of ['Enter','NumpadEnter']) {
+    assert(!h.key('Process', {code, shiftKey:true}));
+    h.handlers.keyup({key:'Shift', code:'ShiftLeft'});
+    const next = () => {
+      const key = {key:'Enter', code, repeat:false, stopImmediatePropagation() {},
+        preventDefault() { this.defaultPrevented = true; }};
+      h.handlers.keydown(key);
+      return !!key.defaultPrevented;
+    };
+    assert(next());
+    h.handlers.keyup({key:'Enter', code});
+    assert(!next());
+  }
+});
+
+test('a late insertion preserves newer search input and requires Reload before another insert', async () => {
+  for (const action of ['query','composition','blur','select']) {
+    const pending = [], events = {};
+    let reads = 0, returned = 0;
+    const h = setup(async () => ({...history([row, {...row,id:8,command:'第一份🌙'}]), catalogId:'catalog-'+ ++reads}), {
+      defaultView:{addEventListener(type, fn) { events[type] = fn; }},
+      insert: (selection, owner, receipt) => new Promise(done => {
+        pending.push({selection, finish() { receipt(null); done(); }});
+      }),
+      returnToTerminal() { returned++; },
+    });
+    h.picker.open(); await tick();
+    const query = h.control('query'), results = h.control('results');
+    const first = results.children[0].children[0];
+    const call = first.handlers.click();
+    if (action === 'composition') {
+      query.handlers.compositionstart(); query.value='di'; query.handlers.input({isComposing:true});
+    } else if (action === 'query') search(h,'第一份🌙');
+    else if (action === 'select') h.key('a', ctrl);
+    else events.blur();
+    pending[0].finish(); await call;
+    assert.equal(returned,0);
+    assert.equal(h.focused(), query);
+    assert(h.control('').open);
+    if (action === 'composition') {
+      assert.equal(query.value,'di');
+      query.value='第一份🌙'; query.handlers.compositionend({data:'第一份🌙'});
+    } else if (action !== 'query') search(h,'第一份🌙');
+    assert.equal(query.value,'第一份🌙');
+    assert.match(h.control('status').textContent,/inserted.*Reload/i);
+    assert(h.control('form button[type="submit"]').disabled);
+    h.control('form').handlers.submit({preventDefault() {}});
+    first.handlers.click();
+    results.children[0].children[0].handlers.click();
+    assert(h.key('ArrowDown'));
+    assert.equal(h.focused(), results.children[0].children[2]);
+    h.focused().handlers.click();
+    assert.equal(h.control('text').textContent,'第一份🌙');
+    assert(h.key('Enter'));
+    assert.equal(pending.length,1);
+    h.control('retry').handlers.click(); await tick();
+    assert.equal(query.value,'第一份🌙');
+    const next = results.children[0].children[0].handlers.click();
+    assert.deepEqual(pending[1].selection,{catalogId:'catalog-2',recordId:8});
+    pending[1].finish(); await next;
+    assert.equal(returned,1);
+  }
+});
+
+test('reopening history waits for an earlier insertion before replacing the catalog', async () => {
+  let reads = 0, finish;
+  const h = setup(async () => { reads++; return history([row]); }, {
+    insert: (selection, owner, receipt) => new Promise(done => { finish = () => { receipt(null); done(); }; }),
+  });
+  h.picker.open(); await tick();
+  const call = h.control('results').children[0].children[0].handlers.click();
+  h.control('close').handlers.click(); h.picker.open('café'); await tick();
+  assert.equal(reads,1);
+  assert(h.control('form button[type="submit"]').disabled);
+  finish(); await call; await tick();
+  assert.equal(reads,2);
+  assert.equal(h.control('query').value,'café');
+  assert.equal(h.control('results').children.length,1);
+});
+
+test('Tab and arrows still reach Preview and Copy after the catalog has been used', async () => {
+  for (const [count,privateTitle] of [[3,false],[3,true],[101,true]]) {
+    let finish, copied, done;
+    const h = setup(async () => history(pageRows(count)), {
+      privateTitle,
+      insert: (_, owner, receipt) => new Promise(resolve => { finish = () => { receipt(null); resolve(); }; }),
+      copy: value => new Promise(resolve => { copied=value; done=resolve; }),
+    });
+    h.picker.open(); await tick();
+    const inspect = index => h.control('results').children[index].children[2];
+    const request = h.control('results').children[0].children[0].handlers.click();
+    h.key('u',ctrl);
+    finish(); await request;
+    const wrap = (first,last) => {
+      first.focus();
+      assert(h.key('Tab',{shiftKey:true}));
+      assert.equal(h.focused(),last);
+      assert(h.key('Tab'));
+      assert.equal(h.focused(),first);
+    };
+    const directory = h.control('copy-directory'), next = h.control('next');
+    h.control('reset').focus();
+    assert(!h.key('Tab'),'native Tab enters the list');
+    wrap(h.control('retry'), !privateTitle ? directory : count > 100 ? next : inspect(0));
+    h.control('query').focus();
+    for (const [key,index] of [['ArrowDown',0],['ArrowDown',1],['ArrowUp',0]]) {
+      assert(h.key(key));
+      assert.equal(h.focused(),inspect(index));
+    }
+    h.focused().handlers.click();
+    wrap(h.control('back'), privateTitle ? h.control('copy') : directory);
+    const copy = h.control('copy').handlers.click();
+    assert.equal(copied,'echo 1');
+    wrap(h.control('back'), count > 100 ? next : h.control('detail'));
+    done(); await copy;
+    wrap(h.control('back'), privateTitle ? h.control('copy') : directory);
+  }
+});
+
+test('explicit navigation restores a scrolled-away command or Preview even when focus stays put', async () => {
+  const h = setup(async () => history(pageRows(100)));
+  h.picker.open(); await tick();
+  const items = h.control('results').children;
+  for (const [key, index] of [['End', 99], ['Home', 0]]) {
+    assert(h.key(key, ctrl));
+    for (const target of [items[index].children[0], items[index].children[2]]) {
+      target.focus();
+      // The browser fires no new focus event for an already focused element.
+      const focus = target.focus;
+      target.focus = () => { if (h.focused() !== target) focus(); };
+      const calls = [];
+      target.scrollIntoView = options => calls.push(options);
+      assert(!h.key(key));
+      assert(!h.key(key, {...ctrl, isComposing:true}));
+      assert(h.key(key, {...ctrl, repeat:true}));
+      assert.deepEqual(calls, []);
+      assert(h.key(key, ctrl));
+      assert.equal(h.focused(), target);
+      assert.deepEqual(calls, [{block:'nearest'}]);
+    }
+  }
+  assert.equal(h.insertions.length, 0);
+});
