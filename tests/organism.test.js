@@ -738,3 +738,121 @@ test('a delayed shell status cannot split a burst after Enter',async t=>{
   await tick(800);
   assert(!full.hidden);
 });
+
+function refreshing({find,watchers},busy) {
+  const target = find('#command-block-refresh');
+  target.disabled = busy;
+  if (busy) target.setAttribute('disabled','');
+  else target.removeAttribute('disabled');
+  watchers.get(target)?.([{target,attributeName:'disabled',oldValue:busy ? null : ''}]);
+}
+
+test('a new transcript skips the placeholder glyph while awaiting its first status and cards',async t=>{
+  const view = await companion(t);
+  const {state,organism,full,compact,requests,tick,flush} = view;
+  state.owner = null;
+  showSurface(view,'passthrough');
+  await flush();
+  const count = requests.length;
+  state.owner = {epoch:2};
+  organism.updateOwner();
+  await tick(60);
+  refreshing(view,true);
+  showSurface(view,'prompt');
+  await tick(120);
+  assert(full.hidden && compact.hidden);
+  assert.equal(requests.length,count);
+  refreshing(view,false);
+  await flush();
+  assert(!full.hidden && compact.hidden);
+  assert.equal(requests.at(-1).owner,state.owner);
+  assert.equal(requests.at(-1).room,true);
+});
+
+test('an unconfirmed initial surface waits briefly and neither polls nor wakes after a pause',async t=>{
+  const view = await companion(t);
+  const {state,organism,full,compact,requests,tick,flush} = view;
+  showSurface(view,'passthrough');
+  await flush();
+  state.owner = {epoch:2};
+  organism.updateOwner();
+  await tick(120);
+  assert(full.hidden && compact.hidden);
+  await tick(650);
+  assert(full.hidden && !compact.hidden);
+  const count = requests.length;
+  await tick(3000);
+  assert.equal(requests.length,count);
+  state.owner = {epoch:3};
+  organism.updateOwner();
+  await tick(50);
+  state.owner = null;
+  organism.updateOwner();
+  await tick(3000);
+  assert(full.hidden && compact.hidden);
+  assert.equal(requests.length,count);
+});
+
+for (const filled of [true,false]) test('a delayed command refresh waits for '+(filled?'tall':'short')+' output before expanding', async t=>{
+  const view = await companion(t);
+  const {list,full,compact,requests,tick,flush} = view;
+  showSurface(view,'prompt');
+  await flush();
+  const initial = requests.length;
+  refreshing(view,true);
+  refreshing(view,false);
+  await flush();
+  assert.equal(requests.length,initial,'a manual refresh leaves an already visible body alone');
+  showSurface(view,'running');
+  await tick(920);
+  assert(full.hidden && !compact.hidden);
+  refreshing(view,true);
+  showSurface(view,'prompt');
+  await flush();
+  const count = requests.length;
+  await tick(940);
+  assert(full.hidden && !compact.hidden);
+  assert.equal(requests.length,count,'no timer polls during loading');
+  if (filled) list.children = [{getBoundingClientRect:()=>({bottom:295})}];
+  refreshing(view,false);
+  await flush();
+  assert.equal(full.hidden,filled);
+  assert.equal(compact.hidden,!filled);
+});
+
+test('an already requested body cannot appear over a newly loading transcript',async t=>{
+  const view = await companion(t);
+  const {state,full,compact,tick,flush} = view;
+  showSurface(view,'prompt');
+  showSurface(view,'running');
+  await tick(900);
+  showSurface(view,'prompt');
+  await flush();
+  const delayed = Promise.withResolvers();
+  state.hold = delayed.promise;
+  await tick(740);
+  refreshing(view,true);
+  delayed.resolve();
+  await flush();
+  assert(full.hidden && !compact.hidden);
+  refreshing(view,false);
+  await flush();
+  await tick(300);
+  assert(!full.hidden && compact.hidden);
+});
+
+test('a late fallback glyph yields to a queued first prompt without a second settling delay',async t=>{
+  const view = await companion(t);
+  const {state,organism,full,compact,tick,flush} = view;
+  showSurface(view,'passthrough');
+  await flush();
+  state.owner = {epoch:2};
+  const delayed = Promise.withResolvers();
+  state.hold = delayed.promise;
+  organism.updateOwner();
+  await tick(740);
+  showSurface(view,'prompt');
+  delayed.resolve();
+  await flush();
+  assert(!full.hidden && compact.hidden);
+});

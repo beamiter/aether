@@ -30,6 +30,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const panel = document.querySelector('#command-block-panel');
   const welcome = document.querySelector('#startup-welcome');
   const transcript = document.querySelector('#terminal-chat-transcript');
+  const pane = document.querySelector('#active-pane');
+  const blockRefresh = document.querySelector('#command-block-refresh');
   const media = win.matchMedia?.('(prefers-reduced-motion: reduce)');
   const reduced = () => media?.media === 'not all' ? null : media?.matches ?? null;
   const now = () => performance.now();
@@ -38,7 +40,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   let settings = null, target = null, stamp = '', version = 0, last = null;
   let timer = null, running = false, configurePending = false, pending = false, intent = null;
   let lastInput = -Infinity, retreatUntil = 0, inputPending = false, pointer = null;
-  let expandAt = null, settleMs = 0;
+  let expandAt = null, settleMs = 0, firstPoseDeadline = 0;
   let saving = false, notice = '', enabledListeners = null;
   let inspection = null;
   const actionKeys = createHeldKeys();
@@ -68,10 +70,14 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const size = parseFloat(win.getComputedStyle(full).fontSize);
     return freeTranscriptSpace(list, panel, size, welcome);
   }
+  // The old cards can leave enough space until a long command's output arrives.
+  // Keep a visible pose steady during a manual refresh.
+  const awaitingBlocks = () => full.hidden && blockRefresh.disabled;
   function requestRoom() {
     // Withdraw as soon as a command needs this space, but keep the compact
     // pose through short gaps while blocks resize or a transcript reloads.
     if (!room()) {expandAt = null;return false;}
+    if (awaitingBlocks()) return false;
     if (!settleMs && (!last || last.expanded)) return true;
     expandAt ??= now() + (settleMs || 250);
     if (now() < expandAt) return false;
@@ -118,11 +124,14 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     updateInspector(view);
     if (obscured()) {hide();return;}
     if (now() < retreatUntil) return;
-    if (view.expanded && (settleMs || !room())) {
+    if (view.expanded && (settleMs || awaitingBlocks() || !room())) {
       if (!full.hidden) hide();
       pending = true;
       return;
     }
+    // The fallback glyph can arrive after the first prompt and cards.
+    // Let the queued observation paint the settled surface directly.
+    if (!view.expanded && !last && pending && !settleMs && !awaitingBlocks() && room()) return;
     // An old reply can reach the inspector during a retreat. Only a pose
     // actually painted here may determine whether expansion needs to wait.
     last = view;
@@ -154,6 +163,14 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
           continue;
         }
         pending = false;
+        // A newly attached tab starts in passthrough until the first status.
+        // Wait briefly for it and its transcript instead of flashing a glyph.
+        if (target && !last && !intent && !inspector.open && now() < firstPoseDeadline &&
+            settings.expanded && transcript.contains(list) &&
+            (awaitingBlocks() || !stamp && pane.getAttribute('data-chat-surface') === 'passthrough')) {
+          schedule(firstPoseDeadline - now());
+          break;
+        }
         const owner = target, gesture = intent, action = gesture?.action || 'observe';
         intent = null;
         const request = owner ? {owner, action, reduced:reduced(), room:requestRoom(),
@@ -166,7 +183,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         paint(view, action, gesture?.source);
         const resume = retreatUntil - now();
         schedule(Math.min(view.wake_ms ?? Infinity, resume > 0 ? resume + 20 : Infinity,
-          expandAt === null ? Infinity : expandAt - now()));
+          expandAt === null || awaitingBlocks() ? Infinity : expandAt - now()));
       }
     } catch {
       // Retry configuration before observing the latest owner. An old
@@ -187,6 +204,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     if (next === target) return false;
     version++;
     commandPromptAt = -Infinity;
+    firstPoseDeadline = next ? now() + quietMs : 0;
     target = next;last = intent = null;stamp = notice = '';
     inputPending = false;pointer = null;lastInput = -Infinity;retreatUntil = 0;expandAt = null;settleMs = 0;
     stopTimer();hide();
@@ -379,12 +397,15 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     resize.observe(list);resize.observe(panel);
     resize.observe(welcome.querySelector('.welcome-card'));
     const mutation = new win.MutationObserver(changes => {
-      if (changes.some(change => change.type === 'childList' ||
+      if (changes.some(change => change.target === blockRefresh ? full.hidden && !blockRefresh.disabled :
+          change.type === 'childList' ||
           change.target.getAttribute(change.attributeName) !== change.oldValue)) layout();
     });
     const attributes = {attributes:true, attributeOldValue:true};
     // Actions can grow an already open card without resizing the list.
     mutation.observe(list, {...attributes, subtree:true, childList:true, attributeFilter:['open','hidden','data-inspecting']});
+    // A response can also leave the list unchanged. Wake even static motion.
+    mutation.observe(blockRefresh, {...attributes, attributeFilter:['disabled']});
     for (const dialog of document.querySelectorAll('dialog')) mutation.observe(dialog, {...attributes, attributeFilter:['open']});
     for (const selector of ['#terminal-panel','#command-block-tools','#active-pane','#paste-review','#block-region-controls']) {
       mutation.observe(document.querySelector(selector), {...attributes, attributeFilter:['hidden','open','data-chat-surface']});
