@@ -1431,7 +1431,7 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
 #shortcut-copy:enabled {background: var(--accent); color: var(--accent-ink);}
 #shortcut-feedback:empty {display: none;}
 @media (max-width: 620px), (max-height: 560px) {
-  #shortcut-settings[open] {top: 2vh; max-height: 96vh; padding: 10px; gap: 6px;}
+  #shortcut-settings[open] {top: 2vh; max-height: 96vh; padding: 10px; gap: 6px; scroll-padding-block: 12px;}
   #shortcut-browser {gap: 6px;}
   #shortcut-settings button {padding: 5px 7px;}
   #shortcut-settings :is(select,input) {padding-block: 5px;}
@@ -1446,6 +1446,9 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #shortcut-tools {display: grid; grid-template-columns: 1fr 1fr;}
   #shortcut-tools label {grid-column: 1 / -1;}
   #shortcut-scope {min-width: 0; padding-inline-start: 7px;}
+  /* Keep the binding visible beside Configure, including on return from the editor. */
+  #shortcut-settings-list:not(:empty) {min-height: min(8rem, 55vh); overscroll-behavior: auto;}
+  #shortcut-settings-list button {scroll-margin-block: 2rem;}
   .shortcut-info span {display: none;}
   #shortcut-key, #shortcut-preview {flex-basis: 100%;}
   #shortcut-settings-title .ui-icon {display: none;}

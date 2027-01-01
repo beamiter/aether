@@ -250,7 +250,8 @@ dialog .buttons {
   align-items: start;
   gap: 24px;
 }
-.settings-interface, #startup-view, #new-tab-view {min-width: 0;}
+.settings-column {min-width: 0; container: appearance / inline-size;}
+#startup-view, #new-tab-view {min-width: 0;}
 #appearance-form {
   display: flex;
   flex-wrap: wrap;
@@ -366,7 +367,6 @@ dialog .buttons {
   #appearance {max-width: calc(100vw - 8px); padding-inline: 8px;}
   #startup-view {padding-inline: 5px;}
 }
-.settings-interface {container: appearance / inline-size;}
 @container appearance (width < 27rem) {
   #workspace-preferences > label[for="startup-view"], #startup-view {grid-column: 1 / -1;}
 }
@@ -393,6 +393,7 @@ dialog .buttons {
   gap: 8px;
 }
 #notification-settings-threshold {width: 7rem;}
+#terminal-clipboard-status, #notification-settings-status {overflow-wrap: anywhere;}
 #terminal-clipboard-status:empty, #notification-settings-status:empty {display: none;}
 #terminal-close-review[open]:has(.close-panes) {
   display: flex;

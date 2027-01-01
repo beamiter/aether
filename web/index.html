@@ -259,19 +259,26 @@
     </div>
   </form>
   <div class="settings-body">
-    <form id="terminal-preferences-form">
-      <label for="terminal-font-family">Terminal font</label>
-      <input id="terminal-font-family" type="text" maxlength="128" required spellcheck="false" value="monospace">
-      <label for="terminal-font-size">Font size (px)</label>
-      <input id="terminal-font-size" type="number" min="8" max="48" step="1" required value="18">
-      <label for="terminal-local-shell">Local shell path</label>
-      <input id="terminal-local-shell" type="text" placeholder="Automatic" spellcheck="false" aria-describedby="terminal-preferences-scope">
-      <label for="terminal-scrollback">Scrollback rows</label>
-      <input id="terminal-scrollback" type="number" min="0" max="65536" step="1" required value="1024" aria-describedby="terminal-preferences-scope">
-      <label id="terminal-vim-label"><input id="terminal-vim-workbench" type="checkbox"> Open interactive vim in Vim9 Workbench</label>
-      <p id="terminal-preferences-scope">Shell, scrollback and Vim changes apply to new local terminals. Leave the shell path empty to use the default.</p>
-    </form>
-    <div class="settings-interface">
+    <div class="settings-column">
+      <form id="terminal-preferences-form">
+        <label for="terminal-font-family">Terminal font</label>
+        <input id="terminal-font-family" type="text" maxlength="128" required spellcheck="false" value="monospace">
+        <label for="terminal-font-size">Font size (px)</label>
+        <input id="terminal-font-size" type="number" min="8" max="48" step="1" required value="18">
+        <label for="terminal-local-shell">Local shell path</label>
+        <input id="terminal-local-shell" type="text" placeholder="Automatic" spellcheck="false" aria-describedby="terminal-preferences-scope">
+        <label for="terminal-scrollback">Scrollback rows</label>
+        <input id="terminal-scrollback" type="number" min="0" max="65536" step="1" required value="1024" aria-describedby="terminal-preferences-scope">
+        <label id="terminal-vim-label"><input id="terminal-vim-workbench" type="checkbox"> Open interactive vim in Vim9 Workbench</label>
+        <p id="terminal-preferences-scope">Shell, scrollback and Vim changes apply to new local terminals. Leave the shell path empty to use the default.</p>
+      </form>
+      <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
+        <input id="window-opacity" type="range" min="5" max="100" step="2.5" value="100" aria-describedby="window-opacity-status">
+        <output id="window-opacity-value" for="window-opacity">100%</output>
+        <p id="window-opacity-status" role="status"></p>
+      </div>
+    </div>
+    <div class="settings-column">
       <div id="workspace-preferences">
         <label for="startup-view">On startup</label>
         <select id="startup-view">
@@ -311,11 +318,6 @@
         <label class="workspace-wallpaper-pref"><input type="checkbox" class="keep-wallpaper" checked> Keep wallpaper in terminal sessions</label>
         <label class="workspace-wallpaper-pref"><input id="wallpaper-motion" type="checkbox" class="animate-wallpaper" checked> Animate wallpaper</label>
         <p id="workspace-preferences-status" role="status"></p>
-      </div>
-      <div id="window-opacity-controls"><label for="window-opacity">Window opacity</label>
-        <input id="window-opacity" type="range" min="5" max="100" step="2.5" value="100" aria-describedby="window-opacity-status">
-        <output id="window-opacity-value" for="window-opacity">100%</output>
-        <p id="window-opacity-status" role="status"></p>
       </div>
     </div>
   </div>
