@@ -659,6 +659,72 @@ test('disabled exact matches keep a Tab stop on their explanation and cannot red
   assert.deepEqual(ui.buttons.map(button=>button.tabIndex),[0,-1]);
 });
 
+test('a disabled exact palette label never redirects Enter to a longer name', () => {
+  const calls = [];
+  const ui = palette([
+    {label:'Terminal', enabled:()=>false, run:()=>assert.fail('disabled')},
+    {label:'Terminal Unified view', run:()=>calls.push('mode')},
+  ]);
+  ui.search('Te');
+  const [terminal, mode] = ui.buttons;
+  assert.equal(mode.getAttribute('data-default-action'), '');
+  ui.query.send('compositionstart');
+  ui.search('  ＞ tErMiNaL ');
+  ui.enter();
+  ui.query.send('compositionend', {data:'Terminal'});
+  assert.equal(ui.buttons[0], terminal);
+  assert.equal(mode.getAttribute('data-default-action'), null);
+  ui.enter();
+  assert.deepEqual(calls, []);
+  assert.equal(ui.dialog.open, true);
+  assert.deepEqual(ui.buttons.map(button=>button.tabIndex), [0,-1]);
+  ui.search('Terminal');
+  ui.enter();
+  assert.deepEqual(calls, []);
+  ui.enter(mode);
+  assert.deepEqual(calls, ['mode']);
+});
+
+test('equally named palette results stay eligible as availability changes', () => {
+  const calls = [];
+  let enabled = true;
+  const ui = palette([
+    {label:'Terminal', enabled:()=>false},
+    {label:'TERMINAL', enabled:()=>enabled, run:()=>calls.push('exact')},
+    {label:'Terminal view', run:()=>assert.fail('unrelated')},
+  ]);
+  ui.search('> terminal');
+  assert.equal(ui.buttons[1].getAttribute('data-default-action'), '');
+  enabled = false;
+  ui.shell.refreshAvailability();
+  ui.enter();
+  assert.equal(ui.dialog.open, true);
+  enabled = true;
+  ui.shell.refreshAvailability();
+  ui.enter();
+  assert.deepEqual(calls, ['exact']);
+});
+
+test('exact shortcut protection follows live bindings even when the rows stay in order', () => {
+  const calls = [];
+  const ui = palette([
+    {id:'first', label:'F8 shortcut', enabled:()=>false},
+    {id:'other', label:'F8 notes', run:()=>calls.push('notes')},
+  ]);
+  ui.search('f8');
+  const [first, notes] = ui.buttons;
+  assert.equal(notes.getAttribute('data-default-action'), '');
+  ui.shell.setShortcuts([{key:'f8',display:'F8',action:'first'}]);
+  assert.equal(ui.buttons[0], first);
+  ui.enter();
+  assert.deepEqual(calls, []);
+  assert.equal(notes.getAttribute('data-default-action'), null);
+  ui.shell.setShortcuts([]);
+  assert.equal(ui.buttons[1], notes);
+  ui.enter();
+  assert.deepEqual(calls, ['notes']);
+});
+
 test('the highlighted default follows availability without replacing results or moving focus', () => {
   let firstAvailable = false, secondAvailable = true;
   const calls = [];

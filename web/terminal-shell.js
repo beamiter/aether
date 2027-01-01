@@ -152,8 +152,12 @@ function preferredAgentAction(value) {
   }
 }
 
+function exactPaletteMatch(label, lowerTerm, keys) {
+  return label === lowerTerm || keys.some(key => key.toLowerCase() === lowerTerm);
+}
+
 function paletteScore(label, lowerTerm, words, keys) {
-  if (label === lowerTerm || keys.some(key => key.toLowerCase() === lowerTerm)) return 0;
+  if (exactPaletteMatch(label, lowerTerm, keys)) return 0;
   if (label.startsWith(lowerTerm)) return 1;
   const labelWords = label.split(/[\s:/-]+/);
   if (words.every(word => labelWords.some(token => token.startsWith(word)))) return 2;
@@ -306,6 +310,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         render({next:search, matches});
       } else {
         rows.forEach(({action, hint}) => updateHint(action, hint));
+        refreshAvailability();
       }
     }
     return next.diagnostics;
@@ -354,11 +359,15 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     const pass = {};
     // Don't substitute another destination when an exact action is disabled.
     // Lower-ranked results remain selectable by pointer or arrow keys.
-    const preferred = preferredAction(query.value);
-    const exact = preferred && rows[0]?.action.id === preferred;
+    const first = rows[0], preferred = preferredAction(query.value);
+    const exactAction = preferred && first?.action.id === preferred;
+    const term = search?.term.toLowerCase();
+    const exact = row => exactPaletteMatch(row.title.toLowerCase(), term, keysFor(row.action));
+    const exactOnly = term && first && exact(first);
     for (const row of rows) {
-      if (updateAvailability(row, pass) && (row === rows[0] || (!exact && !row.action.requireTopMatch))) {
-        nextDefault ??= row.button;
+      if (!updateAvailability(row, pass) || nextDefault) continue;
+      if (row === first || (!exactAction && !row.action.requireTopMatch && (!exactOnly || exact(row)))) {
+        nextDefault = row.button;
       }
     }
     if (lostTabQuery !== null) nextDefault = null;
