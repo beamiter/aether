@@ -2494,6 +2494,11 @@ def exercise_restart(driver, owned, binary, integrated=False):
     wait_for(lambda: state()["writable"] and state()["draft"] == "", "first restart fixture write is pending")
     forbidden = owned / "restart-must-not-run"
     driver.type("#input", f"printf replayed > {shlex.quote(str(forbidden))}")
+    # At high display scales the session inspector covers the pane menu.
+    # Close it through the toolbar and keep the unsent draft in this tab.
+    if driver.execute("return !!document.querySelector('#session-tools.session-overlay[open]');"):
+        driver.click("#show-session-tools")
+        assert "replayed" in state()["draft"]
     driver.click("#new-jsh-tab" if integrated else "#new-local-tab")
     wait_for(lambda: state()["writable"] and len(state()["tabs"]) == 2, "restart fixture's second shell did not open")
     second = state()["current_tab"]
