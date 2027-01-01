@@ -1792,6 +1792,36 @@ test('output copy and command copy target the selected retained revision only',a
   assert.equal(copies.length,2);
 });
 
+test('a failed output copy offers manual selection only at the original active output',async()=>{
+  for(const action of ['stay','find','blur','range','textarea','replace']){
+    let reject,selections=0;
+    const {get,document,focused,blocks,reads}=loadingCommandSearch({
+      copyText:()=>new Promise((_,fail)=>{reject=fail;}),
+    });
+    blocks.setChatPresentation(true,true,'4','block');
+    reads[0].resolve(snapshot);await new Promise(setImmediate);
+    blocks.navigateCommandBlocks('oldest');
+    const card=get('#command-block-list').children[0],output=card.querySelector('textarea');
+    const button=card.querySelector('.command-block-copy');
+    output.select=()=>{selections++;};
+    (action==='textarea'?output:button).focus();
+    const pending=blocks.copyOutput();
+    assert.equal(button.disabled,false);
+    if(action==='find')get('#history-find-query').focus();
+    if(action==='blur')document.hasFocus=()=>false;
+    if(action==='range')document.getSelection=()=>({isCollapsed:false});
+    if(action==='textarea'){output.selectionStart=0;output.selectionEnd=1;}
+    if(action==='replace')blocks.setChatPresentation(true,true,'4','unified');
+    const current=focused();
+    reject(Error('denied'));await pending;
+    assert.equal(selections,action==='stay'?1:0,action);
+    assert.equal(focused(),action==='stay'?output:current,action);
+    const message=get('#command-block-status').textContent;
+    if(action==='stay')assert.match(message,/Output selected/);
+    else assert.doesNotMatch(message,/Output selected|Output copied/);
+  }
+});
+
 test('Delete edits the inline output filter but still reviews removal from its selected card',async()=>{
   const {get,document,focused}=commandBlockDom(),changes=[];
   const blocks=installCommandBlocks(document,{

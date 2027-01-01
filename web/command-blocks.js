@@ -1919,6 +1919,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       copy.setAttribute('aria-keyshortcuts','Control+Shift+Alt+C');
       copy.addEventListener('click',async()=>{
         if(!canBrowseBlocks()||getOwner()!==attachment||searchCard(block)!==card||card.hidden)return;
+        const origin=document.activeElement,source=output;
         try{
           if(copyText)await copyText(block.output.text);
           else{
@@ -1927,7 +1928,14 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
           }
           if(getOwner()===attachment&&!panel.hidden)feedback('Output copied.');
         }catch{
-          if(getOwner()!==attachment||panel.hidden||!output.isConnected)return;
+          if(getOwner()!==attachment||controls.hidden||panel.hidden||source!==output||!output.isConnected)return;
+          // Copy leaves its button enabled. A late failure must not move
+          // focus away from Find or replace a newer manual selection.
+          if(document.activeElement!==origin||document.hasFocus?.()===false||card.hidden||!card.open||
+              document.getSelection?.()?.isCollapsed===false||origin===output&&output.selectionStart!==output.selectionEnd){
+            feedback('Could not copy the output.');
+            return;
+          }
           output.focus();
           if(styled||references.length||unified){
             const range=document.createRange();
