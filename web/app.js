@@ -3780,7 +3780,12 @@ function fitActiveViewport(openingGrid) {
   requestPeerFit();
   for(const pane of nestedFit)pane.request();
   requestMixedFit();
-  const transcriptHeight=activePane.dataset.chatSurface==='prompt'?fittedTranscript.offsetHeight:0;
+  // Focused Unified controls can extend beyond a short pane. Keep scrollable
+  // overflow out of the grid so browsing commands cannot resize the shell.
+  let transcriptHeight=activePane.dataset.chatSurface==='prompt'?fittedTranscript.offsetHeight:0;
+  if(transcriptHeight&&activePane.dataset.presentation==='unified'&&activePane.scrollHeight>activePane.clientHeight){
+    transcriptHeight=Math.max(0,transcriptHeight-(activePane.scrollHeight-activePane.clientHeight));
+  }
   const size = viewportDimensions(fitViewport, globalThis.getComputedStyle?.(fitViewport),undefined,transcriptHeight);
   const sameOwner = lastFit?.owner === owner;
   if (!size || (sameOwner && lastFit.rows === size.rows && lastFit.cols === size.cols)) return;

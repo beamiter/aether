@@ -1818,6 +1818,9 @@ test('Unified CSS and HTML preserve contrast tokens, prompt card border sync, in
   assert.match(workbench,/\[data-presentation="block"\],\[data-presentation="unified"\][\s\S]*--block-prompt-height/);
   assert.match(workbench,/\.viewport:focus-within\s*~\s*#terminal-chat-dock/);
   assert.doesNotMatch(workbench,/\.viewport:focus-within\s*\+\s*#terminal-chat-dock/);
+  assert.match(workbench,/#terminal-chat-transcript:focus-within:not\(:has\(\.command-block\[data-filtering\]\)\)\s*\{[^}]*min-height:/);
+  assert.match(workbench,/#command-block-list:not\(:empty,:has\(\.command-block\[data-filtering\]\)\)\s*\{[^}]*min-height:[^}]*overscroll-behavior-y:\s*auto/);
+  assert.match(workbench,/@container pane \(width < [\d.]+rem\)\s*\{\s*#active-pane\[data-presentation="unified"\]\[data-chat-surface="prompt"\] #terminal-chat-surface\s*\{\s*display:\s*none/);
   assert.match(welcome,/\[data-presentation="block"\],\[data-presentation="unified"\][\s\S]*--prompt-height:\s*var\(--block-prompt-height/);
   assert.match(workbench,/#active-pane\[data-presentation="unified"\]\s+\.command-block\s*\{[^}]*background:\s*var\(--block-background,\s*transparent\)/);
   assert.match(style,/#terminal-chat-transcript\s+#command-block-list\s*\{[^}]*--border-subtle:[^}]*--accent-soft:/s);

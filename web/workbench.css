@@ -853,6 +853,39 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   #block-older, #block-newer, #terminal-chat-surface {display: none !important;}
   #active-pane #terminal-chat-send {margin-inline-start: auto;}
 }
+/* Keep Send on one line when the prompt label would make it wrap. */
+@container pane (width < 17rem) {
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] #terminal-chat-surface {display: none;}
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] #terminal-chat-send {margin-inline-start: auto;}
+}
+/* Let short transcripts scroll past wrapped controls. Give keyboard
+   navigation space until focus returns to the PTY. The output filter
+   manages its own toolbar and reading position. */
+@media (height < 390px) {
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] {
+    overflow-y: auto;
+  }
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] #terminal-chat-transcript:not(:has(.command-block[data-filtering])) {
+    overflow-y: auto;
+  }
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] #terminal-chat-transcript:focus-within:not(:has(.command-block[data-filtering])) {
+    min-height: max(230px,13rem);
+  }
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] #command-block-list:not(:empty,:has(.command-block[data-filtering])) {
+    min-height: max(184px,10.5rem);
+    overscroll-behavior-y: auto;
+  }
+}
+@media (height < 375px) and (width < 500px) {
+  #terminal-panes #active-pane[data-presentation="unified"][data-chat-surface="prompt"] > .viewport {
+    border-block-width: 5px;
+    max-height: max(var(--terminal-cell-height,24px),16%);
+  }
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] > .pane-directory,
+  #active-pane[data-presentation="unified"][data-chat-surface="prompt"] :is(#block-bar,#block-filter) {
+    padding-block: 1px;
+  }
+}
 
 /* Search immutable command captures while the live PTY stays attached. */
 #workspace-block-search, #quick-select, #block-preview, #selection-replace {
