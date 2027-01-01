@@ -112,8 +112,15 @@ button:hover:enabled {
 }
 button:active:enabled {transform: translateY(.5px);}
 button:disabled {opacity: .44; cursor: default;}
-/* Disable Close immediately, but avoid flashing its icon for short key receipts. */
-#terminal-close-tab:disabled {transition: opacity 0s linear 150ms;}
+/* Preserve the toolbar colors during short keyboard receipts, including
+   when the pointer rests on Close. Native disabled still blocks clicks. */
+#terminal-close-tab[data-key-pending]:disabled {opacity: 1;}
+#terminal-close-tab[data-key-pending]:disabled:hover {
+  background: var(--danger-soft);
+  border-color: var(--border-subtle);
+  color: inherit;
+}
+#terminal-close-tab[data-key-pending]:disabled:hover .ui-icon {color: var(--failure);}
 
 :focus-visible {
   outline: 2px solid var(--accent);

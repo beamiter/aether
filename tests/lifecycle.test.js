@@ -3977,9 +3977,12 @@ for(const outcome of ['success','failure','close','switch','IME cancellation'])t
  const key={key:'Enter',code:'Enter',target:canvas,currentTarget:canvas,preventDefault(){}};
  canvas.handlers.keydown(key);
  assert.equal(close.disabled,true);
+ assert.equal(close.dataset.keyPending,'');
  await tick();
  assert.equal(close.disabled,false);
+ assert.equal(close.dataset.keyPending,undefined);
  canvas.handlers.keyup(key);
+ assert.equal(close.dataset.keyPending,'');
  await tick();
  assert.equal(close.disabled,true,'a release can follow the final frame');
  assert.equal(drag.capture(1,'pane'),null);
@@ -4002,8 +4005,43 @@ for(const outcome of ['success','failure','close','switch','IME cancellation'])t
   assert.ok(drag.capture(1,'pane'));
  }
  assert.equal(close.disabled,outcome==='close'||outcome==='switch');
+ assert.equal(close.dataset.keyPending,undefined);
  if(outcome==='success')assert.ok(drag.capture(1,'pane'));
  if(outcome==='failure')assert.equal(h.el('#input').disabled,true);
+});
+
+test('Close keeps its appearance for only the first 150ms of the current keyboard queue',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const receipts=[deferred(),deferred()];let epoch=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return ++epoch;
+  if(name==='key_event_shell')return receipts[args.epoch-1].promise;
+  return null;
+ });
+ const close=h.el('#terminal-close-tab'),canvas=h.el('canvas');
+ const press=()=>canvas.handlers.keydown({key:'x',code:'KeyX',target:canvas,currentTarget:canvas,preventDefault(){}});
+ await h.click('#open');press();await tick();
+ assert.equal(close.disabled,true);assert.equal(close.dataset.keyPending,'');
+ t.mock.timers.tick(70);
+ await h.click('#close');
+ assert.equal(close.dataset.keyPending,undefined);
+ await h.click('#open');press();await tick();
+ t.mock.timers.tick(80);
+ receipts[0].resolve(false);await tick();
+ assert.equal(close.disabled,true);assert.equal(close.dataset.keyPending,'');
+ press(); // More input cannot restart the grace period.
+ t.mock.timers.tick(69);
+ assert.equal(close.dataset.keyPending,'');
+ t.mock.timers.tick(1);
+ assert.equal(close.dataset.keyPending,undefined);
+ assert.equal(close.disabled,true,'only the visual grace period expires');
+ receipts[1].resolve(false);await tick();
+ assert.equal(close.disabled,false);
+ await h.click('#workspace-group-pin');
+ assert.equal(close.disabled,true);
+ press();
+ assert.equal(close.disabled,true);assert.equal(close.dataset.keyPending,undefined);
+ await tick();
 });
 
 async function modifierReceiptHarness(controlReceipt){

@@ -185,6 +185,7 @@ let mouseView=null,hoveredLinkPoint=null;
 let pendingWheelView = null;
 let state=null,epoch=null,owner=null,timer=null,polling=null,generation=0,transport=0,recovery=null;
 let keyQueue={chain:Promise.resolve(),pending:0,locked:false};
+let closeFeedback=null;
 let exitedOwner=null;
 let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=false,retainedLayoutBlocked=false;
 const sshTabsById=new Map();
@@ -4194,16 +4195,27 @@ function canReportMouse(attachment) {
 function ownsInput(attachment,queue){
   return changingTab===null&&attachment!==null&&owner===attachment&&keyQueue===queue;
 }
+function clearCloseFeedback(){
+  if(!closeFeedback)return;
+  clearTimeout(closeFeedback.timer);
+  closeFeedback=null;
+  delete quickCloseTab.dataset.keyPending;
+}
 function beginQueuedInput(queue){
   // A key release can still be pending after the last frame enabled Close.
   // Keep the toolbar in sync without repainting the roster on every key.
   if(++queue.pending===1&&!quickCloseTab.disabled){
     queue.restoreQuickClose=true;
     quickCloseTab.disabled=true;
+    // Delayed CSS transitions still wake WebKit for each keystroke. Keep
+    // the current colors for a short receipt, never the enabled action.
+    quickCloseTab.dataset.keyPending='';
+    closeFeedback={owner,queue,timer:setTimeout(clearCloseFeedback,150)};
   }
 }
 function finishQueuedInput(queue){
   if(queue.pending)return;
+  clearCloseFeedback();
   // A frame can render while a key receipt is in flight. Once the queue
   // drains there may be no further output to re-enable tab controls.
   if(queue.refreshTabs){
@@ -5268,6 +5280,8 @@ titlePrivacyMenu.addEventListener('keydown',event=>{
 });
 globalThis.addEventListener?.('blur',()=>closeTitlePrivacyMenu());
 function renderWorkspaceGroupActions(){
+  if(closeFeedback&&(closeFeedback.owner!==owner||closeFeedback.queue!==keyQueue||
+      keyQueue.locked||lineInputPending()))clearCloseFeedback();
   if(keyQueue.pending)keyQueue.refreshTabs=true;
   const groups=paneGroups.list(),index=groups.findIndex(group=>group.id===displayedPaneGroup),group=groups[index];
   const editable=canEditWorkspaceGroup();
