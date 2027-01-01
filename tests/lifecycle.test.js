@@ -9108,6 +9108,71 @@ test('pane map arrow navigation follows geometry and falls back to a list for ti
 });
 
 for(const workspace of [false,true]){
+test(`a delayed close of marked ${workspace?'tabs':'panes'} protects new input only in the affected terminal`,async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const action of ['draft','compose','undo','submit','key','ime','paste','error','late error','modifier','other']){
+  const ready=deferred(),token='aabbccdd-1122-4433-8222-aabbccddeeff',decisions=[];
+  let targets;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return {epoch:1,generation:1,session:'a'.repeat(32)};
+   if(name==='activate_local_tab'){
+    const owner={epoch:2,generation:1,session:'b'.repeat(32)};
+    return {Ok:{owner,frame:{...raw,epoch:2,session:owner.session},input_allowed:true}};
+   }
+   if(name==='resolve_close_local_panes')return args.owners;
+   if(name===(workspace?'prepare_workspace_group_close':'prepare_close_local_panes')){
+    targets=args.targets??args.owners;
+    await ready.promise;
+    if(action==='late error')throw Error('Old inspection failed');
+    return {token,targets,requires_confirmation:false,work:targets.map(t=>({
+     owner:t.owner??t,description:'Idle',reason:'idle',requires_confirmation:false}))};
+   }
+   if(name===(workspace?'cancel_workspace_group_close':'cancel_close_local_panes')){
+    assert.equal(args.token,token);decisions.push('cancel');
+   }
+   if(name===(workspace?'commit_workspace_group_close':'commit_close_local_panes')){
+    decisions.push('commit');
+    return {closed:targets,failures:[],cleanup_pending:[],warnings:[]};
+   }
+   if(name==='write_shell')return args.bytes.length;
+   if(name==='read_terminal_paste')return {kind:'text',text:'example'};
+   return null;
+  });
+  await h.click('#open');
+  h.click(workspace?'#workspace-group-mark':'#local-tab-mark');
+  if(action==='other')await h.click('#new-local-tab');
+  const line=h.el('#input'),ime=h.el('#ime-input'),canvas=h.el('canvas'),status=h.el('#status');
+  line.value='before';
+  const closing=h.click(workspace?'#workspace-group-close-marked':'#local-tab-close-marked');
+  await tick();assert.equal(targets.length,1);
+  if(action==='error')status.textContent='A newer error';
+  if(['draft','undo','error','late error','other'].includes(action)){
+   h.focus('#input');line.value='after';line.handlers.input({});
+   if(action==='undo'){line.value='before';line.handlers.input({inputType:'historyUndo'});}
+   if(action==='late error')status.textContent='A newer error';
+  }
+  if(action==='compose')line.handlers.compositionstart({});
+  if(action==='submit')await h.submit();
+  if(action==='ime'){ime.handlers.compositionstart({});ime.handlers.compositionend({data:''});}
+  if(['key','paste','modifier','other'].includes(action)){
+   const [key,code]=action==='paste'?['v','KeyV']:action==='modifier'?['Control','ControlLeft']:['x','KeyX'];
+   canvas.handlers.keydown({key,code,ctrlKey:action==='paste',currentTarget:canvas,preventDefault(){}});
+   canvas.handlers.keyup({key,code});
+  }
+  await tick();ready.resolve();await closing;
+  const keep=action!=='other'&&action!=='modifier';
+  assert.deepEqual(decisions,action==='late error'?[]:[keep?'cancel':'commit'],action);
+  if(keep||action==='other'){
+   assert.equal(line.disabled,false);
+   assert.equal(line.value,['draft','error','late error','other'].includes(action)?'after':action==='submit'?'':'before');
+  }
+  if(action.endsWith('error'))assert.equal(status.textContent,'A newer error');
+  else if(keep)assert.match(status.textContent,/Close cancel.*input/i);
+ }
+});
+}
+
+for(const workspace of [false,true]){
 test(`partial close of marked ${workspace?'tabs':'panes'} reports exact pane counts and leaves the surviving writer usable`,async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  for(const failed of [1,2])for(const focus of ['body','#history-find-query','retry','poll','readonly']){

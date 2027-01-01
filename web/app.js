@@ -503,7 +503,7 @@ afterEnd:callback=>{
   if(terminalPreedit.hidden!==hidden)terminalPreedit.hidden=hidden;
   if(ime.isComposing())refreshImeGeometry();else retireImeGeometry();
   void Promise.resolve().then(refreshTerminalControls);
-},onCompose(){cancelCodexPause();terminalKeys.clearText();},typed:terminalKeys.text,commit:sendTerminalText});
+},onCompose(){noteInputDuringClose();cancelCodexPause();terminalKeys.clearText();},typed:terminalKeys.text,commit:sendTerminalText});
 // Linux asks for a fresh, owner-bound read on its UI loop; there is no
 // frontend command accepting arbitrary native cursor coordinates.
 let imeGeometryRequest=0,imeGeometryPending=false,imeGeometryActiveOwner=null,imeGeometryFlight=false,imeGeometryAgain=false;
@@ -1707,6 +1707,8 @@ function setTabRoster(records){
   }
 }
 const commandLine=installCommandLine(document,input,send);
+input.addEventListener('input',noteInputDuringClose);
+input.addEventListener('compositionstart',noteInputDuringClose);
 const {capture:captureCommandDraft,restore:restoreCommandDraft}=commandLine;
 function rememberLocalDraft(attachment,draft=captureCommandDraft()) {
   if(draft)localDrafts.set(attachment.session,draft);
@@ -3315,8 +3317,17 @@ function markedLocalOwners(){
 function canCloseMarkedTabs(){
   return !terminalPanel.hidden&&!document.hidden&&!settingSplit&&canSwitchSshView()&&markedLocalOwners().length>0;
 }
+// Input can finish before a delayed close inspection reports an idle pane.
+// Remember the edit even after its receipt or an undo. Unrelated panes stay usable.
+function noteInputDuringClose(){
+  const watch=pendingTerminalClose?.inputWatch;
+  if(!watch||watch.changed||owner!==pendingTerminalClose.owner||input.disabled)return;
+  watch.changed=true;
+  if(status.textContent===watch.status)status.textContent='Close cancelled because terminal input changed.';
+  terminalCloseReview.refresh();
+}
 function closeReviewCurrent(target){
-  if(owner!==target.owner||epoch!==target.epoch||activeSshView!==target.viewId||document.hidden||terminalPanel.hidden)return false;
+  if(target.inputWatch?.changed||owner!==target.owner||epoch!==target.epoch||activeSshView!==target.viewId||document.hidden||terminalPanel.hidden)return false;
   if(target.workspace){
     const current=workspaceCloseSelection(target.workspace.mode);
     return !!current&&!changingTab&&!recovery&&!settingSplit&&!localTabInputPending()&&!ime.isComposing()&&
@@ -3458,6 +3469,7 @@ async function closeWorkspaceGroups(mode){
     confirm:selection.groups.length===1?'Close tab':'Close tabs',
   }};
   let prepared,result,paused;
+  if(active)here.inputWatch={status:status.textContent};
   pendingTerminalClose=here;renderLocalTabs();
   try{
     const targets=selection.bindings.map(workspaceCloseTarget);
@@ -3479,7 +3491,7 @@ async function closeWorkspaceGroups(mode){
     }
     result=acceptWorkspaceCloseResult(await invoke('commit_workspace_group_close',{token:prepared.token,confirmed}),prepared.targets);
   }catch(error){
-    if(owner===here.owner)status.textContent=`Close workspace tabs: ${String(error?.message??error)}`;
+    if(owner===here.owner&&!here.inputWatch?.changed)status.textContent=`Close workspace tabs: ${String(error?.message??error)}`;
   }finally{
     if(!result&&typeof prepared?.token==='string')await invoke('cancel_workspace_group_close',{token:prepared.token}).catch(()=>{});
     const closed=active&&result?.closed.some(target=>sameWorkspaceCloseTarget(target,workspaceCloseTarget(active)));
@@ -3548,6 +3560,7 @@ async function closeMarkedTabs(){
     title:'Close marked panes with running work?',confirm:'Close marked panes',
   }};
   let resolved,preparation,result,paused;
+  if(target.owners.includes(owner))target.inputWatch={status:status.textContent};
   pendingTerminalClose=target;
   renderLocalTabs();
   try{
@@ -3565,7 +3578,7 @@ async function closeMarkedTabs(){
     }
     result=acceptMarkedCloseResult(await invoke('commit_close_local_panes',{token:preparation.token,confirmed}),resolved);
   }catch(error){
-    if(owner===target.owner)status.textContent=`Close marked panes: ${String(error?.message??error)}`;
+    if(owner===target.owner&&!target.inputWatch?.changed)status.textContent=`Close marked panes: ${String(error?.message??error)}`;
   }finally{
     if(!result&&typeof preparation?.token==='string')await invoke('cancel_close_local_panes',{token:preparation.token}).catch(()=>{});
     const activeClosed=result?.closed.some(attachment=>sameCloseOwner(attachment,target.owner));
@@ -3675,6 +3688,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   // jsh's interactive line editor consumes the physical Enter byte.
   const enter=localShellKinds.get(owner?.session)==='jsh'?'\r':'\n';
   const bytes=new TextEncoder().encode(input.value+enter);if(bytes.length>4096){status.textContent='Input exceeds 4096-byte bound';return;}
+  noteInputDuringClose();
   paneIntent.cancel();
   send.disabled=input.disabled=quickCloseTab.disabled=true;
   const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
@@ -4314,7 +4328,10 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   // in order, but must not cancel the pending switch as if it were text.
   const advisoryKey=command==='key_event_shell'&&advisoryTerminalKey(payload.event);
   if(!advisoryKey)paneIntent.cancel();
-  if(!mouse&&!advisoryKey)inlineHistory.reset();
+  if(!mouse&&!advisoryKey){
+    if(pendingTerminalClose)noteInputDuringClose();
+    inlineHistory.reset();
+  }
   if (mouse && (!canReportMouse(owner) || queue.pending >= (payload.report.kind === 'release' ? 128 : 126))) return;
   // A fast keyup can arrive before its press is acknowledged. Reserve
   // release slots separately. Only plain trusted physical typing on the
