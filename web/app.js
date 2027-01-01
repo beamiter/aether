@@ -1870,7 +1870,7 @@ function withReviewedInput(attachment,deliver){
   const queue=keyQueue;
   if(queue.pending>(queue.advisoryKeys??0))return Promise.reject(Error('Wait for the pending shell input and review the selection again.'));
   paneIntent.cancel();inlineHistory.reset();
-  queue.pending++;
+  beginQueuedInput(queue);
   const result=queue.chain.then(async()=>{
     const reason=commandBatchInputProblem(attachment);
     if(reason||!ownsInput(attachment,queue))throw Error(reason||'The selected terminal changed.');
@@ -4170,6 +4170,14 @@ function canReportMouse(attachment) {
 function ownsInput(attachment,queue){
   return changingTab===null&&attachment!==null&&owner===attachment&&keyQueue===queue;
 }
+function beginQueuedInput(queue){
+  // A key release can still be pending after the last frame enabled Close.
+  // Keep the toolbar in sync without repainting the roster on every key.
+  if(++queue.pending===1&&!quickCloseTab.disabled){
+    queue.restoreQuickClose=true;
+    quickCloseTab.disabled=true;
+  }
+}
 function finishQueuedInput(queue){
   if(queue.pending)return;
   // A frame can render while a key receipt is in flight. Once the queue
@@ -4178,7 +4186,13 @@ function finishQueuedInput(queue){
     queue.refreshTabs=false;
     renderSshTabs();
     renderWorkspaceGroupActions();
+  }else if(queue.restoreQuickClose){
+    // Changes to the active group, its pins or the roster take the path above.
+    // Restore the prior state even during preedit. Cancelling an IME candidate
+    // need not produce another frame. Close still validates at activation.
+    quickCloseTab.disabled=lineInputPending();
   }
+  queue.restoreQuickClose=false;
   commandPalette.refreshAvailability();
   paneIntent.settle(queue);
 }
@@ -4323,7 +4337,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   if(!mouse&&!advisoryKey){promptPan=null;terminalCursor.noteInput();}
   if(typed)queue[typingBudget]=typingPending+1;
   if(release)queue.releases=releases+1;
-  const current=epoch,attachment=owner;queue.pending++;
+  const current=epoch,attachment=owner;beginQueuedInput(queue);
   const focus=queue.codexFocus;
   const stroke=queueStroke(queue,plain?physical:null);
   noteStroke(queue,stroke,typed,release);

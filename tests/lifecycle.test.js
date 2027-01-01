@@ -3895,6 +3895,55 @@ for (const cancel of [null,'new input','focus change','input failure']) {
  });
 }
 
+for(const outcome of ['success','failure','close','switch','IME cancellation'])test('Close and pane drag wait for the last Enter receipt through '+outcome,async()=>{
+ const release=deferred(),log=[];
+ let drag,epoch=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return ++epoch;
+  if(name==='prepare_workspace_group_close')log.push('close');
+  if(name==='key_event_shell'){
+   log.push(args.event.phase);
+   return args.event.phase==='release'?release.promise:true;
+  }
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{installPaneDrag(_document,options){drag=options;return {cancel(){}};}});
+ await h.click('#open');
+ const close=h.el('#terminal-close-tab'),canvas=h.el('canvas');
+ assert.equal(close.disabled,false);
+ const before=drag.capture(1,'pane');
+ assert.ok(before);
+ const key={key:'Enter',code:'Enter',target:canvas,currentTarget:canvas,preventDefault(){}};
+ canvas.handlers.keydown(key);
+ assert.equal(close.disabled,true);
+ await tick();
+ assert.equal(close.disabled,false);
+ canvas.handlers.keyup(key);
+ await tick();
+ assert.equal(close.disabled,true,'a release can follow the final frame');
+ assert.equal(drag.capture(1,'pane'),null);
+ assert.equal(drag.valid(before),false);
+ await h.click('#workspace-group-close');
+ assert.deepEqual(log,['press','release']);
+ if(outcome==='close'||outcome==='switch')await h.click('#close');
+ if(outcome==='switch'){
+  await h.click('#open');
+  await h.click('#workspace-group-pin');
+ }
+ if(outcome==='IME cancellation')h.el('#ime-input').handlers.compositionstart({});
+ if(outcome==='failure')release.reject(Error('lost receipt'));
+ else release.resolve(true);
+ await tick();
+ if(outcome==='IME cancellation'){
+  assert.equal(drag.capture(1,'pane'),null);
+  h.el('#ime-input').handlers.compositionend({data:''});
+  await tick();
+  assert.ok(drag.capture(1,'pane'));
+ }
+ assert.equal(close.disabled,outcome==='close'||outcome==='switch');
+ if(outcome==='success')assert.ok(drag.capture(1,'pane'));
+ if(outcome==='failure')assert.equal(h.el('#input').disabled,true);
+});
+
 async function modifierReceiptHarness(controlReceipt){
   const own=(epoch,generation)=>({session:String(epoch).repeat(32),epoch,generation});
   const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));

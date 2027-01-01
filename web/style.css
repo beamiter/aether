@@ -112,6 +112,8 @@ button:hover:enabled {
 }
 button:active:enabled {transform: translateY(.5px);}
 button:disabled {opacity: .44; cursor: default;}
+/* Disable Close immediately, but avoid flashing its icon for short key receipts. */
+#terminal-close-tab:disabled {transition: opacity 0s linear 150ms;}
 
 :focus-visible {
   outline: 2px solid var(--accent);
@@ -2102,6 +2104,8 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #terminal-chat-transcript > #command-blocks {flex: 1 1 auto;}
 #terminal-chat-transcript > #command-blocks > #command-block-panel {flex: 1 1 auto;}
 #focus-peer-pane, .focus-preview-pane, .pane-heading {
+  /* A late directory label is prepended to the pane. Keep the drag handle still. */
+  order: -1;
   align-self: flex-start;
   margin: 6px 8px 2px;
   padding: 3px 9px;
