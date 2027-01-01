@@ -76,13 +76,14 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   const input = bindFilterInput(query, filterEntries, controls);
   const createName = el('name');
   const creationControls = [createName, el('mkdir'), el('new-file')];
+  const destinationControls = [...creationControls, el('path'), el('go-button')];
   const createInput = bindEntryName(createName, creationControls.slice(1), controls);
   const held = createHeldKeys();
   const previewSearch = installSnapshotSearch(document, {held, onExit: backFromSnapshot});
   const navigationByView = new Map();
   const navigationControls = new Set([
-    ...['back', 'forward', 'home', 'parent', 'refresh', 'next', 'enter', 'go-button', 'path', 'rename', 'delete'].map(el),
-    ...creationControls,
+    ...['back', 'forward', 'home', 'parent', 'refresh', 'next', 'enter', 'rename', 'delete'].map(el),
+    ...destinationControls,
   ]);
   const names = () => Array.from(entries.selectedOptions, option => option.value);
 
@@ -357,6 +358,9 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   function syncTerminalDirectory(force) {
     const terminal = getTerminal();
     if (!terminal || busy || adding || edit) return;
+    // A poll disables these controls. Don't split a draft across two
+    // folders or lose focus while tabbing to its submit button.
+    if (!force && destinationControls.includes(document.activeElement)) return;
     // Passive follow serializes native actions, while the current page can
     // still be filtered and selected locally during the directory lookup.
     syncingDirectory = force ? 'manual' : 'follow';

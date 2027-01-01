@@ -107,6 +107,52 @@ test('passive terminal follow keeps the current Files page available for filteri
   assert.equal(filter.disabled, false);
 });
 
+test('terminal follow waits for path and creation edits, then drops the old draft on a project change', async t => {
+  const {document, get} = filesDocument();
+  const actions = [], pending = Promise.withResolvers();
+  let scheduled;
+  t.mock.method(globalThis, 'setTimeout', callback => { scheduled = callback; return 0; });
+  const tick = () => {
+    const callback = scheduled;
+    scheduled = null;
+    return callback();
+  };
+  installSshFiles(document, async (_, {action}) => {
+    actions.push(action);
+    if (action.operation === 'inspect') return page();
+    return action.force ? {kind: 'terminal_directory_unchanged'} : pending.promise;
+  }, {getTerminal: () => ({owner: 'terminal', location: 'local'})});
+  await settle();
+  get('follow-terminal').checked = true;
+  get('follow-terminal').fire('change');
+  get('path').value = '/work/draft';
+  get('name').value = 'draft.txt';
+  get('name').fire('input');
+  for (const id of ['path', 'go-button', 'name', 'mkdir', 'new-file']) {
+    get(id).focus();
+    const polling = tick();
+    assert.equal(actions.length, 1, id);
+    assert.equal(get(id).disabled, false, id);
+    await polling;
+  }
+  assert.equal(get('path').value, '/work/draft');
+  assert.equal(get('name').value, 'draft.txt');
+  get('filter').focus();
+  const moving = tick();
+  assert.equal(actions.at(-1).force, false);
+  assert.equal(get('name').disabled, true);
+  pending.resolve(page({...local, view: 'next', root: '/next'}));
+  await moving;
+  assert.equal(get('path').value, '/next');
+  assert.equal(get('name').value, '');
+  get('new-directory').fire('submit', {preventDefault() {}});
+  get('new-file').fire('click');
+  get('path').focus();
+  await get('terminal-directory').click();
+  assert.equal(actions.at(-1).force, true);
+  assert.deepEqual(actions.map(action => action.operation), ['inspect', 'terminal_directory', 'terminal_directory']);
+});
+
 const local = {view: 'L', host: 'Local', root: '/work'};
 const remote = {view: 'R', host: 'build', root: '/remote'};
 const rows = [
