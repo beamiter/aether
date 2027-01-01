@@ -142,16 +142,19 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   async function drain() {
     if (running) return;
     running = true;
+    let serial, configuring;
     try {
       while (configurePending || pending) {
+        serial = version;
+        configuring = configurePending;
         stopTimer();
-        if (configurePending) {
+        if (configuring) {
           configurePending = false;
           await invoke('organism_event', {request:{action:'configure'}});
           continue;
         }
         pending = false;
-        const owner = target, serial = version, gesture = intent, action = gesture?.action || 'observe';
+        const owner = target, gesture = intent, action = gesture?.action || 'observe';
         intent = null;
         const request = owner ? {owner, action, reduced:reduced(), room:requestRoom(),
           input:inputPending, engaged:now() - lastInput < 60_000,
@@ -166,6 +169,13 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
           expandAt === null ? Infinity : expandAt - now()));
       }
     } catch {
+      // Retry configuration before observing the latest owner. An old
+      // rejection must not postpone a queued pause, disable or switch.
+      if (configuring) configurePending = true;
+      if (serial !== version) {
+        queueMicrotask(drain);
+        return;
+      }
       hide();
       if (inspector.open) text(find('reply'), 'Companion unavailable.');
       if (settings) schedule(3000);

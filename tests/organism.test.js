@@ -81,7 +81,7 @@ async function companion(t, expanded = true) {
     return nodes.get(selector);
   }
   const list = find('#command-block-list');
-  const state = {owner:{epoch:1}, busy:false, selected:false, reports:[], focuses:0, saves:0};
+  const state = {calls:[],owner:{epoch:1}, busy:false, selected:false, reports:[], focuses:0, saves:0};
   const document = {
     defaultView:win, querySelector:find, querySelectorAll:()=>[], hasFocus:()=>true,
     getSelection:()=>({isCollapsed:!state.selected}),
@@ -98,6 +98,8 @@ async function companion(t, expanded = true) {
     },
     async invoke(name,{request}) {
       assert.equal(name,'organism_event');
+      state.calls.push([request.action,request.owner?.epoch??null]);
+      if (request.action === 'configure' && state.configureHold) await state.configureHold;
       if (request.action === 'configure' || !request.owner) return null;
       requests.push(request);
       const pose = 'frame '+requests.length;
@@ -118,6 +120,86 @@ async function companion(t, expanded = true) {
   return {full:find('#organism-full'),compact:find('#organism-compact'),requests,fire,flush,tick,state,list,find,
     document,organism,watchers,status:organism.status,panelVisible,selectionChanged:organism.selectionChanged};
 }
+
+test('an interrupted old observation drains only the final visibility and settings change',async t=>{
+  for (const end of ['hidden','returned','disabled','updated']) await t.test(end,async t=>{
+    const {state,organism,document,full,compact,fire,flush,tick} = await companion(t);
+    const delayed = Promise.withResolvers();
+    state.hold = delayed.promise;
+    fire('selectionchange');
+    state.calls.length = 0;
+    for (let i=0; i<20; i++) {
+      document.hidden = !document.hidden;
+      fire('visibilitychange');
+    }
+    if (end==='hidden') {
+      document.hidden = true;
+      fire('visibilitychange');
+    } else if (end==='disabled') organism.configure({enabled:false});
+    else if (end==='updated') {
+      organism.configure({enabled:true,expanded:true,care:true});
+      organism.configure({enabled:true,expanded:false,care:true});
+    } else {
+      state.owner = {epoch:2};
+      organism.updateOwner();
+    }
+    assert.deepEqual(state.calls,[],'requests stay serialized');
+    state.hold = null;
+    delayed.reject(new Error('old observation interrupted'));
+    await flush();
+    const expected = {
+      hidden:[['observe',null]],returned:[['observe',2]],
+      disabled:[['configure',null],['observe',null]],updated:[['configure',null],['observe',1]],
+    }[end];
+    assert.deepEqual(state.calls,expected);
+    assert.equal(!full.hidden,end==='returned');
+    assert.equal(!compact.hidden,end==='updated');
+    await tick(3100);
+    assert.deepEqual(state.calls,expected,'the old request never schedules a second retry');
+  });
+});
+
+test('a failed configuration still applies before observing the new owner',async t=>{
+  const {state,organism,full,compact,flush} = await companion(t);
+  const delayed = Promise.withResolvers();
+  state.configureHold = delayed.promise;
+  organism.configure({enabled:true,expanded:false,care:false});
+  state.calls.length = 0;
+  state.owner = {epoch:2};
+  organism.updateOwner();
+  state.configureHold = null;
+  delayed.reject(new Error('configuration interrupted'));
+  await flush();
+  assert.deepEqual(state.calls,[['configure',null],['observe',2]]);
+  assert(full.hidden && !compact.hidden);
+});
+
+for (const action of ['observe','configure']) test(`a current ${action} failure keeps the normal retry delay`,async t=>{
+  const {state,organism,fire,full,compact,tick,flush} = await companion(t);
+  const delayed = Promise.withResolvers();
+  if (action==='configure') {
+    state.configureHold = delayed.promise;
+    organism.configure({enabled:true,expanded:true,care:true});
+  } else {
+    state.hold = delayed.promise;
+    fire('selectionchange');
+  }
+  state.calls.length = 0;
+  delayed.reject(new Error('interrupted'));
+  await flush();
+  assert(full.hidden && compact.hidden);
+  await tick(2999);
+  assert.deepEqual(state.calls,[]);
+  await tick(1);
+  const retry = [action,action==='configure' ? null : 1];
+  assert.deepEqual(state.calls,[retry]);
+  state.hold = state.configureHold = null;
+  await tick(3000);
+  const expected = [retry,retry];
+  if (action==='configure') expected.push(['observe',1]);
+  assert.deepEqual(state.calls,expected);
+  assert(!full.hidden && compact.hidden);
+});
 
 test('a queued hover cannot swallow a click or delay opening the inspector',async t=>{
   const {state,full,fire,flush,organism,requests,find} = await companion(t);
