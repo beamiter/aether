@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {applyTheme,contrast,readable,renderThemePreview,themeProperties} from '../web/theme.js';
 
 const ansi=Array.from({length:16},(_,i)=>[200+i,190+i,180+i]);
@@ -24,6 +25,21 @@ test('light controls, labels, code and status text stay legible without rewritin
   assert.deepEqual(light,original);
   assert.equal(contrast([0,0,0],[255,255,255]),21);
   assert.deepEqual(readable([177,210,222],[[6,7,8]]),[177,210,222]);
+});
+
+test('settings update foreground and surface together and keep the sample cursor visible',()=>{
+  const css=readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+  const dialog=css.match(/#appearance\s*\{([^}]+)\}/)?.[1];
+  assert.match(dialog,/color:\s*var\(--ui-text\)/);
+  const properties=css.match(/#appearance\s+:is\(button,\s*input,\s*select\)\s*\{[^}]*transition-property:\s*([^;]+);/)?.[1];
+  assert.deepEqual(properties?.split(/,\s*/),['border-color','box-shadow','transform']);
+  const reduced=css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced,/#appearance,\s*#appearance \*\s*\{[^}]*transition-duration:\s*0s\s*!important/);
+  const sample=css.match(/#appearance-sample,\s*#theme-editor-sample\s*\{([^}]+)\}/)?.[1];
+  assert.match(sample,/white-space:\s*normal;/);
+  assert.match(sample,/overflow-wrap:\s*anywhere;/);
+  const wrapping=css.match(/#appearance-sample\s*\{([^}]+)\}/)?.[1];
+  assert.match(wrapping,/text-wrap:\s*balance;/);
 });
 
 test('opposite terminal and panel tones stay distinct and a bad theme cannot partially replace the last one',()=>{
