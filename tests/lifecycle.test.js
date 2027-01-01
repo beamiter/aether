@@ -5504,6 +5504,64 @@ test('switching the active grid preserves each shell viewport and restores it af
  assert.deepEqual(position(),[0,109]);
 });
 
+for(const prefix of ['workspace-group','local-tab'])test(prefix+' rename only returns to the shell after closing the menu',async()=>{
+ const {h}=await workspaceNavigation();
+ const menu=h.el('#pane-menu'),form=h.el('#'+prefix+'-rename'),focus=[];
+ const title={value:'',focus(){focus.push('title');}};
+ form.elements={title};
+ menu.querySelector=()=>({focus(){focus.push('summary');}});
+ h.el('#ime-input').focus=()=>focus.push('terminal');
+ menu.open=true;
+ h.click('#'+prefix+'-rename-open');
+ title.value='draft';
+ const escape={key:'Escape',code:'Escape',target:title,preventDefault(){this.defaultPrevented=true;}};
+ for(const extra of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true}]){
+  const event={...escape,...extra};
+  menu.handlers.keydown(event);
+  assert.equal(menu.open,true);
+  assert.equal(!!event.defaultPrevented,!!(extra.defaultPrevented||extra.repeat));
+ }
+ menu.handlers.keydown({...escape});
+ assert.equal(menu.open,false);
+ assert.deepEqual(focus,['title','summary']);
+ assert.equal(title.value,'draft');
+ const repeat={...escape,repeat:true,target:h.el('#ime-input')};
+ h.keydown(repeat);
+ assert.equal(repeat.defaultPrevented,true);
+ h.keyup(repeat);
+ menu.open=true;
+ title.value='bad\u200dname';
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(menu.open,true);
+ assert.equal(form.hidden,false);
+ assert.deepEqual(focus,['title','summary']);
+ title.value='Logs';
+ form.handlers.submit({preventDefault(){}});
+ assert.equal(menu.open,false);
+ assert.equal(form.hidden,true);
+ menu.open=true;
+ h.click('#'+prefix+'-rename-open');
+ assert.equal(title.value,'Logs');
+ title.value='discard';
+ h.click('#'+prefix+'-rename-cancel');
+ assert.equal(menu.open,false);
+ assert.equal(form.hidden,true);
+ assert.deepEqual(focus,['title','summary','terminal','title','terminal']);
+});
+
+test('closing or detaching a local pane clears its open rename field',async()=>{
+ for(const action of ['#close','#detach']){
+  const {h}=await workspaceNavigation();
+  const form=h.el('#local-tab-rename');
+  form.elements={title:{value:'',focus(){}}};
+  h.click('#local-tab-rename-open');
+  form.elements.title.value='private draft';
+  await h.click(action);
+  assert.equal(form.hidden,true,action);
+  assert.equal(form.elements.title.value,'',action);
+ }
+});
+
 test('a new jsh tab dismisses only the launching pane menu after a confirmed switch',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const owner={session:'b'.repeat(32),epoch:2,generation:2};
@@ -5519,11 +5577,16 @@ test('a new jsh tab dismisses only the launching pane menu after a confirmed swi
   await h.click('#open');
   const menu=h.el('#pane-menu');
   menu.open=true;menu.handlers.toggle();
+  const form=h.el('#local-tab-rename');
+  form.elements={title:{value:'',focus(){}}};
+  h.click('#local-tab-rename-open');
+  form.elements.title.value='draft';
   h.focus('#new-jsh-tab');
   h.el('#ime-input').focus=()=>focused.push('terminal');
   h.el('#retry-local-tab').focus=()=>focused.push('retry');
   const pending=h.click('#new-jsh-tab');
   assert.equal(menu.open,true);
+  assert.equal(form.elements.title.value,'draft');
   h.focus(outcome==='elsewhere'?'#terminal-filter':'body');
   if(outcome==='reopened'){
    menu.open=false;menu.handlers.toggle();
@@ -5534,11 +5597,14 @@ test('a new jsh tab dismisses only the launching pane menu after a confirmed swi
   await pending;
   if(outcome==='retry'){
    assert.equal(menu.open,true);
+   assert.equal(form.elements.title.value,'draft');
    assert.deepEqual(focused,['retry']);
    h.focus('#retry-local-tab');
    await h.click('#retry-local-tab');
   }
   assert.equal(menu.open,!['confirmed','retry'].includes(outcome),outcome);
+  assert.equal(form.hidden,outcome!=='refused',outcome);
+  assert.equal(form.elements.title.value,outcome==='refused'?'draft':'',outcome);
   assert.deepEqual(focused,outcome==='retry'?['retry','terminal']:outcome==='confirmed'?['terminal']:[],outcome);
  }
 });

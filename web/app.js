@@ -94,6 +94,7 @@ const localTools=document.querySelector('#local-shells'),showLocal=document.quer
 const tabs=document.querySelector('#local-tabs'),tabList=document.querySelector('#local-tab-list'),newTab=document.querySelector('#new-local-tab'),retryTab=document.querySelector('#retry-local-tab');
 const groupTabs=document.querySelector('#workspace-group-tabs'),groupTabList=document.querySelector('#workspace-group-tab-list');
 const groupActions=document.querySelector('#workspace-group-actions'),groupRename=document.querySelector('#workspace-group-rename');
+const tabRename=document.querySelector('#local-tab-rename');
 const paneMenu=document.querySelector('#pane-menu'),quickPin=document.querySelector('#quick-pin');
 let paneMenuRevision=0;
 const quickCloseTab=document.querySelector('#terminal-close-tab');
@@ -1433,6 +1434,12 @@ function renderLocalTabs(focusActive=false) {
   newTab.disabled=newJshTab.disabled=!canLaunchLocalTab();
   newIntegrated.disabled=owner?newJshTab.disabled:openIntegrated.disabled;
   document.querySelector('#local-tab-actions').hidden=tabs.hidden;
+  // Keep a draft during an unconfirmed switch, never in another pane's menu.
+  if(tabRename.dataset.epoch&&(!owner||sshSession!==null||tabRename.dataset.epoch!==String(epoch))){
+    tabRename.hidden=true;
+    tabRename.elements.title.value='';
+    delete tabRename.dataset.epoch;
+  }
   retryTab.hidden=!changingTab||changingTab.busy||restoringLocalLayout;
   if(tabs.hidden){
     for(const tab of localTabButtons){
@@ -2717,7 +2724,11 @@ function moveLocalTab(direction){
   localTabEpochs.clear();for(const value of ordered)localTabEpochs.add(value);
   recordLocalLayout();renderLocalTabs(true);
 }
-const tabRename=document.querySelector('#local-tab-rename');
+function finishPaneRename(form){
+  form.hidden=true;
+  paneMenu.open=false;
+  focusTerminal();
+}
 document.querySelector('#local-tab-rename-open').addEventListener('click',()=>{
   if(!canEditLocalTab()||privatePane(epoch))return;
   tabRename.hidden=false;tabRename.elements.title.value=localTabMetadata.get(epoch)?.title??'';
@@ -2728,9 +2739,9 @@ tabRename.addEventListener('submit',event=>{
   if(tabRename.dataset.epoch!==String(epoch)||!canEditLocalTab()||privatePane(epoch))return;
   const title=tabRename.elements.title.value.trim();
   if(/[\p{Cc}\p{Cf}]/u.test(title))return;
-  updateLocalTabMetadata({title});tabRename.hidden=true;focusTerminal();
+  updateLocalTabMetadata({title});finishPaneRename(tabRename);
 });
-document.querySelector('#local-tab-rename-cancel').addEventListener('click',()=>{tabRename.hidden=true;focusTerminal();});
+document.querySelector('#local-tab-rename-cancel').addEventListener('click',()=>finishPaneRename(tabRename));
 document.querySelector('#local-tab-pin').addEventListener('click',()=>updateLocalTabMetadata({pinned:!localTabMetadata.get(epoch)?.pinned}));
 document.querySelector('#local-tab-mark').addEventListener('click',()=>updateLocalTabMetadata({marked:!localTabMetadata.get(epoch)?.marked}));
 document.querySelector('#local-tab-left').addEventListener('click',()=>moveLocalTab(-1));
@@ -5349,8 +5360,10 @@ document.addEventListener('pointerdown',event=>{
   if(paneMenu.open&&!paneMenu.contains(event.target))paneMenu.open=false;
 });
 paneMenu.addEventListener('keydown',event=>{
-  if(event.key!=='Escape'||!paneMenu.open)return;
+  if(event.key!=='Escape'||!paneMenu.open||event.defaultPrevented||event.isComposing||event.keyCode===229)return;
   event.preventDefault();
+  if(event.repeat)return;
+  holdKey(event);
   paneMenu.open=false;
   paneMenu.querySelector('summary').focus();
 });
@@ -5367,9 +5380,9 @@ groupRename.addEventListener('submit',event=>{
   if(!canEditWorkspaceGroup()||groupRename.dataset.groupId!==displayedPaneGroup||privateGroup(paneGroups.snapshot(displayedPaneGroup)))return;
   const title=groupRename.elements.title.value.trim();
   if(!validPaneGroupMetadata(title?{title}:{}))return;
-  changeWorkspaceGroup({title:title||undefined});groupRename.hidden=true;focusTerminal();
+  changeWorkspaceGroup({title:title||undefined});finishPaneRename(groupRename);
 });
-document.querySelector('#workspace-group-rename-cancel').addEventListener('click',()=>{groupRename.hidden=true;focusTerminal();});
+document.querySelector('#workspace-group-rename-cancel').addEventListener('click',()=>finishPaneRename(groupRename));
 document.querySelector('#workspace-group-duplicate').addEventListener('click',()=>{
   if(!canEditWorkspaceGroup()||!canLaunchLocalTab())return;
   const {title,privateTitle}=paneGroups.snapshot(displayedPaneGroup).metadata;
