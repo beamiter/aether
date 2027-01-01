@@ -1516,6 +1516,58 @@ test('source Find and Go to ignore held preedit keys across GTK resets and modif
  assert.equal(el('#preview-goto-line').value,'2');
 });
 
+test('source zoom and wrap follow the visible character after a manual scroll, not a stale jump',async()=>{
+ const text='a🧪b\nsecond';
+ const {doc,el,body,go}=await sourceNavigation(text);
+ const scroll=el('#preview-body-scroll'),frame=el('#preview-code-frame');
+ Object.assign(scroll,{clientHeight:200,scrollTop:0,scrollHeight:3000});
+ Object.assign(frame,{clientWidth:300,clientLeft:0,scrollLeft:0,scrollWidth:900});
+ const node={nodeType:3,length:text.length,substringData:(at,n)=>text.slice(at,at+n)};
+ body.contains=n=>n===node;
+ const positions=[];
+ let samples=0;
+ doc.caretRangeFromPoint=()=>{
+  samples++;
+  return {startContainer:node,startOffset:2,
+   setStart(n,at){assert.equal(n,node);this.startOffset=at;},
+   setEnd(n,end){assert.equal(n,node);assert.equal(text.slice(this.startOffset,end),'🧪');},
+   getBoundingClientRect(){return {...positions.shift(),height:16};}};
+ };
+ const zoom=()=>el('#preview-font-inc').handlers.click();
+ zoom();
+ body.markBounds={top:300,bottom:316};
+ go('2');zoom();
+ assert.equal(samples,0,'the top and explicit jumps need no hit test');
+
+ scroll.scrollTop=600; // The scroll event may still be queued.
+ positions.push({top:15,left:16},{top:215,left:22});
+ zoom();
+ assert.equal(scroll.scrollTop,800);
+ positions.push({top:15,left:16},{top:-385,left:516,right:524});
+ el('#preview-wrap-toggle').handlers.click();
+ assert.deepEqual([scroll.scrollTop,frame.scrollLeft],[400,500]);
+ assert.equal(samples,2);
+ doc.defaultView={getSelection:()=>({isCollapsed:false,anchorNode:node})};
+ zoom();
+ assert.equal(samples,2,'leave an active text selection alone');
+});
+
+test('an unwrapped single line keeps the visible column when zooming at the top',async()=>{
+ const {doc,el,body}=await sourceNavigation('x'.repeat(33000));
+ const scroll=el('#preview-body-scroll'),frame=el('#preview-code-frame');
+ Object.assign(scroll,{clientHeight:200,scrollTop:0});
+ Object.assign(frame,{clientWidth:300,clientLeft:0,scrollLeft:900});
+ body.getBoundingClientRect=()=>({top:14,left:-850});
+ body.contains=node=>node===body;
+ doc.caretRangeFromPoint=(x,y)=>{
+  assert.deepEqual([x,y],[16,30]);
+  const positions=[16,76];
+  return {startContainer:body,getBoundingClientRect:()=>({top:25,height:16,left:positions.shift()})};
+ };
+ el('#preview-font-inc').handlers.click();
+ assert.deepEqual([scroll.scrollTop,frame.scrollLeft],[0,960]);
+});
+
 test('source reflow keeps the active mark visible until a manual scroll or a new snapshot',async()=>{
  let resize;
  const view={addEventListener(){},ResizeObserver:class {

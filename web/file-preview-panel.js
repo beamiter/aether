@@ -91,12 +91,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  fontDecBtn?.addEventListener?.('click',()=>{
   previewFontSize = Math.max(MIN_FONT_SIZE, Math.round((previewFontSize - 1) * 10) / 10);
   saveStoredFontSize(previewFontSize);
-  applyPreviewFontSize();
+  changeSourceLayout(applyPreviewFontSize);
  });
  fontIncBtn?.addEventListener?.('click',()=>{
   previewFontSize = Math.min(MAX_FONT_SIZE, Math.round((previewFontSize + 1) * 10) / 10);
   saveStoredFontSize(previewFontSize);
-  applyPreviewFontSize();
+  changeSourceLayout(applyPreviewFontSize);
  });
 
  function setInlineError(message){
@@ -129,6 +129,44 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(backBtn)backBtn.disabled=!back;
   if(forwardBtn)forwardBtn.disabled=!forward;
  }
+ function visibleCaret(top,height){
+  const rect=body.getBoundingClientRect();
+  const left=Math.max(rect.left,codeFrame.getBoundingClientRect().left);
+  const caret=document.caretRangeFromPoint?.(left+16,Math.max(rect.top,top)+Math.min(16,height/2));
+  return caret&&body.contains(caret.startContainer)?caret:null;
+ }
+ // Zoom and wrap leave the source nodes in place. Measure one visible
+ // character only for these actions, without scanning text on scroll.
+ function changeSourceLayout(change){
+  releaseOnScroll();
+  if(!source||formatted||currentReveal||!document.caretRangeFromPoint)return change();
+  const scroller=activeScroller();
+  if((!scroller.scrollTop&&!codeFrame?.scrollLeft)||!codeFrame?.clientWidth)return change();
+  const selection=document.defaultView?.getSelection?.();
+  if(selection&&!selection.isCollapsed&&(body.contains(selection.anchorNode)||body.contains(selection.focusNode)))return change();
+  const caret=visibleCaret(scroller.getBoundingClientRect().top,scroller.clientHeight);
+  if(!caret)return change();
+  // A collapsed caret can have zero height or sit at the previous wrap.
+  const {startContainer:node,startOffset:at}=caret;
+  if(node.nodeType===3&&at<node.length){
+   const start=at&&node.substringData(at-1,2).codePointAt(0)>0xffff?at-1:at;
+   if(start!==at)caret.setStart(node,start);
+   caret.setEnd(node,start+(node.substringData(start,2).codePointAt(0)>0xffff?2:1));
+  }
+  const before=caret.getBoundingClientRect();
+  change();
+  if(!before.height)return;
+  const after=caret.getBoundingClientRect();
+  if(!after.height)return;
+  scroller.scrollTop+=Math.round(after.top-before.top);
+  if(!wrapEnabled){
+   const left=codeFrame.getBoundingClientRect().left+codeFrame.clientLeft;
+   if(before.left>=left&&before.left<left+codeFrame.clientWidth&&
+      (codeFrame.scrollLeft||after.right+previewFontSize>left+codeFrame.clientWidth)){
+    codeFrame.scrollLeft+=Math.round(after.left-before.left);
+   }
+  }
+ }
  // A drawer resize, font change or wrap toggle in a different file can
  // move the same text by many screens. Save a text offset, never DOM nodes.
  function readingPoint(scroller){
@@ -142,9 +180,8 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   // After a manual scroll the old mark no longer represents the reader's
   // position. Hit-test just inside the text padding, even without a gutter.
   if(!scroller.scrollTop)return;
-  const left=Math.max(body.getBoundingClientRect().left,codeFrame.getBoundingClientRect().left);
-  const caret=document.caretRangeFromPoint?.(left+16,top+Math.min(16,layout.height/2));
-  if(!caret||!body.contains(caret.startContainer))return;
+  const caret=visibleCaret(top,layout.height);
+  if(!caret)return;
   const dy=caret.getBoundingClientRect().top-top;
   const prefix=document.createRange();
   prefix.selectNodeContents(body);
@@ -490,9 +527,11 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  }
  wrapToggle?.addEventListener?.('click',()=>{
   if(wrapToggle.disabled)return;
-  preferWrap = !preferWrap;
-  updateWrap();
-  updateGutter();
+  changeSourceLayout(()=>{
+   preferWrap = !preferWrap;
+   updateWrap();
+   updateGutter();
+  });
  });
 
  function updateMeta(item, admitted){
