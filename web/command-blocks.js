@@ -504,8 +504,9 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
   }
 
-  function canBrowseBlocks(){
-    return !!owner&&getOwner()===owner&&!controls.hidden&&!panel.hidden&&!request&&!bookmarkOperation&&!recordExport;
+  function canBrowseBlocks(allowRead=false){
+    return !!owner&&getOwner()===owner&&!controls.hidden&&!panel.hidden&&
+      (!request||allowRead&&request.readOnly)&&!bookmarkOperation&&!recordExport;
   }
 
   function filterTarget(){
@@ -946,8 +947,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
   }
 
-  function rememberCommandBlock(record,{preserveRange=false,searchHit=false}={}){
-    if(!canBrowseBlocks()||!visibleNavigationRows().some(row=>sameRecord(row,record))||!searchCard(record))return false;
+  function rememberCommandBlock(record,{preserveRange=false,searchHit=false,allowRead=false}={}){
+    if(!canBrowseBlocks(allowRead)||!visibleNavigationRows().some(row=>sameRecord(row,record))||!searchCard(record))return false;
     resizePosition=null;
     const sameHitRecord=searchHit&&sameRecord(navigationAnchors.get(owner.session),record);
     const identity={sequence:record.sequence,revision:record.revision};
@@ -1049,6 +1050,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   function navigateCommandBlocks(action){
     if(!owner||getOwner()!==owner||controls.hidden)return;
+    if(action==='toggle-bookmark'&&!canBrowseBlocks())return;
     if(request||bookmarkOperation||panel.hidden){openFromCommand('navigate',action);return;}
     runNavigation(action);
   }
@@ -1760,7 +1762,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     summary.addEventListener('click',event=>{
       if(event?.target?.closest?.('.command-block-row-actions'))return;
       const row=visibleNavigationRows().find(item=>sameRecord(item,block));
-      if(!row)return;
+      if(!row||getOwner()!==attachment||searchCard(row)!==card)return;
       if(event?.shiftKey&&selectNavigationRange(row)){event.preventDefault();return;}
       if(chat&&event?.ctrlKey&&rememberCommandBlock(row)){
         event.preventDefault();
@@ -1770,8 +1772,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
         return;
       }
       if(chat&&card.open&&event?.detail>=1)event.preventDefault();
+      if(request&&(event?.shiftKey||event?.ctrlKey||event?.altKey||event?.metaKey))return;
       if(chat&&selectedRecords.size)selectNavigationRecords([]);
-      rememberCommandBlock(row);
+      // Keep the clicked revision only while retained. Supersede older
+      // navigation even if rebuilding both cards moves focus to the body.
+      const picked=rememberCommandBlock(row,{allowRead:true});
+      if(picked&&pendingCommandAction?.action==='navigate')pendingCommandAction=null;
     });
     summary.addEventListener('keydown',event=>{
       if(event?.target?.closest?.('.command-block-row-actions'))return;
@@ -2037,7 +2043,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(!attachment||panel.hidden||request||bookmarkOperation)return;
     if(action&&(action==='undo-clear'?undoClear.disabled:clearBlocks.disabled))return;
     const previousDesired=desiredSequence;
-    const reading={};
+    const reading={readOnly:!action};
     request=reading;
     refresh.disabled=true;
     let loaded=false;

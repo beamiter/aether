@@ -1474,6 +1474,63 @@ test('navigation follows exact visible records, wraps bookmarks and extends sele
   control('bookmarked').click();control('select-all').click();assert.deepEqual(checked(),[false,false,false,true]);
 });
 
+test('a click during a refresh retargets bookmarks only if that exact revision survives',async()=>{
+  const [first,clicked]=[23,18].map((n,i)=>({...block,sequence:String(n),revision:String(i+1).repeat(64)}));
+  for(const reply of ['same','changed','removed','both rebuilt']){
+    const writes=[];
+    const {blocks,get,document,reads,focused}=loadingCommandSearch({bookmark:async(...args)=>writes.push(args)});
+    blocks.setChatPresentation(true,true,'23','unified');
+    reads[0].resolve({...snapshot,blocks:[first,clicked]});await new Promise(setImmediate);
+    const list=get('#command-block-list');
+    list.getBoundingClientRect=()=>({top:0});
+    for(const [i,card] of list.children.entries())card.getBoundingClientRect=()=>({top:i*100,bottom:i*100+100});
+    const summary=row=>list.children.find(card=>card.dataset.sequence===row.sequence).querySelector('summary');
+    const click=node=>{node.focus();node.events.click({detail:1,preventDefault(){}});};
+    click(summary(first));
+    const loading=get('#command-block-refresh').click();
+    blocks.navigateCommandBlocks('previous');
+    click(summary(clicked));
+    assert.equal(summary(first).attributes['aria-current'],undefined);
+    assert.equal(summary(clicked).attributes['aria-current'],'true');
+    assert.equal(blocks.hasCurrentCommandBlock(),false,'actions remain disabled during the read');
+    blocks.navigateCommandBlocks('toggle-bookmark');
+    const replaced=reply==='both rebuilt';
+    if(replaced){
+      summary(first).isConnected=false;
+      document.body=get('body');document.body.focus();
+    }
+    const refreshed=replaced?{...first,revision:'8'.repeat(64)}:first;
+    const retained=reply==='removed'?[]:[reply==='same'?clicked:{...clicked,revision:'9'.repeat(64)}];
+    reads[1].resolve({...snapshot,blocks:[refreshed,...retained]});await loading;
+    assert.match(get('#command-block-status').textContent,/Showing completed commands/);
+    assert.deepEqual(writes,[],'a disabled shortcut cannot run later');
+    assert.equal(blocks.hasCurrentCommandBlock(),reply==='same',reply);
+    if(reply==='same')assert.equal(focused(),summary(clicked));
+    blocks.navigateCommandBlocks('toggle-bookmark');await new Promise(setImmediate);
+    assert.deepEqual(writes,reply==='same'?[[owner,{sequence:clicked.sequence,revision:clicked.revision},true]]:[],reply);
+  }
+});
+
+test('modifier clicks during a read leave the selection and subsequent Find focus intact',async()=>{
+  const rows=[7,6,5].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64)}));
+  const {blocks,get,reads,focused}=loadingCommandSearch();
+  blocks.setChatPresentation(true,true,'7','block');
+  const data={...snapshot,blocks:rows};
+  reads[0].resolve(data);await new Promise(setImmediate);
+  const summaries=get('#command-block-list').children.map(card=>card.querySelector('summary'));
+  const checked=()=>get('#command-record-export-options').children.filter(label=>label.children[0].checked).length;
+  summaries[0].events.click({ctrlKey:true,preventDefault(){}});
+  summaries[1].events.click({shiftKey:true,preventDefault(){}});
+  assert.equal(checked(),2);
+  const loading=get('#command-block-refresh').click();
+  summaries[2].events.click({ctrlKey:true,preventDefault(){}});
+  summaries[2].events.click({shiftKey:true,preventDefault(){}});
+  const find=get('#history-find-query');find.focus();
+  reads[1].resolve(data);await loading;
+  assert.equal(focused(),find);
+  assert.equal(checked(),2);
+});
+
 test('native read fencing prevents pending navigation crossing owners with overlapping sequences',async()=>{
   const {get,document}=commandBlockDom();
   const other={...owner,session:'b'.repeat(32)};
