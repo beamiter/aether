@@ -438,7 +438,13 @@ def exercise_local_files(driver, owned, remote, choose, status_contains, *, wayl
     wait(lambda: driver.execute("return document.activeElement.id === 'files-delete-description'"),
          "Tab did not reach the list of selected entries")
     assert driver.execute("return document.querySelector('#files-delete-description').textContent").splitlines()[-1] == '"same.md"'
-    driver.keys("\ue008", "\ue004")
+    if wayland_env is not None:
+        # WebKitWebDriver can send two Unidentified keydowns for Shift+Tab
+        # on Wayland. Send the chord through this fixture's private seat.
+        subprocess.run(["wtype", "-M", "shift", "-k", "Tab", "-m", "shift"],
+                       env=wayland_env, check=True, timeout=7)
+    else:
+        driver.keys("\ue008", "\ue004")
     wait(lambda: driver.execute("return document.activeElement.id === 'files-delete-cancel'"),
          "Shift+Tab did not return to Cancel")
     driver.keys("\ue007")

@@ -2015,6 +2015,19 @@ def exercise_layout(driver):
     NATIVE["drag_pane_divider"](driver, "#sidebar-resize", 4)
     wait_for(lambda: width(sidebar) > original + 16, "drag did not widen the sidebar")
     preferred = width(sidebar)
+    # A pointer drag preserves keyboard focus on the separator. Crossing
+    # the drawer threshold must keep that control available until dismissed.
+    resize(600, 540)
+    check(driver, """
+        document.querySelector('#terminal-stage').classList.contains('sidebar-drawer') &&
+        document.activeElement.id === 'sidebar-resize'
+    """, "the sidebar separator lost focus on entering drawer mode")
+    assert width(sidebar) == preferred, "the focused drawer lost the selected width"
+    driver.click("#terminal-tab")
+    wait_for(lambda: width(sidebar) == 0, "return to the terminal did not dismiss the focused drawer")
+    resize(1080, 720)
+    wait_for(lambda: width(sidebar) == preferred, "the desktop sidebar lost its width after dismissal")
+    check(driver, "document.activeElement.id === 'ime-input'", "the terminal did not regain keyboard focus")
     resize(600, 540)
     wait_for(lambda: width(sidebar) == 0, "narrow sidebar did not collapse")
     pane = width("#active-pane")
