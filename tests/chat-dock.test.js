@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {installChatDock} from '../web/chat-dock.js';
 import {registerWorkspaceView, notifyWorkspaceChange} from '../web/workspace-views.js';
 
-function harness() {
+function harness({overlay=false,holdKey} = {}) {
   const nodes = new Map(), state = {id:'first'};
   function get(id) {
     if (nodes.has(id)) return nodes.get(id);
@@ -52,9 +52,12 @@ function harness() {
   };
   const noop = () => {};
   const dock = installChatDock(document,{
-    read:noop, write:noop, requestFit:noop, refresh:noop, focusWorkspace:noop, closeCenter:noop,
+    read:noop, write:noop, requestFit:noop, refresh:noop, focusWorkspace:() => get('ime-input').focus(), holdKey, closeCenter:noop,
     showCenter:() => thread.clientHeight = 100,
-    layout:{dismissDrawer:noop, endChatResize:noop, layout:() => thread.clientHeight = mounted() ? 100 : 0},
+    layout:{dismissDrawer:noop, endChatResize:noop, chatOverlay:() => overlay, layout() {
+      get('api-dock').hidden = !mounted();
+      thread.clientHeight = mounted() ? 100 : 0;
+    }},
   });
   dock.show();
   thread.scrollTop = 226;
@@ -147,4 +150,34 @@ test('a search at the bottom stays there only while the same message is last', (
   thread.scrollHeight = 450;
   dock.show();
   assert.equal(thread.scrollTop,226);
+});
+
+test('hiding Chat reserves only the dismissal key when focus returns to the workspace', () => {
+  for (const overlay of [false,true]) {
+    const held = [];
+    const {dock,get,state} = harness({overlay,holdKey:event=>held.push(event.code)});
+    const hide = get('chat-hide');
+    hide.closest = () => null;
+    const press = (key,code,extra) => {
+      const event = {type:'keydown',key,code,target:hide,preventDefault(){this.defaultPrevented=true;},...extra};
+      get('api-dock').dispatchEvent(event);
+      return event;
+    };
+    press('Enter','Enter',{target:get('chat-draft')});
+    press(' ','Space');
+    press('Escape','Escape',{target:{closest:()=>get('chat-find-query')}});
+    for (const code of ['Enter','NumpadEnter','Escape']) {
+      const key = code==='Escape'?'Escape':'Enter';
+      for (const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true}])
+        press(key,code,guard);
+      assert.deepEqual(held,[]);
+      assert.equal(dock.visible(),true);
+      const first = press(key,code);
+      if (key==='Enter' && !first.defaultPrevented) hide.click();
+      assert.deepEqual(held.splice(0),[code]);
+      assert.equal(state.focus,'ime-input');
+      assert.equal(dock.visible(),key==='Escape' && !overlay);
+      dock.show();
+    }
+  }
 });

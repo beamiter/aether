@@ -1,3 +1,4 @@
+import {holdReviewKey} from './shortcut-settings.js';
 import {workspaceView} from './workspace-views.js';
 
 const preference = 'aether.chat-placement';
@@ -10,7 +11,7 @@ export function useChatDock(mode, width) {
 // Move the same native-backed editor only on an explicit layout change.
 // Resizing, input composition, hiding a tool or showing the inspector must
 // never create a second draft controller or acquire a second API lease.
-export function installChatDock(document, {read,write,requestFit,focusWorkspace,layout,closeCenter,showCenter,refresh,newChat}) {
+export function installChatDock(document, {read,write,requestFit,focusWorkspace,layout,closeCenter,showCenter,refresh,newChat,holdKey}) {
   const get = id => document.getElementById(id);
   const dock = get('api-dock'), content = get('terminal-content');
   const section = get('workspace-api'), marker = get('chat-already-docked');
@@ -148,10 +149,12 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
     if (layout.chatOverlay() && event.target.closest?.('#terminal-panes,.terminal-toolbar,#workspace-group-tabs')) hide(false);
   },true);
   dock.addEventListener('keydown',event => {
+    if (event.key === 'Enter' && event.target === get('chat-hide')) holdReviewKey(event,holdKey);
     if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing ||
         event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey ||
         event.target.closest('input, select, dialog, [contenteditable]')) return;
     event.preventDefault();
+    holdKey?.(event);
     if (layout.chatOverlay()) hide();
     else focusWorkspace();
   });
