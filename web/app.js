@@ -6368,7 +6368,7 @@ const commandPalette=installTerminalShell(document,{
 // Let the control activate once, then keep the held press out of the new session.
 document.addEventListener('keydown',event=>{
   if(event.key==='Enter'&&!event.getModifierState?.('AltGraph')&&event.target?.matches?.(
-    '.terminal-toolbar button, #pane-menu form input, #workspace-new [data-new], #sidebar-terminals button, '+
+    '.terminal-toolbar button, .return-to-terminal, #pane-menu form input, #workspace-new [data-new], #sidebar-terminals button, '+
     '#open-integrated, #open-second-local, #startup-welcome-new'
   ))holdReviewKey(event,holdKey);
 });

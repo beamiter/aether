@@ -4064,6 +4064,29 @@ test('holding Enter to launch a tab does not send repeats or an orphan release t
  assert.deepEqual(log.slice(2),[['Enter','press',3],['Enter','release',3]]);
 });
 
+test('Back to terminal keeps a held Return out of the existing shell draft',async()=>{
+ const {h,down,up,event,log}=await modifierReceiptHarness(()=>true);
+ const back=h.el('.return-to-terminal');
+ back.matches=selector=>selector.includes('.return-to-terminal');
+ for(const code of ['Enter','NumpadEnter']){
+  log.length=0;
+  h.focus('.return-to-terminal');
+  const first=event('Enter',code,{target:back,shiftKey:true});
+  h.keydown(first);
+  assert.ok(!first.defaultPrevented,'keep the native button activation');
+  h.focus('#ime-input');
+  down(event('Enter',code,{shiftKey:true,repeat:true}));
+  h.keyup(event('Shift','ShiftLeft'));
+  down(event('Enter',code,{repeat:false}));
+  up(event('Enter',code));
+  await tick();
+  assert.deepEqual(log,[]);
+  down(event('Enter',code));up(event('Enter',code));
+  await tick();
+  assert.deepEqual(log,[['Enter','press',2],['Enter','release',2]]);
+ }
+});
+
 test('native session actions only hold their own Enter press',()=>{
  const h=harness(async()=>null);
  const button=h.el('#open');
