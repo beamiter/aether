@@ -89,7 +89,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   let kindBeforeCodex = null;
   let projectOptions = null;
   let operation = null, busy = false, selection = null, timer = null, ready = false, lastSync = 0;
-  let items = [], filtering = false, afterResults = null, opening = null;
+  let items = [], filtering = false, loadFailed = false, afterResults = null, opening = null;
   const entries = new Map();
   const nameDrafts = new Map();
   let entryNumber = 0;
@@ -229,7 +229,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   }
 
   function render() {
-    filtering = false;
+    filtering = loadFailed = false;
     const focused = document.activeElement;
     const previouslyFocused = items.find(({item}) => item.contains(focused));
     const previousOffset = list.scrollTop;
@@ -336,12 +336,15 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     } catch (error) {
       if (operation || !visible()) return;
       cancelChoice();
+      loadFailed = true;
       page = null;
       items = [];
+      if (list.contains(document.activeElement)) query.focus();
       list.replaceChildren();
       get('library-pages').hidden = true;
       get('library-running').textContent = get('library-attention').textContent = '';
-      status.textContent = String(error?.message ?? error).slice(0,320) || 'Refresh the conversation list.';
+      const message = String(error?.message ?? error).slice(0,320);
+      status.textContent = [message,'Press Enter in search to refresh the list.'].filter(Boolean).join(' · ');
     } finally {
       busy = false;
       updateButtons();
@@ -381,6 +384,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     } else {
       win.clearTimeout(timer);
       cancelChoice();
+      loadFailed = false;
       timer = operation = page = null;
       items = [];
       entries.clear();
@@ -395,6 +399,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
 
   function filter(delay = 0, start = 0) {
     cancelChoice();
+    loadFailed = false;
     filtering = true;
     offset = start;
     list.scrollTop = 0;
@@ -431,7 +436,11 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   library.addEventListener('focusin',flushDiscovery);
   toggle.addEventListener('click', () => setVisible(library.hidden,true));
   enabled.addEventListener('change', () => setVisible(enabled.checked,true));
-  refresh.addEventListener('click', () => setVisible(true));
+  refresh.addEventListener('click', () => {
+    const focused = document.activeElement === refresh;
+    setVisible(true);
+    if (focused) query.focus();
+  });
   for (const field of [project,archive]) field.addEventListener('change', () => filter());
   kind.addEventListener('change',() => { kindBeforeCodex = null; filter(); });
   function setCodexScope(on) {
@@ -482,6 +491,12 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       event.preventDefault();
       if (event.repeat) return;
       const value = query.value, openFirst = event.key === 'Enter';
+      // Retrying a failed list must not replay a mutation or open the
+      // first conversation, even if Enter arrives twice before recovery.
+      if (loadFailed && openFirst) {
+        if (!busy && !operation) schedule({operation:'refresh'});
+        return;
+      }
       const select = () => {
         if (document.activeElement !== query || value !== query.value) return;
         if (openFirst) {

@@ -408,6 +408,48 @@ test('search Enter during sync keeps the displayed match only while search retai
   }
 });
 
+test('failed sidebar sync returns a lost row to search and retry never opens a replacement',async () => {
+  const h = sidebar();
+  await h.calls[0].reply(page([row('target')]));
+  h.entry().focus();
+  h.document.emit('aether-workspace-attention-changed');
+  h.entry().click();
+  h.calls[1].reject(Error('List unavailable'));
+  await tick();
+  assert.ok(h.document.activeElement === h.search);
+  assert.match(h.get('library-status').textContent,/List unavailable.*Enter/);
+  h.key('Enter');
+  h.key('Enter');
+  assert.equal(h.calls.length,3);
+  assert.equal(h.calls[2].action.operation,'refresh');
+  await h.calls[2].reply(page([row('other')],2));
+  assert.deepEqual(h.opens,[]);
+  assert.ok(h.document.activeElement === h.search);
+  h.key('ArrowDown');
+  assert.ok(h.document.activeElement === h.entry());
+});
+
+test('failed sync respects other focus and keyboard refresh keeps search usable',async () => {
+  const h = sidebar(), refresh = h.get('library-refresh'), outside = h.get('outside');
+  await h.calls[0].reply(page([row('old')]));
+  h.more().focus();
+  h.document.emit('aether-workspace-catalog-changed');
+  h.flush();
+  outside.focus();
+  h.calls[1].reject(Error('List unavailable'));
+  await tick();
+  assert.ok(h.document.activeElement === outside);
+  refresh.focus();
+  refresh.click();
+  assert.ok(h.document.activeElement === h.search);
+  h.input('new');
+  h.key('Enter');
+  await h.calls[2].reply(page([row('other')],2));
+  assert.deepEqual(h.opens,[]);
+  await h.calls[3].reply(page([row('new')],2));
+  assert.deepEqual(h.opens,[{kind:'Api',id:'jterm:api:new',generation:2}]);
+});
+
 test('a sync during a click preserves exact CLI identity, duplicate labels and source privacy',async () => {
   const h = sidebar();
   const source = home => row('',{kind:'Cli',provider:'Codex',id:'jterm:cli:v1:'+JSON.stringify(['Codex','host',home,'same-id'])});
