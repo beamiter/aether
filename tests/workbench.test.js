@@ -1244,7 +1244,7 @@ test('Settings keeps the parent form and return button in place while opening ch
 test('the Terminal and tool toggles keep their physical Enter press out of the restored prompt', () => {
   const {document,get} = fixture(), held = createHeldKeys();
   mountWorkbench(document,get,{holdKey:held.hold});
-  for (const id of ['terminal-tab','workspace-chat-open','rail-notebook','rail-files','rail-vim']) {
+  for (const id of ['terminal-tab','terminal-sidebar-toggle','workspace-chat-open','rail-notebook','rail-files','rail-vim']) {
     for (const code of ['Enter','NumpadEnter']) {
       const key = {key:'Enter',code};
       const press = extra => get(id).emit('keydown',{...key,...extra});

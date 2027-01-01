@@ -363,7 +363,7 @@ export function installWorkbench(document, options) {
   get('center-back').addEventListener('click',() => closeCenter());
   get('center-all').addEventListener('click',() => showTool('all'));
   // A rail toggle or Back can return focus to the PTY on the first Enter.
-  for (const button of [tab,get('center-back'),...Object.keys(rail).map(get)]) {
+  for (const button of [tab,get('terminal-sidebar-toggle'),get('center-back'),...Object.keys(rail).map(get)]) {
     button?.addEventListener('keydown',event => {
       if (event.key === 'Enter') holdReviewKey(event,options.holdKey);
     });
