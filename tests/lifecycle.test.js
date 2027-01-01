@@ -2618,6 +2618,36 @@ test('a missing image resource requests a fresh graphics snapshot on the same PT
  assert.equal(received.length,2);assert.equal(h.el('#input').disabled,false);
 });
 
+test('the new tab subscription preserves the pressed Split label until the layout changes',async()=>{
+ const a={session:'a'.repeat(32),epoch:1,generation:1},b={session:'b'.repeat(32),epoch:2,generation:2};
+ const frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const subscribe=deferred();
+ let subscribing=false;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return a;
+  if(name==='activate_local_tab')return {Ok:{owner:b,input_allowed:true,
+   frame:channelSnapshot({...frame,session:b.session,epoch:b.epoch})}};
+  if(name==='subscribe_local_shell'&&args.owner.epoch===b.epoch){
+   subscribing=true;
+   return subscribe.promise;
+  }
+  return null;
+ },undefined,undefined,()=>{},{},testChannel());
+ await h.click('#open');
+ const opening=h.click('#new-local-tab');await tick();
+ const button=h.el('#split-local'),writes=[];
+ assert.ok(subscribing);
+ assert.equal(button.disabled,false);
+ assert.equal(button.textContent,'Split');
+ let label=button.textContent;
+ Object.defineProperty(button,'textContent',{get:()=>label,set:value=>{writes.push(value);label=value;}});
+ subscribe.resolve(null);await opening;await tick();
+ assert.deepEqual(writes,[]);
+ await h.click('#split-local');
+ assert.deepEqual(writes,['Single pane']);
+ assert.equal(h.el('#terminal-panes').dataset.split,'right');
+});
+
 test('split observations paint the inactive shell and cannot claim live input',async()=>{
  const a={session:'a'.repeat(32),epoch:1,generation:1},b={session:'b'.repeat(32),epoch:2,generation:2};
  const returned={...a,generation:3},c={session:'c'.repeat(32),epoch:3,generation:4};

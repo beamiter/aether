@@ -1245,8 +1245,12 @@ function renderSplit(){
   splitToggle.disabled=!owner||sshSession!==null&&!isMixedTree()||!!changingTab||!!recovery||restoringLocalLayout||settingSplit;
   for(const id of ['#split-focused-columns','#split-focused-rows'])document.querySelector(id).disabled=splitToggle.disabled;
   renderTriple(splitToggle.disabled);
-  splitToggle.setAttribute('aria-pressed',String(!!target||tripleIsVisible()||nestedIsVisible()));
-  splitToggle.textContent=(target||tripleIsVisible()||nestedIsVisible())?'Single pane':'Split';
+  const splitVisible=!!target||tripleIsVisible()||nestedIsVisible();
+  splitToggle.setAttribute('aria-pressed',String(splitVisible));
+  // A subscription can finish between press and release. WebKit drops
+  // the click if the text node under the pointer is replaced mid-press.
+  const splitLabel=splitVisible?'Single pane':'Split';
+  if(splitToggle.textContent!==splitLabel)splitToggle.textContent=splitLabel;
   const first=splitEpochs[0]===epoch;
   panes.dataset.split=target?(splitAxis==='vertical'?(first?'top':'bottom'):(first?'left':'right')):'';
   peerPane.hidden=!target;
