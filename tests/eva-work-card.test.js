@@ -848,6 +848,47 @@ test('start current project is a separate exact-scope action without navigation'
   assert.deepEqual(actions.slice(1), [{operation: 'start_project_conversation', scope_revision: 4}]);
 });
 
+test('a watch arriving above the memory form keeps the visible edit or pressed button in place', async () => {
+  for (const mode of ['editing', 'pressed', 'scrolled away', 'other focus', 'native anchor']) {
+    const {card, document, setView} = fixture();
+    await card.open();
+    const get = document.getElementById, root = get('eva-card'), list = get('eva-attention-items');
+    const form = get('eva-memory-edit'), field = get('eva-memory-value'), button = document.createElement('button');
+    get('eva-attention').open = true;
+    form.querySelector = selector => selector === 'button:active' && mode === 'pressed' ? button : null;
+    form.contains = node => node === field || node === button;
+    root.scrollTop = mode === 'scrolled away' ? 0 : 400;
+    root.getBoundingClientRect = () => ({top:50, bottom:500});
+    let reads = 0;
+    field.getBoundingClientRect = button.getBoundingClientRect = () => {
+      reads++;
+      const top = 700 + list.children.length * 120 - root.scrollTop;
+      return {top, bottom:top + 40};
+    };
+    if (mode === 'native anchor') list.replaceChildren = (...items) => {
+      root.scrollTop += (items.length - list.children.length) * 120;
+      list.children = items;
+    };
+    const focus = mode === 'pressed' || mode === 'other focus' ? get('eva-memory-confidence') : field;
+    focus.focus();
+    field.value = 'Review this note';
+    field.selectionStart = 3;
+    field.selectionEnd = 11;
+    setView({...initialView, goals:[{id:'watch', text:'Watching this task'}]});
+    await card.act({operation:'snapshot'});
+    assert.equal(root.scrollTop, mode === 'scrolled away' ? 0 : mode === 'other focus' ? 400 : 520, mode);
+    assert.equal(document.activeElement, focus);
+    assert.deepEqual([field.value,field.selectionStart,field.selectionEnd], ['Review this note',3,11]);
+    const previous = reads;
+    await card.act({operation:'snapshot'});
+    assert.equal(reads, previous, 'unchanged attention lists need no new measurements');
+    setView(initialView);
+    await card.act({operation:'snapshot'});
+    assert.equal(root.scrollTop, mode === 'scrolled away' ? 0 : 400, mode);
+    card.close();
+  }
+});
+
 test('confidence changes retain their scope and require a separate exact approval', async () => {
   const {card, document, actions, setView} = fixture();
   const get = id => document.getElementById(id);

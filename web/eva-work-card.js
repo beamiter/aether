@@ -304,12 +304,31 @@ export function installEvaWorkCard(document, {
     for (const row of replyRows.values()) row.edit.disabled = !editReady;
   }
 
+  // An arriving watch can move the memory editor between pointerdown and
+  // click. Preserve the visible control without touching focus or selection.
+  function memoryAnchor() {
+    if (document.hidden || document.hasFocus?.() === false || !byId('eva-attention').open) return;
+    const form = byId('eva-memory-edit'), focused = document.activeElement;
+    const field = form.querySelector('button:active') ?? focused;
+    if (!form.contains(field)) return;
+    const panel = root.getBoundingClientRect(), before = field.getBoundingClientRect();
+    if (before.bottom <= panel.top || before.top >= panel.bottom) return;
+    const offset = before.top - panel.top;
+    return () => {
+      if (document.activeElement !== focused) return;
+      const shift = field.getBoundingClientRect().top - root.getBoundingClientRect().top - offset;
+      if (Math.abs(shift) >= 1) root.scrollTop += shift;
+    };
+  }
+
   function patchList(id, records, renderItem, after) {
     const target = byId(id);
     const signature = JSON.stringify(records);
     if (signatures.get(id) === signature) return;
     signatures.set(id, signature);
+    const restore = id === 'eva-attention-items' ? memoryAnchor() : null;
     target.replaceChildren(...records.map(renderItem));
+    restore?.();
     after?.();
   }
 
