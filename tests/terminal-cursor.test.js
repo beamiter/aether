@@ -11,6 +11,17 @@ test('cursor coordinates use equal-width digits to keep Diagnostics controls sti
  assert.match(rule,/font-variant-numeric:\s*tabular-nums;/);
 });
 
+test('idle cursor blink keeps inverted glyphs legible and honors reduced motion',()=>{
+ const css=readFileSync(new URL('../web/style.css',import.meta.url),'utf8');
+ const idle='#terminal-cursor[data-focused="true"][data-idle="true"]';
+ const occupied='#terminal-cursor[data-idle="true"]:has(> .terminal-cursor-glyph:not([hidden]))';
+ const rule=(selector,sheet=css)=>sheet.split(selector+' {')[1]?.split('}')[0]??'';
+ assert.match(rule(idle),/animation:\s*aether-cursor-blink\b/);
+ assert.match(rule(occupied),/animation:\s*none;/);
+ const reduced=css.split('@media (prefers-reduced-motion: reduce)').slice(1);
+ assert.ok(reduced.some(section=>/animation:\s*none;/.test(rule(idle,section))));
+});
+
 function fixture(defaultView){
  let work=0,left=10,scale=1,fail=false;const fontEvents=new Map(),canvasEvents=new Map(),parent={};
  const document={defaultView,documentElement:{lang:'en',dir:'ltr'},fonts:{status:'loaded',addEventListener(name,fn){fontEvents.set(name,fn);}}};
@@ -238,13 +249,14 @@ test('focused block cursor fills solid with inverted glyph, turns hollow on blur
  assert.equal(layer.dataset.filled,'true');
  assert.equal(props.get('--cursor-color'),'#9ac6ff');
  assert.equal(children.length,1);
+ assert.equal(children[0].className,'terminal-cursor-glyph');
  assert.equal(children[0].hidden,false);
  assert.equal(glyphDraws.at(-1).text,'A');
  assert.equal(glyphDraws.at(-1).fillStyle,'#173859');
  assert.equal(layer.dataset.idle,undefined);
  assert.equal(timers.size,1);
 
- // Firing the idle timer enables smooth blink.
+ // The idle timer marks the cursor idle even when its glyph prevents fading.
  const [timerEntry]=[...timers.values()];
  timers.clear();
  timerEntry.fn();
@@ -274,6 +286,13 @@ test('focused block cursor fills solid with inverted glyph, turns hollow on blur
  assert.equal(layer.dataset.filled,'true');
  assert.equal(layer.style.backgroundColor,'#9ac6ff');
  assert.equal(timers.size,1);
+
+ // Reusing the glyph canvas must not suppress idle blink for other shapes.
+ let revision=2;
+ for(const cursor_shape of ['block','beam','block','underline']){
+  cursor.paint({...initial,revision:++revision,cursor_shape});
+  assert.equal(children[0].hidden,cursor_shape!=='block');
+ }
 
  // Contrast helper picks readable ink even when cursor and background match.
  assert.equal(contrastCursorInk('#9ac6ff','#173859'),'#173859');

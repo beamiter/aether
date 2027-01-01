@@ -1636,6 +1636,10 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 #terminal-cursor[data-focused="true"][data-idle="true"] {
   animation: aether-cursor-blink 1.15s step-end infinite;
 }
+/* Fading inverted text into the original glyph makes it disappear. */
+#terminal-cursor[data-idle="true"]:has(> .terminal-cursor-glyph:not([hidden])) {
+  animation: none;
+}
 .terminal-cursor-glyph {
   position: absolute;
   left: -1px;
