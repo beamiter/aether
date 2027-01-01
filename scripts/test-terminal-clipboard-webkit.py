@@ -315,6 +315,13 @@ def run(args):
             import base64, json, os, select, sys, termios, time, tty
             from pathlib import Path
 
+            # The driver treats the destination's existence as completion.
+            # Publish in the same directory only after closing the writer.
+            def publish(path, value):
+                pending = Path(path + ".pending")
+                pending.write_text(value)
+                pending.replace(path)
+
             op, payload, done = sys.argv[1:]
             if op in ("query", "waitquery"):
                 if op == "waitquery":
@@ -340,9 +347,9 @@ def run(args):
                                 break
                             response.extend(chunk)
                     if len(response) <= wire_limit and response.endswith(terminators):
-                        Path(done).write_text(response.hex())
+                        publish(done, response.hex())
                     else:
-                        Path(done + ".error").write_text(
+                        publish(done + ".error",
                             f"OSC52 response incomplete or oversized after {len(response)} bytes"
                         )
                 finally:
@@ -352,7 +359,7 @@ def run(args):
                     while not Path(payload + ".go").exists():
                         time.sleep(0.01)
                 os.write(1, b"\x1b]52;c;" + base64.b64encode(Path(payload).read_bytes()) + b"\x07")
-                Path(done).write_text("done")
+                publish(done, "done")
             os.write(1, ("\r\nOSC_RESULT_" + Path(done).name + "\r\n").encode())
         """).lstrip()
         )
@@ -503,6 +510,12 @@ def run(args):
             )
             return identities[-1]
 
+        def wait_emitter(done, message):
+            error = Path(str(done) + ".error")
+            wait(lambda: done.exists() or error.exists(), message)
+            if error.exists():
+                raise AssertionError(error.read_text())
+
         def emit(data, operation="set"):
             nonlocal counter
             if args.backend == "wayland":
@@ -522,10 +535,7 @@ def run(args):
                 + shlex.quote(str(done))
             )
             if operation not in ("wait", "waitquery"):
-                error = Path(str(done) + ".error")
-                wait(lambda: done.exists() or error.exists(), "OSC52 emitter not finished")
-                if error.exists():
-                    raise AssertionError(error.read_text())
+                wait_emitter(done, "OSC52 emitter not finished")
                 wait(
                     lambda: ("OSC_RESULT_" + done.name) in snapshot(),
                     "terminal did not parse the OSC52 boundary",
@@ -627,8 +637,8 @@ int main(int argc, char **argv) {
                 driver.execute("document.hasFocus=()=>true;")
                 focus("OSC52 Other")
             release.touch()
-            wait(done.exists, "retired deferred read did not finish")
-            require(bytes.fromhex(done.read_text()) == b"\x1b]52;c;\x1b\\", "deferred clipboard callback disclosed retired content")
+            wait_emitter(done, "retired deferred read did not finish")
+            require_read_response(done, b"", "deferred-parked" if parked else "deferred-blur")
             driver.execute("delete document.hasFocus;")
             focus("Aether")
             if parked:
@@ -687,10 +697,7 @@ int main(int argc, char **argv) {
                 clipboard() == approved, "oversized clipboard text reached provider"
             )
             _, query = emit(b"", operation="query")
-            require(
-                bytes.fromhex(query.read_text()) == b"\x1b]52;c;\x1b\\",
-                "OSC52 GET disclosed clipboard content",
-            )
+            require_read_response(query, b"", "default-denied")
             permissions(False, True)
             read_text = "clipboard read 中文\r\nsecond line".encode()
             set_clipboard(read_text)
@@ -713,7 +720,7 @@ int main(int argc, char **argv) {
             for invalid in [b"x" * (maximum_read_bytes + 1), b"invalid\xffUTF8"]:
                 set_clipboard(invalid)
                 _, refusal = emit(b"", operation="query")
-                require(bytes.fromhex(refusal.read_text()) == b"\x1b]52;c;\x1b\\", "invalid clipboard selection was disclosed")
+                require_read_response(refusal, b"", "invalid-selection")
             permissions(True, False)
             set_clipboard(approved)
             other = spawn(
@@ -735,8 +742,8 @@ int main(int argc, char **argv) {
             driver.execute("document.hasFocus=()=>true;")
             focus("OSC52 Other")
             Path(str(payload) + ".go").touch()
-            wait(read_blur.exists, "unfocused read did not finish")
-            require(bytes.fromhex(read_blur.read_text()) == b"\x1b]52;c;\x1b\\", "native blur disclosed clipboard")
+            wait_emitter(read_blur, "unfocused read did not finish")
+            require_read_response(read_blur, b"", "native-blur")
             driver.execute("delete document.hasFocus;")
             focus("Aether")
             permissions(True, False)
@@ -794,8 +801,8 @@ int main(int argc, char **argv) {
             select_shell(second["epoch"])
             wait(lambda: state()["current_tab"] == second["epoch"] and state()["writable"], "read target did not park")
             Path(str(payload) + ".go").touch()
-            wait(parked_read.exists, "parked read did not finish")
-            require(bytes.fromhex(parked_read.read_text()) == b"\x1b]52;c;\x1b\\", "parked owner disclosed clipboard")
+            wait_emitter(parked_read, "parked read did not finish")
+            require_read_response(parked_read, b"", "parked")
             select_shell(first["epoch"])
             wait(lambda: state()["current_tab"] == first["epoch"] and state()["writable"], "read owner did not return")
             permissions(True, False)
