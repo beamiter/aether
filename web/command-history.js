@@ -784,11 +784,15 @@ export function installCommandHistory(document, {context, invoke, copy, insert, 
       if (!event.repeat && (key !== 'd' || active.cwd)) changeFilter(key);
       return;
     }
-    // Repeated native cancel events may not be cancelable in Chromium.
-    // Consume Escape here so one press only closes the innermost layer.
-    if (!event.ctrlKey && key === 'escape' && (active.preview || help.open)) {
+    // Some search controls always consume Escape and others cancel the
+    // dialog immediately. Unwind one layer per press on every platform.
+    if (!event.ctrlKey && key === 'escape' && (active.preview || help.open || event.target === query)) {
       event.preventDefault();
-      if (!event.repeat) dismissLayer();
+      if (active.preview || help.open) dismissLayer();
+      else if (query.value) {
+        query.value = '';
+        changeFilter();
+      } else close(true);
       return;
     }
     if (active.inserting) return;

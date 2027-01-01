@@ -59,6 +59,7 @@ export function launchReview(p) {
 export function installRemoteHosts(document, invoke, {connect, files, manual, holdKey}) {
   const get = key => document.querySelector('#remote-host-' + key);
   const dialog = document.querySelector('#remote-hosts');
+  const settings = document.querySelector('#appearance');
   const list = get('list'), search = get('search'), kind = get('kind'), form = get('form'), status = get('status');
   const call = (operation, fields = {}) => invoke('remote_hosts', {action:{operation, ...fields}});
   const value = key => get(key).value.trim();
@@ -238,6 +239,12 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
     clear();
     dialog.close();
   }
+  // Only an accepted handoff leaves Settings. Cancelling a review or
+  // failing to open a tab must leave the underlying edits intact.
+  function leaveSettings() {
+    close();
+    if (settings.open) settings.close();
+  }
   function reload(index) {
     return perform(async active => {
       message('Loading remote hosts…');
@@ -255,8 +262,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
   }
   function open({forFiles = false, index} = {}) {
     if (safeMode || !invoke || dialog.open) return;
-    const settings = document.querySelector('#appearance');
-    if (settings.open) settings.close();
+    if (settings.open) document.querySelector('#settings-hosts').focus({preventScroll:true});
     // A native dialog.close() can be followed by a new open before its
     // close event runs. Never reuse an earlier picker or pending request.
     clear();
@@ -270,7 +276,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
     return reload(index);
   }
   function launch(row) {
-    connect(row, {index:row.index, revision:library.revision}, close);
+    connect(row, {index:row.index, revision:library.revision}, leaveSettings);
   }
   function resolve(row, forFiles, reviewed = false) {
     return perform(async active => {
@@ -284,7 +290,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
           JSON.stringify(target.profile) !== JSON.stringify(row.profile)) {
         throw Error('Remote host changed. Reload the list and choose the host again.');
       }
-      if (forFiles) files(target, close);
+      if (forFiles) files(target, leaveSettings);
       else if (!reviewed && target.profile.connection === 'jsh') review('launch',target);
       else launch(target);
     });
@@ -378,7 +384,7 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
   get('reload').addEventListener('click', () => reload());
   get('close').addEventListener('click', back);
   dialog.addEventListener('cancel', e => { e.preventDefault(); if (!input.composing) back(); });
-  get('manual').addEventListener('click', () => { close(); manual(); });
+  get('manual').addEventListener('click', () => { leaveSettings(); manual(); });
   get('type').addEventListener('change', options);
   get('deploy').addEventListener('change', options);
   get('add').addEventListener('click', () => edit(null));
@@ -408,14 +414,29 @@ export function installRemoteHosts(document, invoke, {connect, files, manual, ho
   kind.addEventListener('change', applyFilter);
   // GTK may reset repeat when a modifier is released. Focus can leave the
   // dialog during a native request, so listen for keyup on the document.
-  const heldEnter = new Set();
-  document.addEventListener('keyup', event => heldEnter.delete(event.code), true);
-  document.defaultView?.addEventListener('blur', () => heldEnter.clear());
+  const heldKeys = new Set();
+  document.addEventListener('keyup', event => heldKeys.delete(event.code), true);
+  document.defaultView?.addEventListener('blur', () => heldKeys.clear());
   dialog.addEventListener('keydown', event => {
-    const enter = event.key === 'Enter';
-    const held = enter && (event.repeat || heldEnter.has(event.code));
-    if (enter && event.code) heldEnter.add(event.code);
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return;
+    const escapeSearch = event.key === 'Escape' && event.target === search && page === 'browse';
+    const tracked = event.key === 'Enter' || escapeSearch;
+    const held = tracked && (event.repeat || heldKeys.has(event.code));
+    if (tracked && event.code) heldKeys.add(event.code);
+    if (event.defaultPrevented) return;
+    const composing = event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph');
+    // WebKitGTK can consume Escape in an empty search field without
+    // cancelling its dialog. Clear just the query before leaving the list.
+    if (escapeSearch) {
+      event.preventDefault();
+      if (held || composing || input.composing || busy || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      holdKey?.(event);
+      if (search.value) {
+        search.value = '';
+        applyFilter();
+      } else back();
+      return;
+    }
+    if (composing) return;
     // A held Enter can follow focus from a row into review, or from a
     // confirmation into the next row. Keep native multiline editing.
     const editing = event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT';

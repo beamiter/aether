@@ -178,7 +178,12 @@ def exercise_commands(driver):
         !document.querySelector('#command-history-results button:first-child') &&
         document.querySelector('#command-history-form button[type=submit]').disabled
     """, "an invalid exit code left a stale command available for insertion")
-    driver.click("#command-history-close")
+    driver.keys("\ue00c")
+    check(driver, """document.activeElement.id === 'command-history-query' && !document.activeElement.value""",
+          "Escape did not clear the invalid history query")
+    driver.keys("\ue00c")
+    check(driver, """!document.querySelector('#command-history').open && document.activeElement.id === 'ime-input'""",
+          "Escape in empty command search did not return to the prompt")
     palette(driver, ":missing-workflow")
     check(driver, """
         document.activeElement.id === 'workflow-search' && document.activeElement.value === 'missing-workflow'
@@ -1523,6 +1528,47 @@ def toggle_wallpaper(driver, enabled):
         [...document.querySelectorAll('.keep-wallpaper')].every(box => box.checked === arguments[0]) &&
         localStorage.getItem('aether.workspace-wallpaper') === (arguments[0] ? '1' : '0')
     """, "wallpaper controls did not agree with the saved setting", enabled)
+
+
+def exercise_settings_return(driver):
+    driver.click("#settings-open")
+    check(driver, "!document.querySelector('#terminal-preferences-apply').disabled", "settings not ready")
+    font = "#terminal-font-family"
+    original = driver.execute("return document.querySelector(arguments[0]).value", [font])
+    driver.clear(font)
+    driver.type(font, "Draft family")
+    for link, child, close in [
+        ("settings-clipboard", "terminal-clipboard-settings", "#terminal-clipboard-close"),
+        ("settings-notifications", "notification-settings", None),
+        ("settings-shortcuts", "shortcut-settings", None),
+        ("settings-hosts", "remote-hosts", None),
+    ]:
+        driver.click("#" + link)
+        check(driver, "document.getElementById(arguments[0]).open", f"{child} did not open", child)
+        if child == "remote-hosts":
+            check(driver, "document.getElementById('remote-hosts').getAttribute('aria-busy') === 'false'", "hosts still loading")
+        if child in ("remote-hosts", "shortcut-settings"):
+            query = "#remote-host-search" if child == "remote-hosts" else "#shortcut-filter"
+            driver.type(query, "nonesuch")
+            driver.keys("\ue00c")
+            check(driver, """document.getElementById(arguments[0]).open &&
+                document.activeElement === document.querySelector(arguments[1]) && !document.activeElement.value""",
+                f"Escape did not clear the search in {child}", child, query)
+        if close:
+            driver.click(close)
+        else:
+            driver.keys("\ue00c")
+        check(driver, """
+            !document.getElementById(arguments[0]).open && document.getElementById('appearance').open &&
+            document.activeElement.id === arguments[1] && document.getElementById('terminal-font-family').value === 'Draft family'
+        """, f"returning from {child} lost the settings draft or focus", child, link)
+    driver.click("#appearance-close")
+    driver.click("#settings-open")
+    check(driver, """!document.querySelector('#terminal-preferences-apply').disabled &&
+        document.querySelector('#terminal-font-family').value === arguments[0]""",
+        "explicit Close did not abandon the unsubmitted font", original)
+    driver.click("#appearance-close")
+    print(json.dumps({"settings_return_focus_and_draft": True, "close_discards_unsaved_settings": True}), flush=True)
 
 
 def exercise_theme_preview(driver, owned):
@@ -3078,6 +3124,7 @@ def run(binary, jsh, *, restart_only=False, presentation_only=False, codex_histo
             exercise_presentations(driver, owned)
             return
         if restart_only:
+            exercise_settings_return(driver)
             exercise_theme_preview(driver, owned)
             if desktop_port:
                 exercise_ai_settings(driver, owned, desktop_port, agent_turns)

@@ -520,6 +520,44 @@ async function openSettings() {
   return Object.assign(h,{writes,fonts,el,save,apply,stored:()=>state});
 }
 
+test('a short settings dialog reveals the companion controls before the footer',async()=>{
+  const {document,el}=await openSettings();
+  const dialog=el('appearance'),details=el('organism-settings'),actions=document.querySelector('.settings-links');
+  dialog.querySelector=selector=>document.querySelector(selector);
+  const scrolls=[];
+  Object.assign(dialog,{clientHeight:220,scrollHeight:980});
+  Object.assign(details,{open:true,offsetTop:620,scrollIntoView:options=>scrolls.push(['details',options.block])});
+  Object.assign(actions,{offsetTop:830,offsetHeight:90,scrollIntoView:options=>scrolls.push(['actions',options.block])});
+  details.handlers.toggle({target:details});
+  dialog.clientHeight=480;
+  details.handlers.toggle({target:details});
+  dialog.clientHeight=980;
+  details.handlers.toggle({target:details});
+  assert.deepEqual(scrolls,[['details','start'],['actions','nearest']]);
+});
+
+test('save feedback stays with the controls unless the user navigates during the write',async()=>{
+  for(const move of ['none','scroll','focus','reopen','long']){
+    const h=await openSettings(),{el,document}=h;
+    const dialog=el('appearance'),save=el('terminal-preferences-apply'),status=el('appearance-status');
+    const scrolls=[];
+    Object.assign(dialog,{scrollTop:600,clientHeight:220,scrollHeight:1100});
+    Object.assign(save,{offsetTop:720,scrollIntoView:options=>scrolls.push(['save',options.block])});
+    Object.assign(status,{offsetTop:768,offsetHeight:move==='long'?290:52,
+      scrollIntoView:options=>scrolls.push(['feedback',options.block])});
+    document.activeElement=save;
+    h.gate=deferred();
+    const saving=el('terminal-preferences-form').handlers.submit({submitter:save,preventDefault(){}});
+    await tick();
+    if(move==='scroll')dialog.scrollTop=120;
+    if(move==='focus')document.activeElement=el('terminal-local-shell');
+    if(move==='reopen'){dialog.close();h.control('open').handlers.click();}
+    h.gate.resolve();
+    await saving;
+    assert.deepEqual(scrolls,move==='none'?[['feedback','nearest']]:move==='long'?[['save','start']]:[],move);
+  }
+});
+
 test('applying a theme and refreshing its catalog preserve unsaved preferences field by field',async()=>{
   const h=await openSettings(),{el}=h;
   el('terminal-local-shell').value='/bin/sh';

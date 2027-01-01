@@ -60,8 +60,52 @@ export function installThemeEditor(document,{save,created}){
   let base=null,initial=[],fields=[],swatches=[],saving=false;
   let history=[],position=0,group=null;
   const heldEnter=new Set();
-  const nameInput=bindFilterInput(name,update,update);
+  const nameInput=bindEditorInput(name,update);
   const composing=()=>nameInput.composing||fields.some(field=>field.ime.composing);
+  const activeComposition=()=>nameInput.active||fields.some(field=>field.ime.active);
+  function bindEditorInput(field,accept){
+    // The filter helper settles GTK input ordering. Losing focus or running
+    // its timer alone must never make unfinished input eligible for saving.
+    let draft=null;
+    field.addEventListener('compositionstart',()=>{
+      draft={before:field.value,start:field.selectionStart,end:field.selectionEnd};
+    });
+    field.addEventListener('input',event=>{
+      if(event?.isComposing||draft&&event?.inputType==='insertCompositionText'){
+        draft??={};
+        if(!draft.waiting){draft.value=field.value;draft.data=event.data;}
+      }else if(draft){
+        // Some input methods omit compositionend entirely.
+        if(event?.inputType==='insertFromComposition'||
+           !draft.waiting&&draft.value!==undefined&&field.value!==draft.value){
+          draft=null;input.reset();
+        }else if(!draft.waiting)draft.value=field.value;
+      }
+    });
+    field.addEventListener('compositionend',event=>{
+      if(!draft)return;
+      const {before,start,end,data}=draft;
+      const visible=event?.data&&(start!==undefined?
+        field.value===before.slice(0,start)+event.data+before.slice(end):
+        (data??field.value)===event.data);
+      if(field.value===before||visible){
+        draft=null;
+        if(!input.composing)accept();
+      }else{draft.value=field.value;draft.waiting=true;}
+    });
+    const input=bindFilterInput(field,()=>{
+      if(draft&&field.value===draft.value&&field.value!==draft.before){
+        message('Finish composing or edit the field to save the copy.');
+        return;
+      }
+      draft=null;accept();
+    },update);
+    return {
+      get active(){return input.composing;},
+      get composing(){return !!draft||input.composing;},
+      reset(){draft=null;input.reset();},
+    };
+  }
   // A draft can contain unfinished hex. Retain its last valid picker color
   // too, so undoing a reset restores exactly the preview the user saw.
   const snapshot=()=>fields.map(field=>field.state());
@@ -178,22 +222,22 @@ export function installThemeEditor(document,{save,created}){
     const active=()=>dialog.open&&!saving&&fields[index]?.input===input;
     function pick(finished){
       if(!active())return;
-      set(normalized(picker.value));remember(picker,finished);preview(index);
+      ime.reset();set(normalized(picker.value));remember(picker,finished);preview(index);
     }
     picker.addEventListener('input',()=>pick(false));
     picker.addEventListener('change',()=>pick(true));
-    const ime=bindFilterInput(input,()=>{
+    const ime=bindEditorInput(input,()=>{
       if(!active())return;
       set(input.value);remember(input,valid(input.value));preview(index);
-    },update);
+    });
     input.addEventListener('blur',()=>{
       if(!active()||ime.composing)return;
       group=null;
       if(valid(input.value))set(normalized(input.value));
     });
     restore.addEventListener('click',()=>{
-      if(!active()||composing())return;
-      set(original);remember();preview(index);edit();
+      if(!active()||activeComposition())return;
+      ime.reset();set(original);remember();preview(index);edit();
     });
     container.append(caption,picker,input,restore);
     return {label,container,input,picker,restore,set,edit,ime,state:()=>state};
@@ -232,14 +276,20 @@ export function installThemeEditor(document,{save,created}){
     preview();
   });
   cancel.addEventListener('click',()=>{if(!saving)dialog.close();});
-  dialog.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
+  dialog.addEventListener('cancel',event=>{if(saving||activeComposition())event.preventDefault();});
+  // A pointer press can blur the editor and enable Save before click.
+  submit.addEventListener('pointerdown',event=>{if(composing())event.preventDefault();});
   // Enter on a swatch or Restore moves focus into a text field. The same
   // held key must not implicitly submit the form after that focus change.
   // A save disables controls and may release focus before the key comes up.
   document.addEventListener?.('keyup',event=>heldEnter.delete(event.code),true);
   document.defaultView?.addEventListener('blur',()=>heldEnter.clear());
   form.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+    if(event.defaultPrevented)return;
+    if(event.isComposing||event.keyCode===229||event.key==='Process'){
+      if(event.code==='Enter'||event.code==='NumpadEnter')heldEnter.add(event.code);
+      return;
+    }
     if(event.key==='Enter'){
       if(event.repeat||heldEnter.has(event.code))event.preventDefault();
       if(event.code)heldEnter.add(event.code);

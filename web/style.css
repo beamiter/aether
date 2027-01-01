@@ -362,8 +362,21 @@ dialog .buttons {
 #window-opacity-controls input {width: 100%;}
 #window-opacity-value {font-family: ui-monospace, monospace; font-size: .96rem; font-variant-numeric: tabular-nums;}
 #window-opacity-status {grid-column: 1 / -1; margin: 0; font-size: .93rem;}
+@media (width < 360px) {
+  #appearance {max-width: calc(100vw - 8px); padding-inline: 8px;}
+  #startup-view {padding-inline: 5px;}
+}
+.settings-interface {container: appearance / inline-size;}
+@container appearance (width < 27rem) {
+  #workspace-preferences > label[for="startup-view"], #startup-view {grid-column: 1 / -1;}
+}
+@container appearance (width < 19rem) {
+  #window-opacity-controls {grid-template-columns: minmax(0, 1fr) max-content;}
+  #window-opacity-controls label {grid-column: 1 / -1;}
+  #window-opacity {min-width: 0;}
+}
 #window-opacity-status:empty, #appearance-status:empty {display: none;}
-#appearance-status {margin: 10px 0 0; font-size: .96rem;}
+#appearance-status {margin: 10px 0 0; font-size: .96rem; overflow-wrap: anywhere;}
 
 #terminal-clipboard-settings, #notification-settings, #terminal-close-review, #files-rename-dialog, #files-delete-dialog {
   width: min(32rem, calc(100vw - 32px));

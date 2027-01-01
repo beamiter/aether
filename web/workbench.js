@@ -3,6 +3,7 @@ import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
 import {installWallpapers} from './wallpaper.js';
 import {installTerminalFilter} from './terminal-filter.js';
+import {holdReviewKey} from './shortcut-settings.js';
 import {setTerminalPaper} from './frames.js';
 
 const tools = {
@@ -500,7 +501,10 @@ export function installWorkbench(document, options) {
     info.textContent = 'Applies on restart. Saved layouts are kept.';
   });
   size.addEventListener('change',() => setSize(Math.max(11,Math.min(19,Math.round(Number(size.value)||13))),true));
-  get('ui-zoom-reset').addEventListener('click',() => setSize(13,true));
+  get('ui-zoom-reset').addEventListener('click',event => {
+    setSize(13,true);
+    event.currentTarget.scrollIntoView({block:'nearest'});
+  });
   function toggleTabs(){
     const section = get('sidebar-terminals');
     const show = !section.open || get('terminal-sidebar').hidden;
@@ -509,9 +513,19 @@ export function installWorkbench(document, options) {
     if(show) section.scrollIntoView({block:'nearest'});
     else focusWorkspace();
   }
+  // Keep the unsaved form open behind each child. WebKit doesn't always
+  // focus a clicked button, so establish where the native dialog returns.
   for (const [link,destination] of [['clipboard','terminal-clipboard-open'],['notifications','notification-settings-open'],
     ['shortcuts','shortcut-settings-open']]) {
-    get('settings-'+link).addEventListener('click',() => { get('appearance').close(); get(destination).click(); });
+    const source = get('settings-'+link);
+    source.addEventListener('click',() => {
+      source.focus({preventScroll:true});
+      get(destination).click();
+    });
+  }
+  // Shortcuts and Remote hosts already guard their own review keys.
+  for (const id of ['appearance','terminal-clipboard-settings','notification-settings']) {
+    get(id).addEventListener('keydown',event => holdReviewKey(event,options.holdKey));
   }
   // An application with terminal mouse tracking gets first refusal. The
   // element's own wheel handler will already have consumed that event.

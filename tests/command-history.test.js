@@ -21,7 +21,7 @@ function element() {
     showModal() { this.open = true; }, close() { this.open = false; },
   };
 }
-function setup(invoke, {cwd = '/project', privateTitle=false, insert, copy, defaultView} = {}) {
+function setup(invoke, {cwd = '/project', privateTitle=false, insert, copy, defaultView, returnToTerminal=()=>{}} = {}) {
   const controls = new Map();
   const handlers = {};
   let focused = null;
@@ -42,7 +42,7 @@ function setup(invoke, {cwd = '/project', privateTitle=false, insert, copy, defa
   const insertions = [];
   const picker = installCommandHistory(document, {context: () => current, invoke, copy,
     insert: insert ?? (async (selection, target, receipt) => { insertions.push({selection, target}); receipt(null); }),
-    returnToTerminal() {}, announce() {},
+    returnToTerminal, announce() {},
   });
   return {control, insertions, focused: () => focused, handlers, picker,
     key(key, extra = {}) {
@@ -339,6 +339,35 @@ test('held Escape cannot dismiss two layers or leak repeats to the shell', async
   win.handlers.blur();
   assert(!repeat(), 'lost keyup in another window must not suppress future input');
   assert.deepEqual(h.insertions, []);
+});
+
+test('Escape clears the history query before returning to the terminal without a native cancel event', async () => {
+  let returns = 0;
+  const h = setup(async () => history(), {returnToTerminal() { returns++; }});
+  const dialog = h.control(''), query = h.control('query');
+  h.picker.open('nonesuch'); await tick();
+  assert.equal(visible(h).length,0);
+  h.key('d',ctrl);
+  assert(h.key('Escape'));
+  assert.equal(query.value,'');
+  assert.equal(h.control('cwd').value,'/project');
+  assert.deepEqual(visible(h),['command-history-meta-7','command-history-meta-9','command-history-meta-10']);
+  h.key('ArrowDown');
+  h.key('ArrowUp');
+  assert.equal(h.focused(),query);
+  for (const guard of [{repeat:true},{isComposing:true},{keyCode:229},{defaultPrevented:true},
+    {ctrlKey:true},{shiftKey:true},{altKey:true},{metaKey:true}]) h.key('Escape',guard);
+  query.handlers.compositionstart();
+  query.handlers.compositionend({data:''});
+  h.key('Escape');
+  assert.equal(dialog.open,true);
+  assert.equal(returns,0);
+  query.handlers.keyup({isComposing:false});
+  assert(h.key('Escape'));
+  assert.equal(dialog.open,false);
+  assert.equal(returns,1);
+  assert.equal(visible(h).length,0);
+  assert.deepEqual(h.insertions,[]);
 });
 
 test('Escape unwinds the preview before filter tips and never clears the search during preedit', async () => {

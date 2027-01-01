@@ -320,6 +320,15 @@ export function installShortcutSettings(document, invoke, commandPalette) {
     }
     if (draft.active || event.altKey || event.metaKey || event.shiftKey || finder.active) return;
     const {key, ctrlKey, target} = event;
+    // WebKitGTK consumes Escape in an empty search field without sending
+    // a cancel event to its dialog. Keep clearing and closing separate.
+    if (key === 'Escape' && target === filter && !ctrlKey && !event.getModifierState?.('AltGraph')) {
+      event.preventDefault();
+      if (!filter.value) return dialog.close();
+      filter.value = term = exact = '';
+      render();
+      return;
+    }
     if (ctrlKey && key.toLowerCase() === 'f') {
       event.preventDefault();
       filter.focus();

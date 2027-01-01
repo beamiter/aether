@@ -1461,6 +1461,30 @@ test('a settings reload preserves the chosen Tab stop while focus is on Find by 
   assert.equal(list.children[0].children[2].tabIndex, -1);
 });
 
+test('Escape in shortcut search clears the current query before returning to settings', () => {
+  const ui = shortcutPanel(), dialog = ui.get('settings');
+  const escape = {key:'Escape', code:'Escape', target:ui.filter};
+  const press = modifiers => dialog.send('keydown', {...escape, ...modifiers});
+  ui.lookup.click();
+  ui.press('F8');
+  ui.select('bound');
+  assert.deepEqual(ui.ids, []);
+  for (const guard of [{isComposing:true}, {keyCode:229}, {repeat:true}, {ctrlKey:true}, {defaultPrevented:true}]) {
+    press(guard);
+    ui.doc.send('keyup', {...escape});
+    assert.equal(ui.filter.value, 'f8');
+  }
+  assert.equal(press().defaultPrevented, true);
+  assert.equal(ui.filter.value, '');
+  assert.deepEqual(ui.ids, ['pane:zoom','session:next','ui:command_palette']);
+  assert.equal(press({repeat:true}).defaultPrevented, true);
+  assert.equal(dialog.open, true);
+  ui.doc.send('keyup', {...escape});
+  assert.equal(press().defaultPrevented, true);
+  assert.equal(dialog.open, false);
+  assert.equal(ui.doc.send('keydown', {...escape, repeat:true}).defaultPrevented, true);
+});
+
 test('a held Escape leaves only the shortcut draft and never reaches the restored terminal', () => {
   const ui = shortcutPanel(), dialog = ui.get('settings');
   configure(ui, 'session:new');

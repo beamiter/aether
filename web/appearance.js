@@ -284,10 +284,16 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   });
   dialog.addEventListener('close',()=>{if(!dialog.open)discardDrag();});
   document.querySelector('#appearance-close').addEventListener('click', () => dialog.close());
+  function revealSection(first, last) {
+    if (dialog.scrollHeight <= dialog.clientHeight) return;
+    if (last.offsetTop + last.offsetHeight - first.offsetTop > dialog.clientHeight) {
+      first.scrollIntoView({block: 'start'});
+    } else last.scrollIntoView({block: 'nearest'});
+  }
   companion('settings').addEventListener('toggle', event => {
     // Reveal the controls below the disclosure without moving keyboard focus.
     if (event.target.open && dialog.open) {
-      dialog.querySelector('.settings-links').scrollIntoView({block: 'nearest'});
+      revealSection(event.target, dialog.querySelector('.settings-links'));
     }
   });
   select.addEventListener('change',preview);
@@ -313,6 +319,10 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     event.preventDefault();
     if (savePreferences.disabled||event.isComposing) return;
     const submission={session,values:snapshot()};
+    const scrollTop=dialog.scrollTop;
+    // Disabling the submit button can return focus to the body.
+    const stillAtSave=()=>dialog.open && session===submission.session && dialog.scrollTop===scrollTop &&
+      event.submitter===savePreferences && (document.activeElement===savePreferences || document.activeElement===document.body);
     const preferences = {
       font_family: fontFamily.value.trim(), font_size: Number(fontSize.value),
       local_shell: shell.value.trim() || null, scrollback_rows: Number(scrollback.value),
@@ -326,15 +336,22 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       };
     } else if (companionSettings) preferences.organism=companionSettings;
     return serialize(async()=>{
+      let reveal;
       try {
         const saved=await invoke('set_terminal_preferences', {preferences});
+        // WebKit can shift scrollTop when the saved values change layout.
+        reveal=stillAtSave();
         if(!preferencesMatch(saved?.preferences,preferences))throw Error('Terminal preferences were not confirmed.');
         accept(saved,submission);
         if(dialog.open&&fields.some(field=>field[property(field)]!==confirmed.get(field))){
           status.textContent='Saved. Newer edits are still unsaved.';
         }else if (!status.textContent) status.textContent = evaStatus.textContent ?
           'Saved. '+evaStatus.textContent : 'Saved. Shell, scrollback and Vim changes apply to new local terminals.';
-      } catch (error) { status.textContent = String(error?.message ?? error); }
+      } catch (error) {
+        reveal ??= stillAtSave();
+        status.textContent = String(error?.message ?? error);
+      }
+      if (reveal) revealSection(savePreferences, status);
     });
   });
   // An input event precedes change for keyboard steps and may precede it

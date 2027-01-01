@@ -41,6 +41,9 @@ test('review shows the exact endpoint, session, argument boundaries and deployme
 const html = readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
 const idsInMarkup = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(([,id]) => '#'+id));
 function fixture(...replies) {
+  return hostFixture({},...replies);
+}
+function hostFixture(actions,...replies) {
   const calls = [], connections = [], files = [], held = [];
   function element() {
     const listeners = {};
@@ -76,7 +79,7 @@ function fixture(...replies) {
     if (reply instanceof Error) throw reply;
     return reply;
   },{connect:(target,selection) => connections.push({target,selection}),files:target => files.push(target),
-    holdKey:event => held.push(event.code)});
+    holdKey:event => held.push(event.code),...actions});
   return {hosts,get,ids,dialog,document,list,search,calls,connections,files,held,
     action:(name,index=0) => buttons(list.children[index]).find(b => b.dataset.action === name),
     filter:value => { search.value = value; search.emit('input'); },
@@ -85,6 +88,50 @@ function fixture(...replies) {
     key:(key,extras) => dialog.emit('keydown',{key,target:search,...extras}),
   };
 }
+
+test('Remote hosts leaves Settings open on cancellation, failed resolution and refused connections',async () => {
+  const host = {...row,profile:{...shell,connection:'aether',session:null}};
+  const h = hostFixture({connect(){throw Error('Cannot open a tab.');}},library([host]),Error('Unavailable'),host);
+  const parent = h.document.querySelector('#appearance');
+  parent.showModal();
+  h.document.querySelector('#settings-hosts').click();
+  await tick();
+  for (const error of ['Unavailable','Cannot open a tab.']) {
+    h.action('connect').click();
+    await tick();
+    assert.equal(h.get('status').textContent,error);
+    assert.equal(h.dialog.open,true);
+    assert.equal(parent.open,true);
+  }
+  h.dialog.emit('cancel');
+  assert.equal(h.dialog.open,false);
+  assert.equal(parent.open,true);
+});
+
+test('only an accepted terminal or Files handoff leaves both settings dialogs',async () => {
+  for (const action of ['connect','files','manual']) {
+    let handedOff = false;
+    const handoff = dismiss => { dismiss?.(); handedOff = !h.dialog.open && !parent.open; };
+    const h = hostFixture({connect:(_row,_selection,dismiss) => handoff(dismiss),
+      files:(_row,dismiss) => handoff(dismiss),manual:() => handoff()},library(),row,row);
+    const parent = h.document.querySelector('#appearance');
+    parent.showModal();
+    await h.hosts.open();
+    assert.equal(parent.open,true);
+    if (action === 'manual') h.get('manual').click();
+    else {
+      h.action(action).click();
+      await tick();
+      if (action === 'connect') {
+        assert.equal(parent.open,true);
+        assert.equal(h.get('confirm').hidden,false);
+        h.get('launch-confirm').click();
+        await tick();
+      }
+    }
+    assert.ok(handedOff,action);
+  }
+});
 
 test('failed loading permits retry and safe mode blocks all library entrances',async () => {
   const h = fixture(Error('Cannot open file'),library());
@@ -238,6 +285,47 @@ test('remote host review reserves the keys that can return focus to Files or a t
   press('Enter',{target:h.get('close'),shiftKey:true});
   press('Enter',{target:h.get('launch-confirm'),code:'NumpadEnter'});
   assert.deepEqual(h.held,['Escape','Enter','NumpadEnter']);
+});
+
+test('Escape clears only the remote search before returning to Settings without a native cancel',async () => {
+  const h = fixture(library()), parent = h.document.querySelector('#appearance');
+  parent.showModal();
+  await h.hosts.open();
+  h.kind('docker');
+  h.filter('absent');
+  const escape = flags => {
+    let prevented = false;
+    h.key('Escape',{code:'Escape',preventDefault(){ prevented = true; },...flags});
+    assert.equal(prevented,true);
+  };
+  escape();
+  assert.equal(h.search.value,'');
+  assert.equal(h.get('kind').value,'docker');
+  assert.deepEqual(h.indices(),['1']);
+  escape({repeat:true});
+  h.document.emit('keyup',{code:'ShiftLeft'});
+  escape({repeat:false});
+  assert.equal(h.dialog.open,true);
+  h.document.emit('keyup',{code:'Escape'});
+  escape();
+  assert.equal(h.dialog.open,false);
+  assert.equal(parent.open,true);
+  assert.deepEqual(h.held,['Escape','Escape']);
+});
+
+test('busy, modified and composing Escape cannot clear or dismiss a host search',async () => {
+  const h = fixture(library());
+  const opening = h.hosts.open({forFiles:true});
+  h.key('Escape');
+  await opening;
+  h.filter('Lab');
+  for (const flags of [{ctrlKey:true},{shiftKey:true},{metaKey:true},{altKey:true},{getModifierState:() => true},
+    {isComposing:true},{keyCode:229},{defaultPrevented:true},{repeat:true}]) h.key('Escape',flags);
+  h.search.emit('compositionstart');
+  h.key('Escape');
+  assert.equal(h.search.value,'Lab');
+  assert.equal(h.dialog.open,true);
+  assert.deepEqual(h.held,[]);
 });
 
 test('a held Enter cannot approve, cancel, save or activate a new row when focus moves',async () => {

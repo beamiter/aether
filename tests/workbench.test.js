@@ -1006,27 +1006,32 @@ test('resizing into a drawer preserves active sidebar controls until explicit di
   assert.deepEqual(writes,[]);
 });
 
+function mountWorkbench(document,get,options) {
+  document.defaultView.MutationObserver = class { observe() {} };
+  document.documentElement = get('html');
+  document.querySelectorAll = () => [];
+  document.querySelector = selector => selector === 'dialog:modal' ? (get('conversation-actions').open ? get('conversation-actions') : null) : get(selector);
+  get('.terminal-workbench').getBoundingClientRect = () => ({left:0,top:0,width:360,bottom:740});
+  get('terminal-tools').querySelector = get;
+  get('chat-draft').scrollIntoView = () => {};
+  get('chat-already-docked').after = () => {};
+  installWorkbench(document,{read:() => '',write(){},composing:() => false,requestFit(){},
+    focusTerminal:() => get('ime-input').focus(),...options});
+}
+
 test('dismissing the sidebar returns focus to the visible workspace above the terminal', () => {
   for (const mode of ['overlay','docked','terminal','center','modal']) {
     const {document,get} = fixture();
     const sidebar = get('terminal-sidebar'), field = get('library-query'), panel = get('terminal-tools');
     const modal = get('conversation-actions'), dock = get('api-dock');
-    document.defaultView.MutationObserver = class { observe() {} };
-    document.documentElement = get('html');
-    document.querySelectorAll = () => [];
-    document.querySelector = selector => selector === 'dialog:modal' ? (modal.open ? modal : null) : get(selector);
-    get('.terminal-workbench').getBoundingClientRect = () => ({left:0,top:0,width:360,bottom:740});
-    panel.querySelector = get;
     get('terminal-content').clientWidth = mode === 'docked' ? 800 : 320;
     if (mode !== 'terminal') dock.setAttribute('data-docked','');
-    get('chat-draft').scrollIntoView = () => {};
     sidebar.append(field);
-    get('chat-already-docked').after = () => {};
-    installWorkbench(document,{read:() => '',write(){},composing:() => false,
+    mountWorkbench(document,get,{
       requestFit() {
         if (mode === 'modal' && sidebar.hidden) { modal.showModal(); modal.focus(); }
       },
-      focusTerminal:() => get('ime-input').focus()});
+    });
     get('terminal-sidebar-toggle').click();
     field.focus();
     if (mode === 'center') { panel.dataset.center = 'all'; panel.open = true; }
@@ -1044,6 +1049,39 @@ test('dismissing the sidebar returns focus to the visible workspace above the te
       dock.emit('keydown',{key:'Escape',target:{closest:() => null}});
       assert.equal(dock.hidden,true);
       assert.equal(document.activeElement,get('ime-input'));
+    }
+  }
+});
+
+test('Settings keeps the parent form and return button in place while opening child dialogs', () => {
+  const {document,get} = fixture();
+  mountWorkbench(document,get);
+  const parent = get('appearance');
+  parent.showModal();
+  for (const [name,destination] of [['clipboard','terminal-clipboard-open'],['notifications','notification-settings-open'],
+    ['shortcuts','shortcut-settings-open']]) {
+    const source = get('settings-'+name);
+    let origin;
+    get(destination).addEventListener('click',() => { origin = document.activeElement; });
+    get('terminal-font-family').focus();
+    source.click();
+    assert.equal(origin,source);
+    assert.equal(parent.open,true);
+  }
+});
+
+test('settings dialogs keep Enter and Escape out of the next surface without consuming the first press', () => {
+  const {document,get} = fixture(), held = [];
+  mountWorkbench(document,get,{holdKey:event => held.push(event.code)});
+  for (const id of ['appearance','terminal-clipboard-settings','notification-settings']) {
+    for (const code of ['Enter','NumpadEnter','Escape']) {
+      const key = code === 'Escape' ? code : 'Enter';
+      const press = extra => get(id).emit('keydown',{key,code,...extra});
+      for (const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]) press(guard);
+      assert.equal(held.length,0);
+      assert.equal(press().defaultPrevented,undefined);
+      assert.equal(press({repeat:true}).defaultPrevented,true);
+      assert.deepEqual(held.splice(0),[code]);
     }
   }
 });

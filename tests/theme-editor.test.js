@@ -12,7 +12,10 @@ function fixture(save){
   const elements=new Map(),created=[];
   const node=()=>({
     value:'',events:{},children:[],style:{setProperty(key,value){this[key]=value;}},
-    addEventListener(key,handler){this.events[key]=handler;},
+    addEventListener(key,handler){
+      const previous=this.events[key];
+      this.events[key]=previous?(...args)=>{previous(...args);return handler(...args);}:handler;
+    },
     setAttribute(key,value){this[key]=value;},removeAttribute(key){delete this[key];},
     toggleAttribute(key,value){this[key]=value;},
     append(...children){this.children.push(...children);},
@@ -303,6 +306,106 @@ test('name and color preedit cannot save early or update the committed palette',
   assert.equal(h.get('save').disabled,false);
   await h.submit();assert.equal(saves.length,1);
   assert.equal(saves[0].name,'空');
+});
+
+test('an IME confirmation cannot submit a theme or close the editor on Escape',async()=>{
+  const h=fixture(()=>assert.fail('unexpected save')),name=h.get('name');
+  name.edit('雪');
+  name.selectionStart=name.selectionEnd=1;
+  name.events.compositionstart();
+  name.value='雪hua';name.events.input({isComposing:true,data:'hua'});
+  let blocked=false;
+  h.get('save').events.pointerdown({preventDefault(){blocked=true;}});
+  assert.ok(blocked);
+  blocked=false;
+  h.get('').events.cancel({preventDefault(){blocked=true;}});
+  assert.ok(blocked);
+  for(const code of ['Enter','NumpadEnter']){
+    blocked=false;
+    h.get('form').events.keydown({key:'Process',keyCode:229,code,isComposing:true,
+      preventDefault(){blocked=true;}});
+    assert.equal(blocked,false);
+    name.value='雪花';name.events.input({isComposing:true,data:'花'});
+    name.events.compositionend({data:'花'});
+    assert.equal(h.get('save').disabled,false);
+    const enter=()=>h.get('form').events.keydown({key:'Enter',code,preventDefault(){blocked=true;}});
+    enter();
+    assert.equal(blocked,true);
+    h.document.events.keyup({code});
+    blocked=false;enter();
+    assert.equal(blocked,false);
+    h.document.events.keyup({code});
+  }
+});
+
+test('a late candidate or focus change keeps uncommitted text out of the saved copy',async()=>{
+  const h=fixture(()=>assert.fail('unexpected save')),name=h.get('name');
+  name.edit('雪…花');
+  name.selectionStart=name.selectionEnd=1;
+  name.events.compositionstart();
+  name.value='雪hu…花';name.events.input({isComposing:true,data:'hu'});
+  name.value='雪hua…花';
+  name.events.input({isComposing:false,inputType:'insertCompositionText',data:'hua'});
+  assert.equal(h.get('save').disabled,true);
+  name.events.compositionend({data:'花'});
+  assert.ok(h.get('save').disabled);
+  name.events.blur();name.events.keyup({key:'Enter'});
+  await h.submit();
+  assert.ok(h.get('save').disabled);
+  name.edit('雪花…花');
+  assert.equal(h.get('save').disabled,false);
+  name.value='雪花…花ni';name.events.input({isComposing:true,data:'ni'});
+  name.events.blur();name.events.keyup({key:'Tab'});
+  assert.ok(h.get('save').disabled);
+  name.edit('雪花…花你');
+  assert.equal(h.get('save').disabled,false);
+  name.events.compositionstart();name.edit('雪hua');
+  name.events.blur();name.events.keyup({key:'Tab'});
+  assert.ok(h.get('save').disabled);
+  name.events.input({inputType:'insertFromComposition'});
+  assert.equal(h.get('save').disabled,false);
+});
+
+test('an empty composition end keeps incomplete color edits out of the undo history',()=>{
+  const h=fixture(()=>assert.fail('unexpected save')),bg=row(h,1).children[2];
+  h.get('name').edit('Sky');
+  bg.selectionStart=0;bg.selectionEnd=7;
+  bg.events.compositionstart();
+  bg.value='abcdef';bg.events.input({isComposing:true,data:'abcdef'});
+  bg.events.compositionend({data:''});
+  bg.events.keyup({key:'Enter'});
+  assert.ok(h.get('save').disabled&&h.get('undo').disabled);
+  assert.equal(h.get('sample').style.backgroundColor,'rgb(21 33 45)');
+  bg.edit('77ffaa');
+  assert.equal(h.get('save').disabled,false);
+  assert.equal(h.get('sample').style.backgroundColor,'rgb(119 255 170)');
+  h.get('undo').events.click();
+  assert.equal(bg.value,'#15212D');
+});
+
+test('an interrupted composition accepts a late final value, Cancel, or a fresh color pick',()=>{
+  const h=fixture(()=>assert.fail('unexpected save')),name=h.get('name');
+  name.edit('初雪');name.selectionStart=name.selectionEnd=2;
+  const interrupt=(field,value)=>{
+    field.events.compositionstart();
+    field.value=value;field.events.input({isComposing:true,data:value});
+    field.events.compositionend({data:''});
+    field.events.keyup({key:'Enter'});
+    assert.equal(h.get('save').disabled,true);
+  };
+  interrupt(name,'初雪hua');
+  h.get('').events.cancel({preventDefault(){assert.fail('the composition already ended');}});
+  name.value='初雪花';name.events.compositionend({data:'花'});
+  assert.equal(h.get('save').disabled,false);
+  const [,picker,bg,restore]=row(h,1).children;
+  interrupt(bg,'abcdef');
+  picker.edit('#001122');
+  assert.equal(bg.value,'#001122');
+  assert.equal(h.get('save').disabled,false);
+  interrupt(bg,'123456');
+  restore.events.click();
+  assert.equal(bg.value,'#15212D');
+  assert.equal(h.get('save').disabled,false);
 });
 
 test('tracked Enter survives GTK modifier release until the matching physical key comes up',()=>{

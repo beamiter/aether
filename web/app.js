@@ -5222,7 +5222,7 @@ function launchTabMode(type){
   return owner?launchLocalTab(configuration):openShell({configuration});
 }
 const workbench=installWorkbench(document,{
-  invoke,read:readPreference,write:writePreference,requestFit,focusTerminal,showHistory,toolPanelFocus,
+  invoke,read:readPreference,write:writePreference,requestFit,focusTerminal,showHistory,toolPanelFocus,holdKey,
   findPanes:query=>terminalTabPicker.open(true,query),
   openFiles:()=>{if(!privatePane(activePaneKey()))return terminalFiles?.openLocalDirectory();},
   composing:()=>ime.isComposing(),
