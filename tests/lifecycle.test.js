@@ -38,6 +38,7 @@ import {installTerminalMouse} from '../web/terminal-mouse.js';
 import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from '../web/terminal-selection.js';
 import {installCommandLine,installTerminalShell} from '../web/terminal-shell.js';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
+import {holdReviewKey} from '../web/shortcut-settings.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 import {installHistory} from '../web/history.js';
@@ -123,7 +124,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){},layoutChanged(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
- Object.assign(context,{Event,installCommandLine,WALLPAPER_SCENES,followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
+ Object.assign(context,{Event,installCommandLine,holdReviewKey,WALLPAPER_SCENES,followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=selector==='body'?document.body:el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
@@ -3901,6 +3902,45 @@ async function modifierReceiptHarness(controlReceipt){
   const up=key=>{h.keyup(key);ime.handlers.keyup(key);};
   return {h,ime,down,up,event,log};
 }
+
+test('holding Enter to launch a tab does not send repeats or an orphan release to the new shell',async()=>{
+ const {h,down,up,event,log}=await modifierReceiptHarness(()=>true);
+ const launch=h.el('#new-jsh-tab');
+ launch.matches=selector=>selector.includes('.terminal-toolbar button');
+ h.focus('#new-jsh-tab');
+ const start=event('Enter','Enter',{target:launch,shiftKey:true});
+ h.keydown(start);
+ assert.ok(!start.defaultPrevented,'let the button receive its native click');
+ await h.click('#new-jsh-tab');
+ h.focus('#ime-input');
+ down(event('Enter','Enter',{shiftKey:true,repeat:true}));
+ h.keyup(event('Shift','ShiftLeft'));
+ down(event('Enter','Enter',{repeat:false})); // GTK after releasing Shift
+ up(event('Enter','Enter'));
+ await tick();
+ assert.deepEqual(log,[['activate',2,1],['activate',3,2]]);
+ down(event('Enter','Enter'));
+ up(event('Enter','Enter'));
+ await tick();
+ assert.deepEqual(log.slice(2),[['Enter','press',3],['Enter','release',3]]);
+});
+
+test('native session actions only hold their own Enter press',()=>{
+ const h=harness(async()=>null);
+ const button=h.el('#open');
+ button.matches=selector=>selector.includes('.terminal-toolbar button');
+ const press=(target,extra)=>({target,key:'Enter',code:'Enter',preventDefault(){this.defaultPrevented=true;},...extra});
+ for(const extra of [{isComposing:true},{keyCode:229},{getModifierState:key=>key==='AltGraph'},
+  {defaultPrevented:true},{key:'Escape',code:'Escape'},{key:' ',code:'Space'},{target:h.el('#ime-input')}]){
+  const first=press(button,extra);
+  h.keydown(first);
+  assert.equal(first.defaultPrevented,extra.defaultPrevented);
+  const held=press(h.el('#ime-input'),{key:first.key,code:first.code,repeat:true});
+  h.keydown(held);
+  assert.ok(!held.defaultPrevented,first.code);
+  h.keyup(held);
+ }
+});
 
 for(const leave of [false,true])test('move to tab '+(leave?'cancels on a focus round trip':'waits for the modifier receipt'),async()=>{
  const receipt=deferred();

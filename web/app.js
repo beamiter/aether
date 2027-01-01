@@ -45,7 +45,7 @@ import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from './termina
 import {installWorkbench} from './workbench.js';
 import {installCommandLine,installTerminalShell} from './terminal-shell.js';
 import {installTerminalTabPicker} from './terminal-tab-picker.js';
-import {installShortcutSettings} from './shortcut-settings.js';
+import {holdReviewKey,installShortcutSettings} from './shortcut-settings.js';
 import {installEvaWorkCard} from './eva-work-card.js';
 import {openEvaTaskAttention, openEvaTaskComposer, setWorkspaceEvaReviewer} from './workspace-native.js';
 import {acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket} from './ssh-reload.js';
@@ -6282,6 +6282,14 @@ const commandPalette=installTerminalShell(document,{
     }
     return inTerminal||inBlocks;
   },
+});
+// A native Enter click can hand focus to the PTY before keyup.
+// Let the control activate once, then keep the held press out of the new session.
+document.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.getModifierState?.('AltGraph')&&event.target?.matches?.(
+    '.terminal-toolbar button, #pane-menu form input, #workspace-new [data-new], #sidebar-terminals button, '+
+    '#open-integrated, #open-second-local, #startup-welcome-new'
+  ))holdReviewKey(event,holdKey);
 });
 paneMap=installPaneMap(document,{
   capture:capturePaneMap,restore:focusTerminal,holdKey:commandPalette.holdKey,
