@@ -185,7 +185,7 @@ let keyQueue={chain:Promise.resolve(),pending:0,locked:false};
 let exitedOwner=null;
 let sshSession=null,sshInputSuspended=false,detachedLocal=null,sshReloadNeeded=false,retainedLayoutBlocked=false;
 const sshTabsById=new Map();
-let activeSshView=null,switchingSshView=false,pendingTerminalClose=null,terminalCloseReview=null;
+let activeSshView=null,switchingSshView=null,pendingTerminalClose=null,terminalCloseReview=null;
 let terminalTabPicker=null,sidebarTabs=null,gitReview=null;
 let sshFocusOwner=null,sshMouseOwner=null,sshKeyboardOwner=null,sshHistoryOwner=null,sshHistoryNavigationOwner=null;
 let sshPoll=null;
@@ -633,7 +633,7 @@ const channelSnapshots=()=>typeof Channel==='function'?{frameVersion:CHANNEL_DEN
 const acceptAttachedSnapshot=(frame,attachment,options)=>options.frameVersion
   ?acceptChannelFrame(null,frame,{...attachment,frameVersion:options.frameVersion},true):acceptFull(null,frame,attachment);
 const storedWorkspaceGroups=invoke?readWorkspaceTabGroupsState():null;
-let savedWorkspace=invoke?readMixedWorkspaceLayout():null,savedGroupLayout=migrateWorkspaceTabGroupMetadata(storedWorkspaceGroups?.layout),mixedRestoreInProgress=false;
+let savedWorkspace=invoke?readMixedWorkspaceLayout():null,savedGroupLayout=migrateWorkspaceTabGroupMetadata(storedWorkspaceGroups?.layout),mixedRestoreInProgress=null;
 const workspaceLocalIds=new Map();
 let savedLayout=invoke?(threePanePreview?readThreePaneLayout():null)??readLocalShellLayout():null,protectSavedLayout=false;
 const sshCommands={poll_shell:'poll',poll_ssh_shell:'poll_with_status',poll_packed_shell:'poll_packed',ack_shell:'ack',shell_status:'status',history_shell:'history',search_local_history:'search_history',copy_projected_history:'history_copy',recover_shell:'recover',detach_shell:'detach',close_shell:'close',write_shell:'write',key_shell:'key',key_event_shell:'key_event',text_shell:'text',paste_shell:'paste',resize_shell:'resize',focus_shell:'focus',mouse_shell:'mouse'};
@@ -869,6 +869,12 @@ function renderTerminalTabs(){
 }
 function focusTerminalSurface(editable=!input.disabled){
   (editable?imeInput:canvas).focus({preventScroll:true});
+}
+// Parking the old view and rolling back a refused switch can each take an
+// IPC round trip. Keep the original caller through all of those steps.
+function attachFocusSource(){
+  const pending=switchingSshView||mixedRestoreInProgress;
+  return pending?pending.focusSource:document.activeElement;
 }
 // A disabled launch button can leave focus on body in WebKit. A different
 // control, e.g. a sidebar search, owns any typing that started while waiting.
@@ -2506,7 +2512,7 @@ function renderSshTabs(known=terminalTabs()){
       paneCount:group?.panes.length??1,private:privateGroup(group),
       unavailable:!!record.disconnected||!record.attachment});
     setTabState(record.button,record.id===activeSshView&&!!owner,
-      record.attachment?!canSwitchSshView():switchingSshView);
+      record.attachment?!canSwitchSshView():!!switchingSshView);
   }
   renderSavedSshTitles();
   findTabButton.hidden=known.length<2&&!known[0]?.split;
@@ -2587,7 +2593,7 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,afterC
 async function attemptLocalTab(){
   const change=changingTab;
   if(!change||change.busy)return;
-  const source=document.activeElement;
+  const source=attachFocusSource();
   const canFocus=()=>change.afterClose?canFocusAfterClose():!restoringLocalLayout&&canFocusOnAttach(source);
   change.busy=true;renderLocalTabs();
   status.textContent=change.targetEpoch===null?'Opening shell tab…':'Switching shell tabs…';
@@ -2951,6 +2957,7 @@ async function parkCurrentTerminalView(){
   setLocalTools(true);clearTerminalPaint();renderLocalTabs();
 }
 async function showManagedSsh(result,id,destination,{returned=false,catalogId=null,restored=false,afterClose=false}={}){
+  const focusSource=attachFocusSource();
   const attachment=acceptOwner(result?.owner);
   const prior=sshTabsById.get(id);
   if(returned&&!restored&&(!prior||prior.attachment.session!==attachment.session||
@@ -2982,11 +2989,11 @@ async function showManagedSsh(result,id,destination,{returned=false,catalogId=nu
     if(typeof result.save_warning==='string')status.textContent+=' '+result.save_warning;
   }
   renderTerminalStage();
-  if(!afterClose||canFocusAfterClose())focusTerminal();
+  if(afterClose?canFocusAfterClose():canFocusOnAttach(focusSource))focusTerminal();
 }
 async function inSshSwitch(change,{layoutMove=false}={}){
   if(!canSwitchSshView(layoutMove))return;
-  switchingSshView=true;setOpenDisabled(true);attach.disabled=button.disabled=true;
+  switchingSshView={focusSource:document.activeElement};setOpenDisabled(true);attach.disabled=button.disabled=true;
   terminalClipboard?.updateOwner();
   const previousRemote=sshTabsById.get(activeSshView);
   const previousLocal=owner&&!sshSession?owner.epoch:null;
@@ -3004,7 +3011,7 @@ async function inSshSwitch(change,{layoutMove=false}={}){
     }
     status.textContent=message;
   }finally{
-    switchingSshView=false;
+    switchingSshView=null;
     if(owner===null&&!changingTab){setOpenDisabled(false);attach.disabled=button.disabled=false;}
     renderLocalTabs();
     if(owner&&owner!==previousOwner&&owner.session===sshSession)restoreViewport();
@@ -3058,13 +3065,14 @@ openSecond.addEventListener('click',()=>{
 attachLocal.addEventListener('click',async()=>{
   const target=selectLocal();
   if(attachLocal.disabled||target===null||showLocal.disabled)return;
+  const focusSource=document.activeElement;
   // The target is explicitly selected. Only attach it after Rust confirms
   // retirement of the previous view and its input lease.
   if(owner){
     status.textContent='Switching local shell…';
     if(!(await detachView()))return;
   }
-  return reconnect(target);
+  return reconnect(target,null,focusSource);
 });
 open.addEventListener('click',()=>{dismissStartupWelcome();return openShell({configuration:defaultLocalTab});});
 openIntegrated.addEventListener('click',()=>{dismissStartupWelcome();return openShell({configuration:jshLocalTab});});
@@ -3141,7 +3149,7 @@ forgetSavedSsh.addEventListener('click',async()=>{
   }catch(error){if(request===savedSshRequest){status.textContent=String(error?.message??error);updateSavedSshSelection();}}
 });
 attach.addEventListener('click',()=>reconnect());
-async function reconnect(selected=null,saved=null){
+async function reconnect(selected=null,saved=null,focusSource=document.activeElement){
   const privateSaved=saved&&savedSshTitlePrivate(saved.id);
   if(pendingTerminalClose||settingSplit||epoch!==null||attach.disabled||selected&&sshSession!==null)return;
   const attempt=++generation;filePreview.dismiss();pasteReview.reset();ime.reset();history.reset();
@@ -3194,8 +3202,10 @@ async function reconnect(selected=null,saved=null){
     recordLocalLayout();
     renderLocalTabs();
     restoreViewport();
-    if(selected!==null)showLocal.focus();
-    if(selected===null)focusTerminal();
+    if(canFocusOnAttach(focusSource)){
+      if(selected!==null)showLocal.focus();
+      else focusTerminal();
+    }
     if(!confirmation.polling)await startTransport();
   }catch(e){if(generation===attempt)status.textContent=String(e?.message??e);}
   finally{if(generation===attempt&&epoch===null){setOpenDisabled(sshSession!==null);attach.disabled=false;button.disabled=sshSession!==null;}}
@@ -4732,7 +4742,7 @@ async function claimSshReload(){
       (missing?` ${missing} retained ${missing===1?'pane was':'panes were'} unavailable.`:'');
     if(!confirmation.polling)await startTransport();
     if(owner===nextOwner){
-      focusTerminal();
+      if(canFocusOnAttach(document.body,!typedBeforeLaunch))focusTerminal();
       if(view.version===2)recordLocalLayout();
     }
   }catch(error){
@@ -6528,7 +6538,7 @@ async function restoreWorkspace(checkpoint){
     savedLayout=checkpoint.local;
     return restoreLocalSavedLayout();
   }
-  mixedRestoreInProgress=true;protectSavedLayout=true;
+  mixedRestoreInProgress={focusSource:document.activeElement};protectSavedLayout=true;
   restoringPrivateTitles=grouped&&checkpoint.groups.some(group=>group.metadata?.privateTitle===true);
   let complete=false;
   const runtimeViews=new Map();
@@ -6600,7 +6610,7 @@ async function restoreWorkspace(checkpoint){
       for(const group of paneGroups.list())paneGroups.setMetadata(group.id,{privateTitle:true});
       restoringPrivateTitles=false;
     }
-    mixedRestoreInProgress=false;protectSavedLayout=!complete;
+    mixedRestoreInProgress=null;protectSavedLayout=!complete;
     if(complete)recordLocalLayout();
     renderLocalTabs();renderSavedLayout();
   }

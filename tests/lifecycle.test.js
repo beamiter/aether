@@ -3245,6 +3245,57 @@ test(`packed SSH reactivation applies settled viewport fit only when eligible ($
 });
 }
 
+test('a search keeps keyboard focus during SSH startup, fallback and workspace restore',async()=>{
+ const local={session:'a'.repeat(32),epoch:1,generation:1};
+ const remote={session:'b'.repeat(32),epoch:1,generation:1};
+ const id='c'.repeat(32),catalogId='d'.repeat(32);
+ const frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ for(const gate of ['park','open','poll','refused','return','restore']){
+  const storage=layoutStorage(null),focuses=[];
+  if(gate==='restore')saveMixedWorkspaceLayout({version:1,local:null,
+   views:[{id,kind:'ssh',catalogId}],order:[id],active:id},storage);
+  const h=harness(async(name,args)=>{
+   const action=args?.action;
+   if(name==='open_shell')return local;
+   if(name==='park_local_tab_for_ssh'&&gate==='park')h.focus('#library-query');
+   if(name==='activate_local_tab')return {Ok:{owner:{...local,generation:2},
+    frame:{...frame,session:local.session},input_allowed:true}};
+   if(name!=='ssh_terminal')return null;
+   if(action.operation==='open_view'){
+    if(gate==='open'||gate==='refused')h.focus('#library-query');
+    if(gate==='refused')return {error:'Synthetic SSH refusal'};
+    return {view_id:id,response:{owner:remote}};
+   }
+   if(action.operation==='restore_view'){
+    h.focus('#library-query');
+    return {view_id:id,response:{owner:remote,frame:{...frame,session:remote.session}}};
+   }
+   if(action.operation==='view'){
+    if(gate==='return')h.focus('#library-query');
+    return {view_id:id,response:null};
+   }
+   if(action.command?.kind==='poll'&&gate==='poll')h.focus('#library-query');
+   if(action.command?.kind==='status')return channelHealth(1);
+   return null;
+  },undefined,undefined,undefined,storage);
+  if(gate!=='restore')await h.click('#open');
+  for(const target of ['#ime-input','canvas'])h.el(target).focus=()=>focuses.push(target);
+  h.focus('body');
+  if(gate==='restore')await h.click('#restore-local-layout');
+  else{
+   h.el('#ssh-terminal-host').value='mock.invalid';await h.submitSsh();
+   if(gate==='return'){
+    assert.deepEqual(focuses,['#ime-input']);
+    focuses.length=0;
+    await h.click('#return-to-local-view');
+   }
+  }
+  assert.equal(h.el('#input').disabled,gate==='restore',gate);
+  assert.equal(h.el('#terminal-content').ownerDocument.activeElement,h.el('#library-query'),gate);
+  assert.deepEqual(focuses,[],gate);
+ }
+});
+
 for(const inputAllowed of [true,false]){
 test(`SSH tab activation focuses the rendered ${inputAllowed?'input':'read-only canvas'} after its first receipt`,async()=>{
  const local={session:'a'.repeat(32),epoch:1,generation:1};
@@ -3413,6 +3464,38 @@ test('SSH recovery retires the preceding generation’s batched frame and receip
  ]);
  assert.equal(painted.at(-1),3);
  assert.ok(!painted.includes(9));
+});
+
+test('reconnecting a retained shell only returns focus when its caller still owns the keyboard',async()=>{
+ const owner={session:'b'.repeat(32),epoch:1,generation:4};
+ const frame={...JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8')),session:owner.session};
+ for(const route of ['saved','selected','switch'])for(const search of [false,true]){
+  const local=route!=='saved';
+  const receipt=deferred(),focuses=[];
+  const h=harness(async(name,{action}={})=>{
+   if(name==='open_shell')return 2;
+   if(name==='list_local_shells')return route==='switch'?[2,1]:[1];
+   if(name==='attach_selected_local_shell'||action?.operation==='restore_saved')return receipt.promise;
+   if(action?.operation==='list_saved')return [{id:'c'.repeat(32),destination:'mock.invalid',created_ms:1}];
+   if(action?.command?.kind==='status')return channelHealth(1);
+   return null;
+  });
+  if(route==='switch')await h.click('#open');
+  for(const target of ['#manage-local','canvas'])h.el(target).focus=()=>focuses.push(target);
+  await h.click(local?'#manage-local':'#show-saved-ssh');
+  if(route==='switch'){
+   h.el('#local-shell-selection').value='1';
+   h.el('#local-shell-selection').handlers.change();
+  }
+  const button=local?'#attach-selected-local':'#resume-saved-ssh';
+  h.focus(button);
+  const pending=h.click(button);
+  h.focus(search?'#library-query':'body');
+  receipt.resolve({owner,frame});
+  await pending;
+  assert.match(h.el('#status').textContent,/view-only mode/);
+  assert.deepEqual(focuses,search?[]:[local?'#manage-local':'canvas'],route);
+ }
 });
 
 test('a fresh WebView selects a saved SSH shell explicitly and acknowledges it read-only',async()=>{
@@ -6100,7 +6183,13 @@ test(`composing SSH link loss uses one native reload ticket for ${packed?'packed
  assert.equal(prepared,1);assert.equal(reloads,1);assert.equal(h.el('#input').disabled,true);
  oldField.handlers.compositionend({data:'你好'});oldField.handlers.input({data:'你好',inputType:'insertText'});await tick();assert.deepEqual(sent,[]);
  lost=false;
- const restored=harness(reply,undefined,TextEncoder,()=>{},{},undefined,{sessionStorage});await tick();await tick();
+ const restored=harness(reply,undefined,TextEncoder,()=>{},{},undefined,{sessionStorage});
+ let focuses=0;
+ restored.el('#ime-input').focus=()=>focuses++;
+ restored.focus(packed?'#workspace-new':'body');
+ await tick();await tick();
+ assert.equal(focuses,packed?0:1,'SSH reload must respect an already focused workspace control');
+ restored.focus('#ime-input');
  assert.equal(claimed,1);assert.equal(restored.el('#input').value,'kept draft');assert.equal(restored.el('#input').disabled,false);
  const field=restored.el('#ime-input');field.handlers.compositionstart();field.handlers.compositionend({data:'世界'});await tick();
  assert.equal(sent.length,1);assert.equal(sent[0][0].generation,3);assert.equal(sent[0][1],'世界');
