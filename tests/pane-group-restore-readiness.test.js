@@ -33,9 +33,10 @@ async function restoreAtRemoteReceipt({dropMetadata = false} = {}) {
   let receiptEntered, finishReceipt;
   const entered = new Promise(resolve => {receiptEntered = resolve;});
   const confirmed = new Promise(resolve => {finishReceipt = resolve;});
+  const restoreLayout = {disabled: false};
   const context = {
-    restoreLayout: {disabled: false}, owner: null, localTabEpochs: new Set(),
-    mixedRestoreInProgress: false, protectSavedLayout: false, restoringPrivateTitles: false,
+    document: {activeElement: restoreLayout}, restoreLayout, owner: null, localTabEpochs: new Set(),
+    mixedRestoreInProgress: null, protectSavedLayout: false, restoringPrivateTitles: false,
     workspaceLocalIds: new Map(), sshTabsById: new Map(), localStream: null, status: {textContent: ''},
     groups: [], activeKey: null, recorded: false,
     rememberSshView(id, destination, attachment) {
@@ -106,9 +107,11 @@ test('actual restoreWorkspace exposes complete counts before committing saved gr
   assert.equal(oldReady(run.snapshot()), true, 'the former fixture can advance before the restored SSH snapshot is confirmed');
   assert.equal(ready(run.snapshot()), false, 'the exact marked group has not been restored yet');
   assert.equal(run.context.recorded, false);
+  assert.equal(run.context.mixedRestoreInProgress.focusSource, run.context.restoreLayout);
   run.finishReceipt(); await run.completed;
   assert.equal(ready(run.snapshot()), true);
   assert.equal(run.context.protectSavedLayout, false);
+  assert.equal(run.context.mixedRestoreInProgress, null);
   assert.equal(run.context.status.textContent, 'Restored saved workspace. SSH terminals are read only.');
 });
 
