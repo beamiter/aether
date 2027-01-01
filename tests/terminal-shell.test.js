@@ -874,6 +874,24 @@ test('scoped queries transfer the complete search string only on explicit activa
   assert.deepEqual(calls, ['Provider:Codex 中文']);
 });
 
+test('history scope preserves significant trailing spaces and the literal search prefix', () => {
+  for (const term of ['git ', 'echo 项目　', '-- ', '-- echo 项目  ', 'x'.repeat(4093)+' ']) {
+    const calls = [];
+    const ui = palette([], {sources:{'@':text=>[{label:'History', run:()=>calls.push(text)}]}});
+    ui.search('＠　'+term);
+    ui.enter();
+    assert.deepEqual(calls, [term]);
+  }
+  const calls = [];
+  for (const query of ['@　 ', '?  git  ']) {
+    const source = text => [{label:'Search', run:()=>calls.push(text)}];
+    const ui = palette([], {sources:{'@':source, '?':source}});
+    ui.search(query);
+    ui.enter();
+  }
+  assert.deepEqual(calls, ['', 'git']);
+});
+
 test('Ctrl+Tab cycles scopes in both directions and Ctrl+F edits only the query body', () => {
   const calls = [];
   const result = text => [{label:text, run:()=>calls.push(text)}];

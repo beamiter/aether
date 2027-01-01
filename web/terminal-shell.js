@@ -192,7 +192,8 @@ function paletteQuery(value, sources) {
   const raw = value.trimStart();
   const prefix = scopePrefix(raw, sources);
   const body = raw.slice(prefix.length).trimStart();
-  const term = body.trimEnd();
+  // A trailing space can change which command matches the history query.
+  const term = prefix === '@' ? body : body.trimEnd();
   return {value, prefix, body, term, filter: prefix === '#' ? tabQuery(term) : null};
 }
 
