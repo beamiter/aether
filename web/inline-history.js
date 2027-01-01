@@ -49,6 +49,33 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
   let reader = null;
   const surface = canvas.parentElement;
   let surfaceOverflow;
+  let notice;
+  function showNotice(rows, boundary) {
+    if (rows === undefined) {
+      notice?.remove();
+      notice = undefined;
+      return;
+    }
+    if (!surface || !document) return;
+    const cellHeight = `var(--terminal-cell-height, ${CELL_HEIGHT}px)`;
+    if (!notice) {
+      // Cover the live grid behind the shorter canvas. Keep this message
+      // outside the selectable rows and don't let clicks reach the PTY.
+      notice = document.createElement('div');
+      notice.setAttribute('role', 'status');
+      notice.addEventListener('pointerdown', event => event.preventDefault());
+      Object.assign(notice.style, {
+        position:'absolute', inset:'0', zIndex:'1', boxSizing:'border-box',
+        background:'var(--terminal-canvas-bg, #111820)', color:'var(--muted, #a4b5cd)',
+        textAlign:'center', overflow:'hidden', userSelect:'none', whiteSpace:'nowrap', textOverflow:'ellipsis',
+        fontSize:`min(1rem, calc(.8 * ${cellHeight}))`, lineHeight:cellHeight,
+      });
+      surface.insertBefore(notice, canvas);
+    }
+    const message = boundary ? `Snapshots may overlap after row ${boundary}.` : 'Partial history page. Scroll to read more.';
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.style.paddingTop = `calc(${rows} * ${cellHeight})`;
+  }
   let motion = null;
   function stopMotion() {
     if (motion) globalThis.cancelAnimationFrame?.(motion.id);
@@ -124,7 +151,9 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
         canvas.hidden && canvas.style.display === 'none') return;
     stopMotion();
     if (reader?.painted) selection?.reset();
+    if (reader?.loading) reader.loading.candidate = undefined;
     reader = null;
+    showNotice();
     if (surfaceOverflow !== undefined) {
       surface.style.overflow = surfaceOverflow;
       surfaceOverflow = undefined;
@@ -160,12 +189,12 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             return;
           }
           const top = current.edge - Math.ceil(current.distance);
-          const fraction = Math.ceil(current.distance) - current.distance;
-          const shownHeight = height + Number(fraction > 0);
-          const translate = -fraction * CELL_HEIGHT;
-          const end = Math.min(current.edge, top + shownHeight);
-          if (top >= first && top < first + page.rows.length &&
-              (end <= first + page.rows.length || !current.loading && current.requestedTop === top)) {
+          const offset = Math.ceil(current.distance) - current.distance;
+          const wanted = height + Number(offset > 0);
+          const end = Math.min(current.edge, top + wanted);
+          const limit = first + page.rows.length;
+          if (top >= first && top < limit &&
+              (end <= limit || !current.loading && current.requestedTop === top)) {
             // A reversal into the cached rows doesn't depend on the remote read.
             if (current.loading) current.loading.retired = true;
             const previous = current.painted;
@@ -173,11 +202,23 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
               surfaceOverflow = surface.style.overflow;
               surface.style.overflow = 'clip';
             }
+            // Even an exact request can return fewer rows than the viewport.
+            // A full 128-row page may lack just the extra fractional row.
+            const archived = Math.min(end, limit) - top;
+            // Reserve one line for a mismatch only if both snapshots will
+            // remain visible. Never cover a cell or hide the last live row.
+            const warn = current.unpaired && archived < height - 1 && end <= limit;
+            const displayed = height - Number(warn);
+            const shownHeight = end > limit ? archived : wanted - Number(warn);
+            const fraction = shownHeight === displayed ? 0 : offset;
+            const translate = -fraction * CELL_HEIGHT;
+            if (warn) showNotice(displayed, archived);
+            else showNotice(shownHeight < height ? shownHeight - fraction : undefined);
             canvas.style.transform = `translateY(${translate}px)`;
             // The extra raster row must not grow the native scroll range or
             // paint over the composer below the original terminal surface.
             canvas.style.clipPath = fraction > 0
-              ? `inset(${-translate}px 0 ${CELL_HEIGHT + translate}px 0)` : '';
+              ? `inset(${-translate}px 0 ${shownHeight > displayed ? CELL_HEIGHT + translate : 0}px 0)` : '';
             if (overlay?.style) Object.assign(overlay.style, {
               transform:canvas.style.transform, clipPath:canvas.style.clipPath,
               height:`${shownHeight * CELL_HEIGHT}px`,
@@ -186,8 +227,8 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
               previous.fraction = fraction;
               return;
             }
-            const archived = end - top;
             const shown = readerFrame(frame, page, top - first, archived, shownHeight);
+            if (current.unpaired && archived < shownHeight) shown.row_wrapped[archived - 1] = false;
             // Retained rows may still use the width at which they were written.
             canvas.style.backgroundColor = cssColor(frame.rows[0][0].background);
             let retained;
@@ -212,7 +253,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           if (current.loading) return;
           // Leave room on both sides of an upward scroll. Anchoring the
           // first requested row at the top would fetch a page per wheel row.
-          const spare = Math.floor((page.rows.length - shownHeight) / 2);
+          const spare = Math.floor((page.rows.length - wanted) / 2);
           const reserve = top < first && first - top <= spare && current.oldest === oldest ? spare : 0;
           const start = Math.max(0, top - reserve);
           if (current.requestedTop === start) {
@@ -258,8 +299,7 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
             return;
           }
           current.resume = null;
-          current.edge = next.total_rows;
-          current.distance = snapRow(current.edge - pageStart(next) - index - offset);
+          current.distance = snapRow(next.total_rows - pageStart(next) - index - offset);
           if (current.distance <= 0) {
             reset();
             return;
@@ -276,12 +316,24 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
           // scroll distance before clamping at the retained edge.
           const top = first + Math.min(next.rows.length - 1, requested);
           const moved = current.edge - current.distance - current.requestedTop;
-          current.edge = next.total_rows;
-          current.distance = Math.max(0, current.edge - top - moved);
+          current.distance = Math.max(0, next.total_rows - top - moved);
           current.requestedTop = top;
-          current.frame = getFrame() ?? frame;
         }
-        current.edge ??= next.total_rows;
+        if (!page || current.oldest !== oldest) {
+          // The archive and live frame share a terminal revision. A request
+          // queued behind new output can include the old frame's first rows.
+          // Conversely, the live frame may have advanced after capture.
+          current.edge = next.total_rows;
+          if (frame.revision !== next.revision) {
+            const live = request.candidate?.revision === next.revision ? request.candidate : getFrame();
+            if (live?.revision === next.revision && live.layout === frame.layout &&
+                live.session === current.owner.session && live.epoch === current.owner.epoch) current.frame = live;
+          }
+          // A coalesced update may have skipped the exact frame. Never
+          // join a soft wrap from a newer archive to an older frozen row.
+          current.unpaired = typeof current.frame.revision === 'string' &&
+            channelCounter(current.frame.revision) < channelCounter(next.revision);
+        }
         current.page = next;
         current.oldest = requestedOldest;
       }
@@ -429,11 +481,23 @@ export function installInlineHistory({canvas, viewport, getOwner, getFrame, fetc
       let resume = takePosition(attachment, localScope);
       if (owner !== next || scope !== localScope || (reader && oldest === null) || (source && !retained(source))) {
         reset();
-      } else if (reader && reader.frame.layout !== getFrame()?.layout) {
-        if (reader.resume && ready()) reader.frame = getFrame();
-        else {
-          resume = readingPosition();
-          reset();
+      } else if (reader) {
+        const live = getFrame();
+        if (reader.frame.layout !== live?.layout) {
+          if (reader.resume && ready()) {
+            reader.frame = live;
+            if (reader.loading) reader.loading.candidate = undefined;
+          } else {
+            resume = readingPosition();
+            reset();
+          }
+        } else if (reader.loading && !reader.page && !reader.loading.candidate &&
+            live?.session === owner.session && live.epoch === owner.epoch &&
+            live.revision !== reader.frame.revision && !Object.keys(live.images ?? {}).length) {
+          // The first frame after the wheel event may itself be superseded
+          // before the archive reply. Keep at most one image-free candidate
+          // on this request and admit it only by an exact revision match.
+          reader.loading.candidate = live;
         }
       }
       owner = next;

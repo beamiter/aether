@@ -393,12 +393,18 @@ async function selectionReader(getWindowBackend,scope=null,{concealed='',fetchPa
     fillRect(){},fillText(){},drawImage(){}};
   const handlers = new Map();
   let captured, available=false, focused=0, cleared=0;
-  const canvas = {style:{},getContext:()=>ctx, getBoundingClientRect:()=>({left:17,top:9 + (Number.parseFloat(canvas.style.transform?.slice(11)) || 0),width:60,height:Number.parseFloat(canvas.style.height) || 96}),
+  const surface = {style:{overflow:'auto'},insertBefore(node,before){
+    assert.equal(before,canvas);
+    this.notice=node;
+    node.remove=()=>{delete this.notice;};
+  }};
+  const canvas = {parentElement:surface, style:{},getContext:()=>ctx, getBoundingClientRect:()=>({left:17,top:9 + (Number.parseFloat(canvas.style.transform?.slice(11)) || 0),width:60,height:Number.parseFloat(canvas.style.height) || 96}),
     addEventListener(name,fn){handlers.set(name,[...(handlers.get(name)??[]),fn]);},
     setPointerCapture(id){captured=id;}, hasPointerCapture(id){return id===captured;},
     releasePointerCapture(){captured=undefined;}};
   const overlay = {style:{},replaceChildren(...spans){this.spans=spans;}};
-  const document = {hidden:false,events:{},createElement:()=>({style:{}}),
+  const document = {hidden:false,events:{},createElement:()=>({style:{},setAttribute(key,value){this[key]=value;},
+      addEventListener(key,listener){this[key]=listener;}}),
     addEventListener(name,fn){this.events[name]=fn;}};
   const reader = installInlineHistory({canvas,viewport,overlay,
     document,getWindowBackend,getOwner:()=>owner,getFrame:()=>frame,
@@ -434,6 +440,94 @@ async function selectionReader(getWindowBackend,scope=null,{concealed='',fetchPa
     change(value){frame={...frame,...value};}, state:()=>({captured,available,focused,cleared})};
 }
 
+test('the first archive page joins only the matching live revision when output races the read',async()=>{
+  const row=n=>[cell(String(n)),{...cell('界'),width:2,hyperlink_id:22},{...cell(' '),width:0},cell('!'),cell(' ')];
+  const live=(revision,first,images={})=>({revision,images,rows:[0,1,2,3].map(i=>row(first+i)),
+    row_wrapped:[],wrap_copy_ends:[],hard_copy_ends:[4,4,4,4]});
+  const before='9007199254740992',after='9007199254740993';
+  let revision=before,waiting;
+  const h=await selectionReader(undefined,null,{async fetchPage(owner){
+    const ids=revision===before?[1,2,3]:[1,2,3,4];
+    const page=JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision,cols:5,
+      total_rows:ids.length,offset:0,text:ids.map(id=>id+'界!').join('\n'),
+      hyperlinks:[{id:22,target:'https://example.test/path'}],
+      rows:ids.map(id=>({source:{row:String(id),column:0},text_offset_runs:[[2,1],[1,0],[1,1],[1,0]],
+        paint:packedRow({wrapped:false,cells:row(id)})}))});
+    if(waiting)await waiting;
+    return page;
+  }});
+  for(const timing of ['captured','late','superseded','image','cancel']){
+    revision=timing==='captured'?before:after;
+    h.reader.reset();
+    h.change(live(before,4));
+    let release;
+    waiting=new Promise(resolve=>{release=resolve;});
+    h.reader.page({key:'PageUp'});
+    h.change(live(after,5,timing==='image'?{transient:{}}:{}));
+    h.reader.update(h.owner,true,'1');
+    if(timing==='superseded'||timing==='image'){
+      h.change(live('9007199254740994',6));
+      h.reader.update(h.owner,true,'1');
+    }
+    if(timing==='cancel')h.reader.reset();
+    release();await settle();
+    if(timing==='cancel'){
+      assert.equal(h.reader.visibleFrame(),undefined);
+      continue;
+    }
+    if(timing==='image'){
+      assert.equal(h.reader.visibleFrame().images.transient,undefined);
+      continue;
+    }
+    h.drag([0,0],[3,3]);
+    const text=revision===before?'1界!\n2界!\n3界!\n4界!':'2界!\n3界!\n4界!\n5界!';
+    assert.equal(h.reader.selectionText(),text);
+    h.change(live('9007199254740995',6));
+    h.reader.update(h.owner,true,'1');
+    assert.equal(h.reader.selectionText(),text);
+  }
+});
+
+test('a skipped frame cannot join a concealed wrapped archive row to an older live row',async()=>{
+  const h=await selectionReader(undefined,null,{async fetchPage(owner){
+    return JSON.stringify({owner,version:CHANNEL_RENDITION_VERSION,revision:'32',cols:5,
+      total_rows:3,offset:0,text:'one\ntwo\nabc',
+      rows:['one','two','abc'].map((text,index)=>({
+        source:{row:String(index+1),column:0},text_offset_runs:[[3,1]],
+        paint:packedRow({wrapped:index===2,cells:[...text].map(ch=>({...cell(ch),style:ch==='b'?4:0}))}),
+      }))});
+  }});
+  h.reader.reset();
+  h.change({revision:'31'});
+  const wheel=async rows=>{
+    h.viewport.wheel({deltaX:0,deltaY:rows*24,deltaMode:0,preventDefault(){}});
+    await settle();
+  };
+  await wheel(-1);
+  const surface=h.canvas.parentElement;
+  assert.match(surface.notice.textContent,/overlap after row 1/);
+  assert.equal(h.reader.visibleFrame().rows.length,3);
+  h.drag([0,0],[1,2]);
+  assert.equal(h.reader.selectionText(),'a c\nstu');
+  h.change({revision:'34'});
+  h.reader.update(h.owner,true,'1');
+  assert.equal(h.reader.selectionText(),'a c\nstu');
+  h.reader.update(null,false);
+  assert.equal(surface.notice,undefined);
+  assert.equal(h.reader.snapshot(),null);
+
+  h.reader.update(h.owner,true,'1');
+  for(const height of [1,2]){
+    h.change({revision:'31',rows:['first','next '].slice(0,height).map(value=>[...value].map(cell))});
+    await wheel(-height/2);
+    assert.equal(surface.notice,undefined,'a notice must not displace the only live row');
+    assert.equal(h.reader.visibleFrame().rows.length,2);
+    assert.equal(h.reader.visibleFrame().row_wrapped[0],false);
+    h.reader.page({key:'PageDown'});
+    assert.equal(h.reader.active(),false);
+  }
+});
+
 async function pagedSelectionReader(total=256) {
   const labels=Array.from({length:total},(_,i)=>'R'+String(i+1).padStart(4,'0'));
   let size=128,first=0,waiting;
@@ -455,7 +549,7 @@ async function pagedSelectionReader(total=256) {
     wheel(rows){h.viewport.wheel({deltaX:0,deltaY:rows*24,deltaMode:0,preventDefault(){}});},
     top:()=>h.reader.visibleFrame()?.rows[0].map(c=>c.text).join(''),
     trim(count){first=count;h.reader.update(h.owner,true,String(first+1));},
-    shrink(){size=32;},
+    shrink(rows=32){size=rows;},
     pause(){
       let release,fail;
       waiting=new Promise((resolve,reject)=>{release=resolve;fail=reject;});
@@ -463,6 +557,48 @@ async function pagedSelectionReader(total=256) {
     },
   };
 }
+
+test('a byte-limited page covers the live grid without selecting unavailable history',async()=>{
+  const h=await pagedSelectionReader(),surface=h.canvas.parentElement;
+  h.shrink(3);
+  h.reader.reset();
+  h.reader.page({key:'PageUp'});await settle();
+  assert.equal(surface.notice,undefined);
+  h.wheel(-0.5);await settle();
+  assert.equal(h.top(),'R0253');
+  assert.equal(h.reader.visibleFrame().rows.length,3);
+  assert.equal(h.canvas.style.clipPath,'inset(12px 0 0px 0)');
+  assert.equal(surface.notice.role,'status');
+  assert.match(surface.notice.textContent,/partial history/i);
+  assert.equal(h.reader.previewPoint({clientX:20,clientY:74}),null);
+  h.drag([-0.25,0],[1.75,4]);
+  assert.equal(h.reader.selectionText(),'R0253\nR0254\nR0255');
+  h.wheel(0.5);await settle();
+  assert.equal(surface.notice,undefined);
+  assert.equal(h.top(),'R0254');
+  assert.equal(h.reader.visibleFrame().rows.length,4);
+  h.wheel(-1);await settle();
+  assert.ok(surface.notice);
+  h.reader.reset();
+  assert.equal(surface.notice,undefined);
+  assert.equal(surface.style.overflow,'auto');
+});
+
+test('an archive at the viewport limit never exposes the live canvas under a fractional scroll',async()=>{
+  const h=await pagedSelectionReader();
+  h.shrink(4);
+  h.reader.reset();
+  h.reader.page({key:'PageUp'});await settle();
+  h.wheel(-1.5);await settle();
+  assert.equal(h.reader.visibleFrame().rows.length,4);
+  assert.equal(h.top(),'R0252');
+  assert.equal(h.canvas.style.transform,'translateY(0px)');
+  assert.equal(h.overlay.style.height,'96px');
+  assert.equal(h.canvas.parentElement.notice,undefined);
+  h.wheel(1);await settle();
+  assert.equal(h.reader.visibleFrame().rows.length,5,'fraction retained for reversal');
+  assert.equal(h.canvas.style.transform,'translateY(-12px)');
+});
 
 test('small upward wheel steps reuse a page without skipping rows, including a shorter reply',async()=>{
   const h=await pagedSelectionReader();
