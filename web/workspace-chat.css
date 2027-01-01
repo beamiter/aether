@@ -201,3 +201,13 @@
   #chat-main, #chat-view {gap: 3px;}
   .chat-heading {padding-block: 0 4px;}
 }
+
+/* Keep Find next to the transcript so the query and the centered hit
+   fit together even when the history controls wrap onto several lines. */
+@media (max-height: 420px) {
+  @container chat (width < 32rem) {
+    #chat-view:has(#chat-find-bar:not([hidden])) > :is(.chat-heading,#chat-pages,#chat-context) {order: -1;}
+    #chat-find-query {scroll-margin-block-end: 5.5rem;}
+    #chat-find-bar:not([hidden]) ~ #chat-thread {min-height: 4rem;}
+  }
+}

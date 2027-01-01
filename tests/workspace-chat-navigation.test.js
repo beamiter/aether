@@ -932,6 +932,33 @@ test('find navigates saved messages by literal text on the current page and resp
   assert.deepEqual(h.actions.map(action=>action.operation),['create','history','history']);
 });
 
+test('Chat Find reveals explicit steps in a short panel without scrolling the panel on input',async t=>{
+  const h=await fixture(t,()=>assert.fail('unexpected request'),{turns:turns('needle')});
+  const thread=h.get('chat-thread'),query=h.get('chat-find-query'),seen=[];
+  const create=h.document.createElement;
+  Object.assign(thread,{clientHeight:76,scrollTop:0,getBoundingClientRect:()=>({top:100})});
+  h.document.createElement=tag=>{
+    const el=create(tag);
+    if(tag==='mark'){
+      el.getBoundingClientRect=()=>({top:200,height:20});
+      el.scrollIntoView=()=>seen.push('mark');
+    }
+    return el;
+  };
+  query.scrollIntoView=()=>seen.push('query');
+  const key=(key,extra={})=>h.get('chat-view').fire('keydown',{key,target:query,...extra});
+  key('f',{ctrlKey:true});
+  query.value='needle';query.fire('input');
+  key('F3',{isComposing:true});
+  assert.deepEqual(seen,['query']);
+  key('F3');
+  key('Home',{ctrlKey:true});
+  h.get('chat-find-next').click();
+  key('f',{ctrlKey:true});
+  assert.deepEqual(seen,['query','mark','mark','mark','query']);
+  assert.equal(h.document.activeElement,query);
+});
+
 test('copy preserves message and fenced code verbatim, including CRLF, without rendering markup',async t=>{
   const fence=String.fromCharCode(96).repeat(3);
   const code='  <b>literal</b>\r\n'+fence+'\r\n';

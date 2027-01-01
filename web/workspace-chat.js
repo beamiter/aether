@@ -342,7 +342,7 @@ export function installWorkspaceChat(document,invoke){
     matchCase.disabled=wholeWord.disabled=findInput.composing;
   }
 
-  function showMatch(index){
+  function showMatch(index,navigate=true){
     if(matches.length){
       matches[matchIndex].message.article.classList.remove('chat-match-current');
       matchIndex=(index+matches.length)%matches.length;
@@ -352,6 +352,7 @@ export function installWorkspaceChat(document,invoke){
       if(thread.clientHeight){
         const mark=message.mark.getBoundingClientRect(),box=thread.getBoundingClientRect();
         thread.scrollTop+=mark.top-box.top-Math.max(0,(thread.clientHeight-mark.height)/2);
+        if(navigate)message.mark.scrollIntoView?.({block:'nearest',inline:'nearest'});
       }
     }
     updateFindCount();
@@ -384,7 +385,7 @@ export function installWorkspaceChat(document,invoke){
     }
     // Appending results must not scroll the reader back to a previous hit.
     if(keepMatch)updateFindCount();
-    else showMatch(0);
+    else showMatch(0,false);
   }
 
   function commitFind(){
@@ -809,6 +810,7 @@ export function installWorkspaceChat(document,invoke){
     find.setAttribute('aria-expanded','true');
     query.focus();
     query.select();
+    query.scrollIntoView?.({block:'nearest',inline:'nearest'});
   }
   function closeFind(){
     findInput.reset();
