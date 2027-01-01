@@ -181,8 +181,9 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     const noun=view.panes?'pane':'tab',count=view.entries.length;
     const summary=count?`${count} matching ${noun}${count===1?'':'s'}.${view.available.length?'':` No ${noun}s are currently available.`}`:`No matching ${noun}s.`;
     const message=!isFocused()?'Focus this window to switch terminals.':input.composing?`Finish composing to select a ${noun}.`:
-      view.rosterError??view.filter.error??view.error??(view.busy?`Switching terminal ${noun}…`:
-        view.lost&&view.available.length?'The selection changed. Use ↑, ↓ or Tab to choose again.':summary);
+      view.rosterError??view.filter.error??(view.lost&&view.available.length?
+        `The selected ${noun} changed. Use ↑, ↓ or Tab to choose again.`:
+        view.error??(view.busy?`Switching terminal ${noun}…`:summary));
     if(status.textContent!==message)status.textContent=message;
   }
   function labelResult(button,entry){
@@ -252,7 +253,10 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
     const reading=refresh&&!view.busy&&retained&&readingPosition(view);
     const anchor=reading&&entries.find(entry=>sameTab(entry,reading.entry));
     const firstAvailable=view.available[0];
-    view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
+    // A switch temporarily disables the whole roster. Keep the requested
+    // target until the settled roster can validate it for a retry.
+    if(view.busy)view.selected=entries.find(entry=>sameTab(entry,view.selected))??view.selected;
+    else view.selected=retainedFocus??retained??entries.find(entry=>entry.current&&entry.available)??firstAvailable??null;
     const token={};view.render=token;view.entries=entries;
     announcement.textContent='';
     results.replaceChildren();
@@ -280,6 +284,7 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   }
   async function choose(view,entry,token){
     if(!isFocused()||!dialog.open||active!==view||view.busy||input.composing||selecting||view.render!==token||!entry.available||query.value!==view.text)return false;
+    highlight(view,entry); // A pointer click need not focus the button.
     let row;
     try{row=resolve(view,entry);}catch(error){view.error=String(error?.message??error);render(view);return false;}
     const noun=view.panes?'pane':'tab';

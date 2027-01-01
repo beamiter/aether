@@ -418,6 +418,64 @@ test('lost choice survives an empty roster until focusing a result or committing
  }
 });
 
+test('a refused switch retries the chosen tab or pane after the entire roster was busy',async()=>{
+ const a=descriptor(1,'First','local',{target:{}}),b=descriptor(2,'Second','ssh',{target:{}});
+ const current=descriptor(3,'Current','local',{current:true,target:{}});
+ for(const [panes,query] of [[false,''],[false,'-is:active'],[true,'-is:active']]){
+  let rows=[a,b,current],finish;
+  const h=setup(rows,()=>h.selected.length===1?new Promise(resolve=>finish=resolve):true,undefined,()=>rows);
+  h.picker.open(panes,query);
+  if(panes)h.buttons()[1].handlers.click(); // A pointer click need not focus the button.
+  else{if(query)h.key('End',{ctrlKey:true});else h.key('ArrowUp');h.key('Enter');}
+  assert.deepEqual(h.selected,[b]);
+  rows=rows.map(row=>({...row,available:false}));h.rows(rows);h.picker.refresh();
+  assert(h.buttons().every(button=>button.disabled));
+  assert.equal(h.buttons()[1].dataset.selected,'true');
+  h.key('Enter');h.key('ArrowUp');
+  const fresh={...b,title:'Renamed'};
+  rows=[a,current,fresh];h.rows(rows);h.picker.refresh();
+  finish(false);await tick();
+  assert.equal(h.focused(),h.control('query'));
+  assert.equal(h.buttons().at(-1).dataset.selected,'true');
+  assert.equal(h.buttons().at(-1).scrolled.block,'nearest');
+  h.key('Enter');await tick();
+  assert.deepEqual(h.selected,[b,fresh]);
+ }
+});
+
+test('a failed switch never retries a removed, replaced or filtered target on another terminal',async()=>{
+ const a=descriptor(1,'Build A'),b=descriptor(2,'Build B','ssh',{target:{}});
+ for(const next of [[a],[a,{...b,target:{}}],[a,{...b,available:false}],[a,{...b,title:'Private'}]]){
+  let fail;
+  const h=setup([a,b],()=>h.selected.length===1?new Promise((resolve,reject)=>fail=reject):true);
+  h.picker.open(false,'Build');h.key('ArrowDown');h.key('Enter');
+  h.rows([]);h.picker.refresh();h.rows(next);h.picker.refresh();
+  fail(Error('Tab is unavailable.'));await tick();
+  h.key('Enter');await tick();assert.deepEqual(h.selected,[b]);
+  assert.match(h.control('status').textContent,/choose again/i);
+  h.key('Home',{ctrlKey:true});h.key('Enter');await tick();
+  assert.deepEqual(h.selected,[b,a]);
+ }
+});
+
+test('a late failure cannot select a previous result over a new search or a reopened picker',async()=>{
+ const a=descriptor(1,'First'),b=descriptor(2,'Second');
+ for(const reopen of [false,true]){
+  let finish;
+  const h=setup([a,b],()=>h.selected.length===1?new Promise(resolve=>finish=resolve):true);
+  h.picker.open();h.key('ArrowDown');h.key('Enter');
+  if(reopen){h.picker.close();h.picker.open(false,'First');}
+  else h.query('First');
+  finish(false);await tick();
+  assert.equal(h.control('query').value,'First');
+  if(!reopen){
+   h.key('Enter');assert.deepEqual(h.selected,[b],'an uncommitted field change cannot retry the old target');
+   h.query('First');
+  }
+  h.key('Enter');await tick();assert.deepEqual(h.selected,[b,a]);
+ }
+});
+
 test('async failure stays open, while a late completion cannot close a newly opened picker',async()=>{
  const row=descriptor('a','A'),h=setup([row],()=>false);h.picker.open();await h.buttons()[0].handlers.click();
  assert(h.control('').open);assert.match(h.control('status').textContent,/could not be selected/);
