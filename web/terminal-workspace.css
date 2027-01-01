@@ -231,7 +231,13 @@
 @container workbench (width < 330px) {
   .terminal-toolbar {flex-wrap: wrap;}
 }
-@media (width < 820px) {
+/* Let the Git hint use the status text's space. Keep its line height and
+   the grid dimensions so the companion stays under the pointer. */
+@media (370px < width < 820px) {
+  .terminal-status:has(#git-empty-hint:not([hidden])) #status {visibility: hidden; flex-basis: 0;}
+}
+/* At this width the compact companion is hidden too. */
+@media (width <= 370px) {
   .terminal-status:has(#git-empty-hint:not([hidden])) :is(#status,#terminal-size) {display: none;}
 }
 
