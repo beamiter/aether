@@ -7,6 +7,7 @@ use crate::{
     BinaryChannelParts, EncodedChannelFrame, LiveFrameFormat, WireFrame,
 };
 use jterm_engine::{
+    command_blocks::CommandBlock,
     frame::{CellFrame, Screen},
     frame_retention::{process_frame_budget, RetainedCellFrame},
     input::{KeypadKey, Modifiers},
@@ -364,28 +365,34 @@ impl LiveBridge {
         &self,
         epoch: u32,
         after: u64,
-    ) -> Result<Vec<jterm_engine::command_blocks::CommandBlock>, String> {
-        self.check(epoch)?;
-        if !self.local_desktop || self.journal_session_id.as_deref() != Some(self.id.as_str()) {
-            return Ok(Vec::new());
-        }
-        let Some(blocks) = self
-            .session
-            .as_ref()
-            .expect("checked PTY")
-            .terminal()
-            .completed_command_blocks()
-        else {
-            return Ok(Vec::new());
-        };
-        if blocks.back().is_none_or(|block| block.sequence <= after) {
-            return Ok(Vec::new());
-        }
-        Ok(blocks
-            .iter()
-            .filter(|block| block.sequence > after)
+    ) -> Result<Vec<CommandBlock>, String> {
+        Ok(self
+            .journal_completed_since(epoch, after)?
             .cloned()
             .collect())
+    }
+
+    /// Borrow only live completions from this local jsh session. The journal
+    /// worker can skip ineligible output and stop at the first full queue
+    /// without copying the rest of the terminal's retained output.
+    pub fn journal_completed_since(
+        &self,
+        epoch: u32,
+        after: u64,
+    ) -> Result<impl Iterator<Item = &CommandBlock> + '_, String> {
+        self.check(epoch)?;
+        let blocks = self
+            .session
+            .as_ref()
+            .filter(|_| {
+                self.local_desktop && self.journal_session_id.as_deref() == Some(self.id.as_str())
+            })
+            .and_then(|session| session.terminal().completed_command_blocks())
+            .filter(|blocks| blocks.back().is_some_and(|block| block.sequence > after));
+        Ok(blocks
+            .into_iter()
+            .flatten()
+            .filter(move |block| block.sequence > after))
     }
 
     /// A change hint for coalescing desktop tab refreshes. The frame/status
@@ -2318,8 +2325,35 @@ mod journal_launch_tests {
             .journal_completed_commands(epoch, record.sequence)
             .unwrap()
             .is_empty());
+        let live = bridge
+            .journal_completed_since(epoch, 0)
+            .unwrap()
+            .find(|item| item.sequence == record.sequence)
+            .unwrap();
+        assert_eq!(live.output, record.output);
+        let retained = bridge
+            .session
+            .as_ref()
+            .unwrap()
+            .terminal()
+            .completed_command_blocks()
+            .unwrap()
+            .back()
+            .unwrap();
+        assert!(std::ptr::eq(live, retained));
+        assert!(bridge.journal_completed_since(epoch - 1, 0).is_err());
+        let bound = bridge
+            .journal_session_id
+            .replace("different-session".into());
+        assert!(bridge
+            .journal_completed_since(epoch, 0)
+            .unwrap()
+            .next()
+            .is_none());
+        bridge.journal_session_id = bound;
         let checkpoint = bridge.completed_pane_history(epoch).unwrap();
         bridge.close(epoch).unwrap();
+        assert!(bridge.journal_completed_since(epoch, 0).is_err());
         let mut restored = LiveBridge::local_desktop();
         let epoch = restored
             .open_desktop_shell(24, 80, true, None, "test")

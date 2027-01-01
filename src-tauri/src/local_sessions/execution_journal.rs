@@ -11,7 +11,7 @@ impl super::LocalSessions {
         for pane in self.registry.sessions.values_mut() {
             let Ok(records) = pane
                 .bridge
-                .journal_completed_commands(pane.target.epoch, pane.journal_recorded)
+                .journal_completed_since(pane.target.epoch, pane.journal_recorded)
             else {
                 continue;
             };
@@ -34,8 +34,8 @@ impl super::LocalSessions {
     }
 }
 
-fn submit_records(
-    records: Vec<CommandBlock>,
+fn submit_records<'a>(
+    records: impl IntoIterator<Item = &'a CommandBlock>,
     session: &str,
     enabled: bool,
     cursor: &mut u64,
@@ -45,7 +45,7 @@ fn submit_records(
         if record.sequence <= *cursor {
             continue;
         }
-        let Some(completed) = completed_output(&record, session, enabled) else {
+        let Some(completed) = completed_output(record, session, enabled) else {
             *cursor = record.sequence;
             continue;
         };
@@ -147,59 +147,70 @@ mod tests {
         let record = record();
         let mut cursor = 0;
         assert_eq!(
-            submit_records(
-                vec![record.clone()],
-                "owned-session",
-                true,
-                &mut cursor,
-                |_| Err(execution_journal::SubmitError::Full)
-            ),
+            submit_records([&record], "owned-session", true, &mut cursor, |_| Err(
+                execution_journal::SubmitError::Full
+            )),
             (true, false)
         );
         assert_eq!(cursor, 0);
         let mut accepted = 0;
         assert_eq!(
-            submit_records(
-                vec![record.clone()],
-                "owned-session",
-                true,
-                &mut cursor,
-                |_| {
-                    accepted += 1;
-                    Ok(())
-                }
-            ),
+            submit_records([&record], "owned-session", true, &mut cursor, |_| {
+                accepted += 1;
+                Ok(())
+            }),
             (false, false)
         );
         assert_eq!(cursor, 1);
-        submit_records(
-            vec![record.clone()],
-            "owned-session",
-            true,
-            &mut cursor,
-            |_| {
-                accepted += 1;
-                Ok(())
-            },
-        );
+        submit_records([&record], "owned-session", true, &mut cursor, |_| {
+            accepted += 1;
+            Ok(())
+        });
         assert_eq!(accepted, 1);
         let mut closed = 0;
         assert_eq!(
-            submit_records(
-                vec![record.clone()],
-                "owned-session",
-                true,
-                &mut closed,
-                |_| Err(execution_journal::SubmitError::Closed)
-            ),
+            submit_records([&record], "owned-session", true, &mut closed, |_| Err(
+                execution_journal::SubmitError::Closed
+            )),
             (false, true)
         );
         assert_eq!(closed, 1);
         let mut disabled = 0;
-        submit_records(vec![record], "owned-session", false, &mut disabled, |_| {
+        submit_records([&record], "owned-session", false, &mut disabled, |_| {
             panic!("disabled capture reached the writer")
         });
         assert_eq!(disabled, 1);
+    }
+
+    #[test]
+    fn disabled_records_are_not_replayed_and_backpressure_stops_iteration() {
+        let records = [1, 2, 3].map(|sequence| CommandBlock {
+            sequence,
+            shell_sequence: Some(sequence),
+            ..record()
+        });
+        let mut cursor = 0;
+        let status = submit_records(&records[..1], "owned-session", false, &mut cursor, |_| {
+            panic!("disabled output reached the writer")
+        });
+        assert_eq!((status, cursor), ((false, false), 1));
+        let mut pending = records.iter();
+        let status = submit_records(&mut pending, "owned-session", true, &mut cursor, |entry| {
+            assert_eq!(entry.lifecycle.seq(), 2);
+            Err(execution_journal::SubmitError::Full)
+        });
+        assert_eq!((status, cursor, pending.len()), ((true, false), 1, 1));
+        let mut pending = records.iter();
+        let status = submit_records(&mut pending, "owned-session", true, &mut cursor, |entry| {
+            assert_eq!(entry.lifecycle.seq(), 2);
+            Err(execution_journal::SubmitError::Closed)
+        });
+        assert_eq!((status, cursor, pending.len()), ((false, true), 2, 1));
+        let status = submit_records(&records, "owned-session", true, &mut cursor, |entry| {
+            assert_eq!(entry.lifecycle.seq(), 3);
+            Ok(())
+        });
+        assert_eq!((status, cursor), ((false, false), 3));
     }
 
     #[test]
