@@ -238,7 +238,7 @@ test('repeated matches show the preview’s Unicode coordinates without borrowin
 test('500 results from one log share one source lookup and remain distinct without the result index',async()=>{
  const text='x\n'.repeat(60000),hits=Array.from({length:500},(_,i)=>hit(1,'x',i*240));
  let reads=0;
- const f=fixture({scan:async()=>done(hits),recordFor:record=>{
+ const f=fixture({scan:async()=>done(hits),onBookmark:()=>{},recordFor:record=>{
   reads++;
   return {...record,output:{kind:'text',text}};
  }});
@@ -246,6 +246,9 @@ test('500 results from one log share one source lookup and remain distinct witho
  const labels=f.results.children.map(item=>item.children[0].textContent.replace(/ · \d+$/,''));
  assert.equal(new Set(labels).size,500);
  assert.match(labels.at(-1),/Line 59881 · Column 1/);
+ const bookmarks=f.results.children.map(item=>item.children[1]['aria-label']);
+ assert.equal(new Set(bookmarks).size,500);
+ assert.equal(bookmarks.at(-1),'Bookmark command #1 · Line 59881 · Column 1');
  assert.equal(reads,1);
 });
 
@@ -947,9 +950,31 @@ test('query or option changes reject stale buttons and delayed responses without
 
 test('empty query browses one real representative and capped, scan-limited and unavailable statuses stay distinct',async()=>{
  const f=fixture({scan:async()=>done([hit(2,'word')],{capped:true,scanIncomplete:true,scanLimited:false,unavailableOutputs:2})});
- await f.search('');assert.equal(f.calls[0][1],'');assert.match(f.status.textContent,/1 completed commands/);
+ await f.search('');assert.equal(f.calls[0][1],'');assert.match(f.status.textContent,/1 completed command\./);
  assert.match(f.status.textContent,/result limit/);assert.match(f.status.textContent,/unavailable for 2/);assert.doesNotMatch(f.status.textContent,/scan limit/);
  f.next.click();assert.deepEqual(f.textareas[2].selection,[0,4]);
+});
+
+test('the search live region reports one count for browsing, matches and restored selections',async()=>{
+ let hits=[hit(2,'word')];
+ const f=fixture({scan:async()=>done(hits)});
+ await f.search();
+ assert.equal(f.status.textContent,'1 match in retained commands or captured output.');
+ f.next.click();
+ const messages=[];
+ Object.defineProperty(f.status,'textContent',{set:text=>messages.push(text),get:()=>messages.at(-1)});
+ await f.controller.refresh();
+ assert.deepEqual(messages.filter(text=>/\d/.test(text)),['Match 1 of 1.']);
+ hits.push(hit(1,'word',3));
+ await f.search('');
+ assert.equal(f.status.textContent,'2 completed commands.');
+ await f.search();
+ assert.equal(f.status.textContent,'2 matches in retained commands or captured output.');
+ hits=[];
+ await f.search('');
+ assert.equal(f.status.textContent,'No eligible completed commands.');
+ await f.search();
+ assert.equal(f.status.textContent,'No matches in retained commands or captured output.');
 });
 
 test('background refresh preserves active identity/rank across revisions without stealing selection or focus',async()=>{

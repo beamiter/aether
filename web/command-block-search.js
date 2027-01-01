@@ -372,6 +372,12 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     const location=value.locations?.get(value.hits[value.index]);
     return `${value.browse?'Command':'Match'} ${value.index+1} of ${value.hits.length}.${location?' '+location+'.':''}${limits(value)}`;
   }
+  function resultCount(value){
+    const count=value.hits.length;
+    if(!count)return value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.';
+    if(value.browse)return `${count} completed ${count===1?'command':'commands'}.`;
+    return `${count} ${count===1?'match':'matches'} in retained commands or captured output.`;
+  }
   function limits(value){
     let message=value.capped?' The result limit was reached.':'';
     if(value.scanLimited)message+=' The search reached its scan limit.';
@@ -429,7 +435,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         if(onBookmark){
           const mark=document.createElement('button');mark.type='button';mark.className='command-match-bookmark';
           mark.dataset.bookmarked=String(hit.bookmarked);mark.textContent=hit.bookmarked?'Unbookmark':'Bookmark';
-          mark.title=mark.textContent+' command #'+hit.record.sequence;mark.setAttribute('aria-label',mark.title);
+          mark.title=mark.textContent+' command #'+hit.record.sequence;
+          mark.setAttribute('aria-label',location?mark.title+' · '+location:mark.title);
           mark.addEventListener('click',()=>bookmark(value,index));item.append(mark);value.bookmarks.push(mark);
         }
         tabStop(value,index,index===0);
@@ -439,8 +446,6 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       if(!preserveSelection)results.scrollTop=0;
       if(found.hits.length>=100)value.renderedAt=performance.now();
       navigation(value);
-      status.textContent=`${found.hits.length?`${found.hits.length} ${value.browse?'completed commands':'matches in retained commands or captured output'}.`:
-        value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.'}${limits(value)}`;
       const retained=wanted?found.hits.findIndex(hit=>hitKey(hit)===wanted):-1;
       if(retained<0)releaseRange();
       const index=retained>=0?retained:wanted&&Number.isInteger(intent.rank)?Math.min(intent.rank,found.hits.length-1):-1;
@@ -449,6 +454,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
         choose(value,index);
       }
       applySteps(value);
+      // A restored or queued selection already announced its position and
+      // total. Avoid a second count in the live region for the same scan.
+      if(value.index<0)status.textContent=resultCount(value)+limits(value);
       // Replacing a long result list can reset its scrollTop in WebKit.
       // Reveal the retained row without reopening a card or taking over a
       // manual output selection. Navigation above already reveals a new hit.
