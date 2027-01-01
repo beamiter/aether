@@ -770,6 +770,62 @@ test('editing a search starts the list at the top and clears only the range it s
  assert.equal(selected,manual);
 });
 
+test('typing after a Unified jump resumes the original query selection across navigation and refresh',async()=>{
+ const output={textContent:'ab ab',firstChild:{length:5},scrollIntoView(){}};
+ let plain=false;
+ const f=fixture({
+  cardFor:()=>({querySelector:selector=>selector==='textarea'?(plain?f.textareas[1]:null):output}),
+  scan:()=>done([hit(1,'ab'),hit(1,'ab',3)]),
+ });
+ f.document.activeElement=f.input;
+ let selected;
+ const selection={
+  get rangeCount(){return selected?1:0;},getRangeAt(){return selected;},
+  addRange(range){
+   selected=range;
+   // Both engines keep focus but report 0,0 while the output is selected.
+   f.input.setSelectionRange(0,0,'none');
+  },
+  removeAllRanges(){selected=null;},
+ };
+ f.document.getSelection=()=>selection;
+ f.input.setSelectionRange=(selectionStart,selectionEnd,selectionDirection)=>{
+  Object.assign(f.input,{selectionStart,selectionEnd,selectionDirection});
+ };
+ const caret=()=>[f.input.selectionStart,f.input.selectionEnd,f.input.selectionDirection];
+ const original=[1,2,'backward'];
+ await f.search('ab');
+ f.input.setSelectionRange(...original);
+ f.textareas[1].value=output.textContent;
+ f.press(f.input);
+ plain=true;
+ f.press(f.input);
+ assert.equal(selected,null);
+ assert.deepEqual(caret(),original,'switching from styled output to a textarea also restores editing');
+ plain=false;
+ f.press(f.input,{key:'ArrowUp'});
+ const manual={start:0,end:4};
+ selection.addRange(manual);
+ f.press(f.input,{key:'c',ctrlKey:true});
+ f.press(f.input,{key:'ArrowRight'});
+ assert.equal(selected,manual,'the search does not own a newer manual selection');
+ for(const key of ['c','Backspace','ArrowLeft','Ctrl+A','paste','IME']){
+  f.input.setSelectionRange(...original);
+  f.press(f.input,{key:'ArrowDown'});
+  f.press(f.input,{key:'ArrowUp'});
+  f.controller.invalidateForRefresh();await f.controller.refresh();
+  assert.equal(f.press(f.input,{key:'c',ctrlKey:true}),false);
+  assert.ok(selected,'copy keeps the highlighted output');
+  if(key==='paste')f.input.events.paste();
+  else if(key==='IME'){
+   f.form.events.compositionstart();
+   f.input.events.compositionstart();
+  }else assert.equal(f.press(f.input,key==='Ctrl+A'?{key:'a',ctrlKey:true}:{key}),false);
+  assert.deepEqual(caret(),original,key);
+  assert.equal(selected,null,key);
+ }
+});
+
 test('F3 reveals the selected line inside a long output while the query keeps focus',async()=>{
  const prefix='x\n'.repeat(60000)+'🧪文 ',match='完成';
  const text=prefix+match+'\n'+'y\n'.repeat(100)+match+'\n';

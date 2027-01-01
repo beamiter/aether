@@ -196,7 +196,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(!intentOwner&&!form.hidden)enterOwner();
   }
   form.addEventListener('focusin',resume);
-  form.addEventListener('compositionstart',resume,true);
+  form.addEventListener('compositionstart',()=>{resume();releaseRange();},true);
+  input.addEventListener('paste',releaseRange);
   input.addEventListener('beforeinput',resume);
   const current=value=>!!value&&request===value&&getOwner()===value.owner&&!form.hidden&&
     signature(input.value,options())===value.signature;
@@ -315,8 +316,13 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     // Chromium can keep the highlighted command or Unified output when a
     // checkbox takes focus. Leave a subsequent manual selection untouched.
     const selection=document.getSelection();
-    if(selection?.rangeCount===1&&selection.getRangeAt(0)===activeRange)selection.removeAllRanges();
-    activeRange=null;
+    const {range,caret}=activeRange;activeRange=null;
+    if(selection?.rangeCount===1&&selection.getRangeAt(0)===range){
+      selection.removeAllRanges();
+      // A document selection leaves focus in the query but prevents native
+      // edits. WebKit also loses the caret when the next hit is a textarea.
+      if(caret&&document.activeElement===input&&(!request||request.query===input.value))input.setSelectionRange(...caret);
+    }
   }
   function releaseSpace(value){
     if(!value?.keepSpace)return;
@@ -367,7 +373,9 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     choose(value,index);
     if(scroll)revealResult(value.buttons[index]);
     releaseRange();
-    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll,view,onRange:range=>{activeRange=range;}});
+    const caret=!focus&&document.activeElement===input
+      ?[input.selectionStart,input.selectionEnd,input.selectionDirection]:null;
+    const target=openBlockHit(document,cardFor(hit.record),hit,{focus,scroll,view,onRange:range=>{activeRange={range,caret};}});
     if(!target){view.clear();status.textContent='Refresh blocks to open this result, then search again.';return false;}
     intents.get(session(value.owner))?.recall.remember(value.query,value.options);
     value.focusTarget=target;
@@ -497,6 +505,11 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   const ownsBookmarkShortcut=target=>!!onBookmark&&current(request)&&request.index>=0&&
     (form.contains(target)||results.contains(target)||target===request.focusTarget);
   panel.addEventListener('keydown',event=>{
+    if(event.target===input&&!event.defaultPrevented&&activeRange?.caret){
+      const shortcut=(event.ctrlKey||event.metaKey)&&!event.getModifierState?.('AltGraph');
+      if(event.keyCode===229||['Dead','Backspace','Delete','ArrowLeft','ArrowRight','Home','End'].includes(event.key)||
+          (shortcut?/^[avxyz]$/i.test(event.key):/^.$/u.test(event.key)))releaseRange();
+    }
     const value=request;
     if(event.defaultPrevented||event.metaKey||event.getModifierState?.('AltGraph')||composition.composing||
         event.isComposing||event.keyCode===229||form.hidden||!getOwner())return;
