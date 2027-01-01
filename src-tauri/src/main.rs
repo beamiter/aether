@@ -215,6 +215,37 @@ async fn local_shell_working_directories<R: tauri::Runtime>(
     .await
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn phone_tab_requests<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    stream: Channel<local_sessions::PhoneTabIntent>,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.watch_phone_tabs(stream);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn decline_phone_tab<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    bridge: tauri::State<'_, Arc<Mutex<LocalSessions>>>,
+    unavailable: bool,
+    id: String,
+) -> Result<(), String> {
+    require_terminal_window(&window)?;
+    run_bridge(bridge.inner().clone(), move |sessions| {
+        sessions.decline_phone_tab(&id, unavailable);
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri binds the top-level IPC fields to separate arguments.
 async fn activate_local_tab<R: tauri::Runtime>(
@@ -228,6 +259,7 @@ async fn activate_local_tab<R: tauri::Runtime>(
     agent_cli: Option<local_sessions::AgentCli>,
     working_directory: Option<String>,
     folder_launch_token: Option<String>,
+    phone_tab: Option<String>,
     pane_history_id: Option<String>,
     frame_version: Option<u8>,
     window_pixels: Option<ViewportPixels>,
@@ -235,6 +267,22 @@ async fn activate_local_tab<R: tauri::Runtime>(
     require_terminal_window(&window)?;
     let fresh_local = fresh_local.unwrap_or(false);
     // Reject conflicts before consuming a Files grant or touching history.
+    if phone_tab.is_some()
+        && (!cfg!(target_os = "linux")
+            || owner.is_none()
+            || target_epoch.is_some()
+            || !preserve_input
+            || fresh_local
+            || remote_host.is_some()
+            || agent_cli.is_some()
+            || working_directory.is_some()
+            || folder_launch_token.is_some()
+            || pane_history_id.is_some())
+    {
+        return Ok(Err(
+            "A phone tab requires a live local view without launch overrides.".into(),
+        ));
+    }
     if agent_cli.is_some()
         && (folder_launch_token.is_some()
             || working_directory.is_some()
@@ -333,6 +381,10 @@ async fn activate_local_tab<R: tauri::Runtime>(
             history,
             window_pixels,
         };
+        #[cfg(target_os = "linux")]
+        if let (Some(id), Some(owner)) = (phone_tab, owner.as_ref()) {
+            return Ok(bridge.activate_phone_tab(&id, owner, options, weak));
+        }
         Ok(if fresh_local {
             bridge.activate_fresh_local(options, weak)
         } else {
@@ -1501,6 +1553,10 @@ fn application<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<
             local_shell_working_directories,
             validate_local_shell_directories,
             activate_local_tab,
+            #[cfg(target_os = "linux")]
+            phone_tab_requests,
+            #[cfg(target_os = "linux")]
+            decline_phone_tab,
             attach_selected_local_shell,
             attach_shell,
             detach_shell,

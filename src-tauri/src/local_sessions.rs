@@ -1,5 +1,9 @@
 //! Local desktop ownership, separate from the SSH transport.
 mod agent_cli;
+#[cfg(target_os = "linux")]
+mod phone_tabs;
+#[cfg(target_os = "linux")]
+pub(crate) use phone_tabs::Intent as PhoneTabIntent;
 mod chat;
 mod clipboard;
 pub(crate) mod close_batch;
@@ -213,6 +217,13 @@ struct OwnedLocalPty {
     journal_recorded: u64,
 }
 
+enum TabOrigin {
+    Current,
+    Fresh,
+    #[cfg(target_os = "linux")]
+    Phone(std::fs::File),
+}
+
 pub(crate) struct TabActivation {
     pub(crate) preserve_input: bool,
     pub(crate) integrated: bool,
@@ -359,6 +370,8 @@ pub(crate) struct LocalSessions {
     worker: Option<LocalWorker>,
     history_writer: Option<HistoryWriter>,
     pending_tab: Option<PendingTab>,
+    #[cfg(target_os = "linux")]
+    phone_tabs: phone_tabs::PhoneTabs,
     parked_view: Option<(Attachment, bool)>,
     stream: Option<LocalStream>,
     defer_wake: bool,
@@ -766,7 +779,7 @@ impl LocalSessions {
         options: TabActivation,
         shared: Weak<Mutex<Self>>,
     ) -> Result<AttachedView, String> {
-        self.activate_tab_inner(owner, target_epoch, options, shared, false)
+        self.activate_tab_inner(owner, target_epoch, options, shared, TabOrigin::Current)
     }
 
     /// An explicit New Local request from a parked remote view. No submitted
@@ -788,7 +801,7 @@ impl LocalSessions {
                 "A fresh local shell requires no source, directory, restored history identity, or preserved input.".into(),
             );
         }
-        self.activate_tab_inner(None, None, options, shared, true)
+        self.activate_tab_inner(None, None, options, shared, TabOrigin::Fresh)
     }
 
     fn activate_tab_inner(
@@ -797,8 +810,9 @@ impl LocalSessions {
         target_epoch: Option<u32>,
         options: TabActivation,
         shared: Weak<Mutex<Self>>,
-        fresh_local: bool,
+        origin: TabOrigin,
     ) -> Result<AttachedView, String> {
+        let fresh_local = matches!(&origin, TabOrigin::Fresh);
         let TabActivation {
             preserve_input,
             integrated,
@@ -901,22 +915,28 @@ impl LocalSessions {
         self.ensure_worker(shared)?;
         self.ensure_history_writer(history.is_some())?;
 
-        let inherited_directory = if let Some(path) = directory.as_deref() {
-            Some(open_directory(path)?)
-        } else if target_epoch.is_none() && remote_host.is_none() {
-            match owner {
-                Some(owner) => {
-                    let source = self.registry.reader(&owner.session)?;
-                    if source.remote_shell {
-                        None
-                    } else {
-                        Some(source.bridge.pin_shell_directory(owner)?)
+        let inherited_directory = match origin {
+            #[cfg(target_os = "linux")]
+            TabOrigin::Phone(file) => Some(file),
+            _ => {
+                if let Some(path) = directory.as_deref() {
+                    Some(open_directory(path)?)
+                } else if target_epoch.is_none() && remote_host.is_none() {
+                    match owner {
+                        Some(owner) => {
+                            let source = self.registry.reader(&owner.session)?;
+                            if source.remote_shell {
+                                None
+                            } else {
+                                Some(source.bridge.pin_shell_directory(owner)?)
+                            }
+                        }
+                        None => None,
                     }
+                } else {
+                    None
                 }
-                None => None,
             }
-        } else {
-            None
         };
         let colors = *self
             .terminal_colors
@@ -1099,6 +1119,8 @@ impl LocalSessions {
     /// The native WebView started a new document. Retire its old attachment
     /// and any unknown input while leaving the already launched PTY running.
     pub(crate) fn retire_renderer(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        self.phone_tabs.clear();
         if let Some(id) = self.registry.reader.clone() {
             self.discard_group_reload_writers();
             let owned = self.registry.reader(&id)?;
@@ -1269,6 +1291,14 @@ impl LocalSessions {
             };
             let active = self.registry.reader.as_ref() == Some(&owner.session);
             let writable = (active || owned.parked_input) && bridge.phone_writable(&owner);
+            if job.tab().is_some() {
+                if writable && !owned.remote_shell {
+                    self.phone_tabs.offer(job, owner.epoch);
+                } else {
+                    job.reject(Reply::ReadOnly);
+                }
+                continue;
+            }
             job.answer(owner.generation, writable, |input| {
                 let Some(write) = input else {
                     if let Some(cursor) = &history_cursor {

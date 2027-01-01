@@ -2635,6 +2635,7 @@ async function attemptLocalTab(){
       const options=channelSnapshots();
       const launch=change.targetEpoch===null&&change.configuration.shell==='jsh'?{integrated:true}:{};
       if(change.folderLaunchToken)launch.folderLaunchToken=change.folderLaunchToken;
+      if(change.targetEpoch===null&&change.configuration.phoneTab)launch.phoneTab=change.configuration.phoneTab;
       if(change.targetEpoch===null&&change.configuration.agentCli)launch.agentCli=change.configuration.agentCli;
       if(change.freshLocal)launch.freshLocal=true;
       if(change.targetEpoch===null&&change.configuration.remoteHost)launch.remoteHost=change.configuration.remoteHost;
@@ -2771,6 +2772,29 @@ document.addEventListener('aether-files-terminal',event=>{
     if(!opened)throw Error(status.textContent||'The folder terminal was not confirmed. Retry its existing tab activation.');
   });
 });
+
+// Deliver native phone requests through the same admission, draft, pending
+// input and stream handoff as the + button. The backend owns the directory
+// and launch profile. The WebView can only accept or decline one live id.
+if (invoke && typeof Channel === 'function') {
+  try {
+    const requests=new Channel();
+    requests.onmessage=({id,epoch:source,start})=>{
+      const allowed=canLaunchLocalTab()&&!startupSettings?.safeMode&&sshSession===null
+        &&localTabEpochs.has(source)&&!remoteShellTabs.has(source)&&!privatePane(source)
+        &&!privatePane(epoch)&&!remoteShellTabs.has(epoch)&&!keyQueue.locked&&!input.disabled
+        &&['shell','block','unified','chat','codex','agy'].includes(start);
+      const configuration=shellConfiguration(start);
+      const unavailable=configuration.shell==='jsh'&&!startupSettings?.jshAvailable;
+      if(allowed&&!unavailable&&launchLocalTab({...configuration,phoneTab:id,
+        ...(start==='codex'?{title:'Codex CLI'}:start==='agy'?{title:'agy CLI'}:{})}))return;
+      void invoke('decline_phone_tab',{id,unavailable}).catch(()=>{});
+    };
+    void invoke('phone_tab_requests',{stream:requests}).catch(()=>{});
+  } catch {
+    // A renderer without Channel support can still open ordinary local tabs.
+  }
+}
 
 let defaultLocalTab=plainLocalTab;
 newTab.addEventListener('click',()=>{if(!newTab.disabled)return launchLocalTab(defaultLocalTab);});

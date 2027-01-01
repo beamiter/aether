@@ -190,8 +190,11 @@ const channelHealth=epoch=>({epoch,exited:false,drained:false,write_error:null,d
 async function modePalette(settings={},requests=[],launchError=()=>null) {
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const launches=[], preferences=new Map([['aether.new-tab-view','unified'],['aether.startup','chat']]);
- let palette;
+ let palette,phone;
+ const declined=[];
  const h=harness(async(name,args)=>{
+  if(name==='phone_tab_requests'){phone=args.stream.onmessage;return null;}
+  if(name==='decline_phone_tab'){declined.push(args);return null;}
   if(name==='claim_startup_options')return {apply:false,start:false,execute:false,noRestore:false,
    mode:null,defaultView:'block',jshAvailable:true,...settings};
   if(name==='recover_shell'){
@@ -221,8 +224,50 @@ async function modePalette(settings={},requests=[],launchError=()=>null) {
   assert.equal(button.children[0].textContent,label);
   return button;
  }
- return {h,palette,find,launches,preferences};
+ return {h,palette,find,launches,preferences,phone,declined};
 }
+
+test('phone tabs use a one-use request ID, keep the desktop draft and accept a parked source',async()=>{
+ const requests=[];
+ const {h,find,phone,declined,preferences}=await modePalette({},requests);
+ find('New Shell tab').click();await tick();
+ h.el('#input').value='unfinished';
+ for(const [index,start] of ['shell','block','unified','chat','codex','agy'].entries()){
+  const id=String(index+1).repeat(32);
+  phone({id,epoch:1,start});
+  await tick();
+  const request=requests.at(-1);
+  assert.equal(request.phoneTab,id);
+  assert.equal(request.owner.epoch,index+1);
+  assert.equal(request.targetEpoch,null);
+  assert.equal(request.preserveInput,true);
+  assert.equal(request.integrated===true,['block','unified','chat'].includes(start));
+  assert.equal(request.workingDirectory,undefined);
+  assert.equal(request.agentCli,undefined);
+  assert.equal(request.remoteHost,undefined);
+  assert(!JSON.stringify([...preferences]).includes(id));
+ }
+ assert.equal(requests.length,7);
+ assert.equal(declined.length,0);
+ assert.equal(h.el('#input').value,'');
+ phone({id:'c'.repeat(32),epoch:91,start:'shell'});
+ phone({id:'d'.repeat(32),epoch:1,start:'custom'});
+ await tick();
+ assert.deepEqual(declined.map(v=>v.id),['c'.repeat(32),'d'.repeat(32)]);
+ assert.equal(requests.length,7);
+});
+
+test('phone tabs decline private, safe mode and missing jsh launches without substituting a shell',async()=>{
+ for(const settings of [{safeMode:true},{jshAvailable:false},{}]){
+  const {h,find,phone,declined,launches}=await modePalette(settings);
+  find('New Shell tab').click();await tick();
+  if(!Object.keys(settings).length)await h.click('#workspace-group-private-title');
+  phone({id:'a'.repeat(32),epoch:1,start:'chat'});await tick();
+  assert.equal(declined.length,1);
+  assert.equal(declined[0].unavailable,settings.jshAvailable===false);
+  assert.equal(launches.length,1);
+ }
+});
 
 test('local CLI launches use fixed new-tab choices, not a command sent to the active shell',async()=>{
  const requests=[];
@@ -2568,7 +2613,7 @@ test('a rejected stream snapshot requires recovery before compatibility polling 
  const h=harness(async(name,args)=>{
   calls.push(name);
   switch(name){
-   case 'workspace_attention_watch':return null;
+   case 'phone_tab_requests':case 'workspace_attention_watch':return null;
    case 'open_shell':return first;
    case 'subscribe_local_shell':outgoing=args.stream.onmessage;return null;
    case 'recover_shell':return {owner:next,frame,input_allowed:true};
@@ -2585,10 +2630,10 @@ test('a rejected stream snapshot requires recovery before compatibility polling 
  assert.equal(painted.length,0);assert.equal(h.el('#input').disabled,true);
  assert.equal(descriptions,0,'a rejected frame must not publish cursor metadata');
  assert.match(h.el('#status').textContent,/Recover the output snapshot/);
- assert.deepEqual(calls,['workspace_attention_watch','open_shell','subscribe_local_shell']);
+ assert.deepEqual(calls,['phone_tab_requests','workspace_attention_watch','open_shell','subscribe_local_shell']);
  await h.click('#recover');
  assert.equal(h.el('#input').disabled,false);assert.equal(h.el('#health').dataset.transport,'poll');
- assert.deepEqual(calls,['workspace_attention_watch','open_shell','subscribe_local_shell','recover_shell','ack_shell','poll_shell']);
+ assert.deepEqual(calls,['phone_tab_requests','workspace_attention_watch','open_shell','subscribe_local_shell','recover_shell','ack_shell','poll_shell']);
  assert.deepEqual(painted,[frame.revision]);
  assert.equal(descriptions,1,'compatibility recovery describes only after its committed paint');
 });
@@ -6934,7 +6979,7 @@ test('lost alternate snapshot recovers the same PTY and fences its retired prima
   const app = harness(async (name, args) => {
     actions.push(name);
     switch (name) {
-      case 'workspace_attention_watch': return null;
+      case 'phone_tab_requests': case 'workspace_attention_watch': return null;
       case 'open_shell': return first;
       case 'subscribe_local_shell': streams.push(args.stream.onmessage); return null;
       case 'ack_local_stream': trace.push('stream ACK ' + args.revision); return null;
@@ -6958,7 +7003,7 @@ test('lost alternate snapshot recovers the same PTY and fences its retired prima
   await streams[1](update(resumed, 1, full('primary', 4)));
   assert.deepEqual(trace, ['paint primary 1', 'stream ACK 1', 'paint alternate 3',
     'snapshot ACK 3', 'paint primary 4', 'stream ACK 4']);
-  assert.deepEqual(actions, ['workspace_attention_watch','open_shell','subscribe_local_shell','ack_local_stream',
+  assert.deepEqual(actions, ['phone_tab_requests','workspace_attention_watch','open_shell','subscribe_local_shell','ack_local_stream',
     'recover_shell','ack_shell','subscribe_local_shell','ack_local_stream']);
 });
 
