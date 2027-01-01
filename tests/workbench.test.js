@@ -1241,6 +1241,30 @@ test('Settings keeps the parent form and return button in place while opening ch
   }
 });
 
+test('the Terminal and tool toggles keep their physical Enter press out of the restored prompt', () => {
+  const {document,get} = fixture(), held = createHeldKeys();
+  mountWorkbench(document,get,{holdKey:held.hold});
+  for (const id of ['terminal-tab','workspace-chat-open','rail-notebook','rail-files','rail-vim']) {
+    for (const code of ['Enter','NumpadEnter']) {
+      const key = {key:'Enter',code};
+      const press = extra => get(id).emit('keydown',{...key,...extra});
+      for (const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]) press(guard);
+      get('rail-search').emit('keydown',key);
+      assert.equal(held.blocks({...key,repeat:true}),false);
+      assert.equal(press({shiftKey:true}).defaultPrevented,undefined);
+      held.release({key:'Shift',code:'ShiftLeft'});
+      assert.equal(held.blocks(key),true);
+      assert.equal(held.blocks({...key,repeat:true}),true);
+      held.release(key);
+      assert.equal(held.blocks(key),false);
+    }
+    for (const key of [' ','Escape']) {
+      get(id).emit('keydown',{key});
+      assert.equal(held.blocks({key,repeat:true}),false);
+    }
+  }
+});
+
 test('returning from Files by keyboard keeps Enter and Escape out of the shell until release', () => {
   const {document,get} = fixture(), held = createHeldKeys();
   const panel = get('terminal-tools'), back = get('center-back'), heading = get('center-heading');
@@ -1251,12 +1275,12 @@ test('returning from Files by keyboard keeps Enter and Escape out of the shell u
     panel.dataset.center = 'ssh-files';
     const escape = code === 'Escape', before = closed;
     const key = {code,key:escape?'Escape':'Enter'};
-    const press = extra => panel.emit('keydown',{target:escape?heading:back,...key,...extra});
+    const press = extra => (escape?panel:back).emit('keydown',{target:escape?heading:back,...key,...extra});
     for (const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]) {
       press(guard);
       assert.equal(held.blocks({...key,repeat:true}),false);
     }
-    press({target:{closest:() => get('files-filter')}});
+    panel.emit('keydown',{target:{closest:() => get('files-filter')},...key});
     assert.equal(held.blocks({...key,repeat:true}),false);
     assert.equal(press({repeat:true}).defaultPrevented,true);
     assert.equal(closed,before);

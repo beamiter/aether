@@ -362,9 +362,13 @@ export function installWorkbench(document, options) {
   });
   get('center-back').addEventListener('click',() => closeCenter());
   get('center-all').addEventListener('click',() => showTool('all'));
+  // A rail toggle or Back can return focus to the PTY on the first Enter.
+  for (const button of [tab,get('center-back'),...Object.keys(rail).map(get)]) {
+    button?.addEventListener('keydown',event => {
+      if (event.key === 'Enter') holdReviewKey(event,options.holdKey);
+    });
+  }
   panel.addEventListener('keydown',event => {
-    // The Back button and Escape can return focus to the PTY before keyup.
-    if (event.key === 'Enter' && event.target === get('center-back')) holdReviewKey(event,options.holdKey);
     if (event.key === 'Escape' && !event.defaultPrevented && !composing() &&
         !event.isComposing && event.keyCode !== 229 &&
         !event.target.closest('input, textarea, select, [contenteditable], canvas, dialog')) {
