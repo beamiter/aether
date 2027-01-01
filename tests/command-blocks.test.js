@@ -1631,6 +1631,77 @@ test('reading context names the command above a long output and returns to its s
 });
 
 
+async function unifiedResizeFixture(){
+  const {document,get}=commandBlockDom();
+  const list=get('#command-block-list'),observers=[];
+  list.clientHeight=0;
+  document.defaultView={ResizeObserver:class {
+    constructor(run){this.run=run;}
+    observe(node){if(node===list)observers.push(this.run);}
+  }};
+  let active=owner;
+  const next={...block,sequence:'5',revision:'5'.repeat(64)};
+  const ui=installCommandBlocks(document,{getOwner:()=>active,returnToTerminal(){},
+    read:async()=>({...snapshot,owner:active,blocks:[next,block]})});
+  ui.updateOwner();ui.setChatPresentation(true,true,'5','unified');
+  await new Promise(setImmediate);
+  let top=0;
+  Object.assign(list,{clientWidth:800,clientHeight:200,scrollHeight:1200,getBoundingClientRect:()=>({top:10})});
+  Object.defineProperty(list,'scrollTop',{get:()=>top,set:value=>{top=Math.max(0,Math.min(list.scrollHeight-list.clientHeight,value));}});
+  const [first,last]=list.children;
+  function layout(width,firstHeight,lastHeight=800){
+    Object.assign(list,{clientWidth:width,scrollHeight:firstHeight+lastHeight});
+    for(const [card,start,height] of [[first,0,firstHeight],[last,firstHeight,lastHeight]]){
+      card.getBoundingClientRect=()=>({top:10+start-top,bottom:10+start-top+height,height});
+      card.querySelector('summary').getBoundingClientRect=()=>({bottom:10+start-top+20,height:20});
+    }
+  }
+  layout(800,400);
+  return {list,get,last,layout,resize:()=>observers.forEach(run=>run()),
+    scroll:y=>{list.scrollTop=y;list.events.scroll({target:list});},
+    detach:()=>{active={...owner,generation:owner.generation+1};}};
+}
+
+test('Unified resize follows Live and keeps the first visible heading or output across a reflow',async()=>{
+  const {list,get,layout,scroll,resize}=await unifiedResizeFixture();
+  scroll(1000);
+  layout(500,720);resize();
+  assert.equal(list.scrollTop,1320);
+  list.clientHeight=100;resize();
+  assert.equal(list.scrollTop,1420,'a shorter pane stays at Live');
+  layout(800,400);scroll(1090);
+  assert.equal(get('#block-live').hidden,true,'the temporary limit must not flash a History label');
+  resize();
+  assert.equal(list.scrollTop,1100,'a toolbar reflow can first clamp Live at an intermediate height');
+  layout(500,720);resize();
+  scroll(732);
+  assert.equal(get('#block-reading-context').hidden,true);
+  layout(800,400);resize();
+  assert.equal(list.scrollTop,412,'the heading stays 12px above the viewport');
+  scroll(488);
+  layout(450,930);resize();
+  assert.equal(list.scrollTop,1018);
+  assert.equal(get('#block-reading-context').hidden,false);
+  layout(800,400);scroll(1100);resize();
+  assert.equal(list.scrollTop,1100,'a newer manual scroll wins');
+  layout(950,300);list.events.wheel({deltaY:-50});scroll(950);resize();
+  assert.equal(list.scrollTop,950,'scrolling away from Live during a resize wins too');
+});
+
+test('Unified resize handles native clamping and never moves a different revision or pane',async()=>{
+  const {list,last,layout,scroll,resize,detach}=await unifiedResizeFixture();
+  layout(400,900);scroll(0);resize();
+  scroll(1100);
+  layout(800,400);scroll(1000);resize();
+  assert.equal(list.scrollTop,600,'a pre-observer scroll event at the native limit retains the reading point');
+  layout(400,900);
+  last.dataset.revision='f'.repeat(64);
+  resize();assert.equal(list.scrollTop,600);
+  last.dataset.revision='5'.repeat(64);
+  scroll(950);detach();layout(800,400);resize();
+  assert.equal(list.scrollTop,950);
+});
+
 test('reading context measures logarithmically at boundaries and only its current card during steady reading',()=>{
   const rows=Array.from({length:4096},(_,sequence)=>({sequence}));
   let cardReads=0,headingReads=0;

@@ -204,14 +204,17 @@ export function setSelectedOutputOpen(owner,currentOwner,selected,cards,open){
 
 // Cards are in transcript order. Reuse the current reading card while its
 // measured output still contains the viewport edge, then binary-search the
-// retained cards when crossing a boundary. No geometry is cached across layout.
-export function readingCommandAtViewport(rows, cardFor, top, previous=null) {
+// retained cards when crossing a boundary. Save the first card even if its
+// heading is visible and the toolbar needs no reading context.
+export function readingCommandAtViewport(rows, cardFor, top, previous=null, edge=null) {
   const contains = row => {
     const card=cardFor(row);
-    if(!card||card.hidden||!card.open)return false;
+    if(!card||card.hidden)return false;
     const bounds=card.getBoundingClientRect?.();
-    const heading=card.querySelector('summary')?.getBoundingClientRect?.();
-    return bounds?.bottom>top+1&&heading?.height&&heading.bottom<=top+1;
+    if(!(bounds?.bottom>top+1))return false;
+    if(edge)Object.assign(edge,{sequence:row.sequence,revision:row.revision,offset:bounds.top-top});
+    const heading=card.open&&card.querySelector('summary')?.getBoundingClientRect?.();
+    return heading?.height&&heading.bottom<=top+1;
   };
   if(previous&&rows.includes(previous)&&contains(previous))return previous;
   const placed=rows.filter(row=>{
@@ -245,7 +248,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   const blockBar=document.querySelector('#block-bar');
   const count=document.querySelector('#block-count'),empty=document.querySelector('#block-empty');
   const readingContext=document.querySelector('#block-reading-context');
-  let readingRecord=null;
+  let readingRecord=null,resizePosition=null;
   const live=document.querySelector('#block-live'),options=document.querySelector('#block-options');
   const older=document.querySelector('#block-older'),newer=document.querySelector('#block-newer');
   const jumpFailed=document.querySelector('#block-jump-failed'),failedCountNode=document.querySelector('#block-failed-count');
@@ -643,6 +646,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   const atBottom=()=>!list.clientHeight||list.scrollHeight-list.clientHeight-list.scrollTop<4;
   const followsLive=()=>atBottom()&&!(unified&&(currentCommandBlock()||selectedRecords.size));
   function releaseNavigation(){
+    if(resizePosition&&resized(resizePosition))resizePosition=null;
     if(!unified||!owner||!navigationAnchors.delete(owner.session))return;
     if(!selectedRecords.size)rangeStart=null;
     updateRecordControls();
@@ -690,6 +694,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(positions.size>MAX_LOCAL_SHELLS)positions.delete(positions.keys().next().value);
   }
   function restorePosition(){
+    resizePosition=null;
     if(!chat||!owner||!list.clientHeight||!cards.size)return;
     const parked=positions.get(positionKey(owner));
     const saved=parked?.filter===filter?parked:null;
@@ -703,10 +708,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     else list.scrollTop=0;
     showLiveState();
   }
-  function showReadingContext(){
+  function showReadingContext(edge){
     const previous=readingRecord;
     readingRecord=chat&&chatVisible&&!controls.hidden&&!panel.hidden&&list.clientHeight
-      ? readingCommandAtViewport(visibleNavigationRows(),searchCard,list.getBoundingClientRect?.().top,previous)
+      ? readingCommandAtViewport(visibleNavigationRows(),searchCard,list.getBoundingClientRect?.().top,previous,edge)
       : null;
     if(readingContext.hidden!==!readingRecord)readingContext.hidden=!readingRecord;
     if(readingRecord){
@@ -717,6 +722,31 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       readingContext.setAttribute('aria-label','Return to command start · '+short);
     }
   }
+  // Reflowing preceding output moves a Unified card even at an unchanged
+  // scrollTop. A native clamp can arrive before the resize callback. A
+  // different scroll, including an explicit jump, takes precedence.
+  const Observe=document.defaultView?.ResizeObserver;
+  const resized=saved=>list.clientWidth!==saved.width||list.clientHeight!==saved.height;
+  if(Observe)new Observe(()=>{
+    const saved=resizePosition;
+    if(!saved||owner!==getOwner()||!list.clientHeight||!resized(saved))return;
+    resizePosition=null;
+    const clamped=Math.min(saved.outer,list.scrollHeight-list.clientHeight);
+    // WebKit may clamp Live at an intermediate size while a toolbar wraps.
+    const shrinkingLive=saved.follow&&saved.outer>clamped&&!currentCommandBlock()&&!selectedRecords.size;
+    if((shrinkingLive||Math.abs(list.scrollTop-clamped)<2)&&!lines?.isOpen()){
+      if(saved.follow)list.scrollTop=list.scrollHeight;
+      else if(saved.sequence&&list.clientWidth!==saved.width){
+        const card=searchCard(saved);
+        if(card&&!card.hidden){
+          const bounds=card.getBoundingClientRect();
+          const offset=Math.max(2-bounds.height,saved.offset);
+          list.scrollTop+=bounds.top-list.getBoundingClientRect().top-offset;
+        }
+      }
+    }
+    showLiveState();
+  }).observe(list);
   const filterBaseLabels={all:'All commands',failed:'Failed',slow:'Slow ≥ 1 s',bookmarked:'Bookmarked'};
   function syncBarLiveState(following){
     if(blockBar?.dataset){
@@ -735,10 +765,17 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(live.getAttribute?.('aria-label')!==liveTitle)live.setAttribute('aria-label',liveTitle);
   }
   function showLiveState(){
-    showReadingContext();
+    // The resize callback will publish the corrected position. Do not flash
+    // a History badge for the browser's temporary scroll limit.
+    if(resizePosition&&resized(resizePosition))return;
+    const edge=Observe&&unified?{}:null;
+    showReadingContext(edge);
     if(!chat||controls.hidden||panel.hidden||list.clientHeight===0)return;
     const total=visibleNavigationRows().length;
     const atLatest=!total||followsLive();
+    if(edge&&total){
+      resizePosition={...edge,width:list.clientWidth,height:list.clientHeight,outer:list.scrollTop,follow:atLatest};
+    }
     readingLatest=atLatest&&total>0&&readingOutput(latestOutput());
     const following=atLatest&&!readingLatest;
     if(following)unread=0;
@@ -777,6 +814,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   function goLive(){resumeLive(true);}
   function resumeLive(alignOutput){
+    resizePosition=null;
     lines?.close();
     regions.invalidate();
     if(chat){
@@ -892,6 +930,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   function rememberCommandBlock(record,{preserveRange=false,searchHit=false}={}){
     if(!canBrowseBlocks()||!visibleNavigationRows().some(row=>sameRecord(row,record))||!searchCard(record))return false;
+    resizePosition=null;
     const sameHitRecord=searchHit&&sameRecord(navigationAnchors.get(owner.session),record);
     const identity={sequence:record.sequence,revision:record.revision};
     navigationAnchors.delete(owner.session);
@@ -1013,7 +1052,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   function updateOwner(){
     const next=getOwner();
-    if(next!==owner){rememberPosition();outputResize.clear();}
+    if(next!==owner){rememberPosition();outputResize.clear();resizePosition=null;}
     controls.hidden=!next||(chat&&!chatVisible);
     toggle.hidden=chat||!next;
     if(next===owner)return;
@@ -1105,7 +1144,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   function setChatPresentation(enabled,visible,newestCompleted,mode){
     const enteringCards=enabled&&mode!=='unified'&&(!chat||unified);
     const changed=unified!==(mode==='unified')||chatVisible!==visible||chat!==enabled;
-    if(changed){lines?.close();regions.invalidate();outputResize.clear();}
+    if(changed){lines?.close();regions.invalidate();outputResize.clear();resizePosition=null;}
     if(unified!==(mode==='unified')){
       unified=mode==='unified';
       for(const card of cards.values())renderPlainOutput.get(card)?.();
@@ -1511,6 +1550,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   }
 
   function applyFilter(){
+    resizePosition=null;
     regions.invalidate();
     bookmarkFilter.setAttribute('aria-pressed',String(filter==='bookmarked'));
     filterControl.value=filter;
