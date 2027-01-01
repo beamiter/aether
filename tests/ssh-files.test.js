@@ -948,6 +948,67 @@ test('invalid cross-project completion cancels only the original transfer and ke
   }
 });
 
+test('Files Escape returns from Go to through the preview and list without discarding the download pin', async () => {
+  const {document, get, entries, key, selected, actions} = await files(page(), previewReceipt('text'), {kind:'error'});
+  document.getElementById('terminal-tools').dataset.center = 'ssh-files';
+  let closed = 0;
+  document.getElementById('center-back').addEventListener('click', () => closed++);
+  const section = get('snapshot'), text = get('text'), position = get('goto-line');
+  section.contains = node => node === text || node === position;
+  await get('preview').click();
+  const escape = extra => section.fire('keydown', {
+    key:'Escape', code:'Escape', target:document.activeElement, preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  position.value = '1:2';
+  text.scrollTop = 80;
+  position.focus();
+  escape({isComposing:true});
+  assert.equal(document.activeElement, position);
+  escape();
+  assert.equal(document.activeElement, text);
+  escape();
+  assert.equal(document.activeElement, entries);
+  assert.deepEqual(selected(), ['file10.txt']);
+  assert.equal(section.hidden, false);
+  assert.equal(text.scrollTop, 80);
+  assert.equal(position.value, '1:2');
+  assert.deepEqual(actions.map(action => action.operation), ['inspect','read']);
+  key('entries', 'Escape', {repeat:true});
+  key('entries', 'Escape', {keyCode:229});
+  assert.equal(closed, 0);
+  assert.equal(key('entries', 'Escape'), true);
+  assert.equal(closed, 1);
+  await get('download').click();
+  assert.deepEqual(actions.at(-1).expected, fileReference('text').version);
+});
+
+test('Escape cannot restore a hidden, inactive or retired Files preview', async () => {
+  const {document, get, key, change} = await files(page(), previewReceipt('text'));
+  const tools = document.getElementById('terminal-tools'), section = get('snapshot'), text = get('text');
+  section.contains = node => node === text;
+  await get('preview').click();
+  const escape = () => section.fire('keydown', {
+    key:'Escape', code:'Escape', target:text, preventDefault() {}, stopPropagation() {},
+  });
+  text.focus();
+  tools.dataset.center = 'local-notebook';
+  escape();
+  assert.equal(document.activeElement, text);
+  assert.equal(key('entries', 'Escape'), false);
+  tools.dataset.center = 'ssh-files';
+  section.hidden = true;
+  escape();
+  assert.equal(document.activeElement, text);
+  section.hidden = false;
+  get('kind').focus();
+  escape();
+  assert.equal(document.activeElement, get('kind'));
+  change('filter','absent');
+  escape();
+  assert.equal(section.hidden, true);
+  assert.equal(document.activeElement, get('kind'));
+});
+
 test('a repeated preview preserves a live search and scroll only for unchanged snapshot text', async () => {
   const pending = Promise.withResolvers();
   const {get, document} = await files(page(), previewReceipt('one\ntwo'), pending.promise, previewReceipt('updated'));

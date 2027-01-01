@@ -78,7 +78,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   const creationControls = [createName, el('mkdir'), el('new-file')];
   const createInput = bindEntryName(createName, creationControls.slice(1), controls);
   const held = createHeldKeys();
-  const previewSearch = installSnapshotSearch(document, {held});
+  const previewSearch = installSnapshotSearch(document, {held, onExit: backFromSnapshot});
   const navigationByView = new Map();
   const navigationControls = new Set([
     ...['back', 'forward', 'home', 'parent', 'refresh', 'next', 'enter', 'go-button', 'path', 'rename', 'delete'].map(el),
@@ -393,6 +393,17 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     // Keep both the query and the top of the list in view on short screens.
     el('filters').scrollIntoView({block: 'start', inline: 'nearest'});
   }
+  function backFromSnapshot() {
+    const section = el('snapshot'), text = el('text');
+    if (!snapshot || section.hidden || !visible() || !section.contains(document.activeElement)) return;
+    // Escape changes focus only. Keep the preview and its download version pinned.
+    if (document.activeElement === text) {
+      if (!entries.disabled && selected()) entries.focus();
+    } else {
+      text.focus({preventScroll: true});
+      text.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    }
+  }
   // The close event can arrive a frame after Escape returned focus.
   function editing() {
     return !!edit && el(edit.kind + '-dialog').open;
@@ -419,6 +430,15 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
         focusFilter();
         query.select();
       }
+      return;
+    }
+    if (target === entries && event.key === 'Escape' && !event.altKey && !adding &&
+        tools.dataset?.center === 'ssh-files' && visible() && document.activeElement === entries) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      held.hold(event);
+      document.getElementById('center-back').click();
       return;
     }
     if (target === query && !event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !entries.disabled) {
