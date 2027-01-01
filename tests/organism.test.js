@@ -208,6 +208,26 @@ for (const action of ['observe','configure']) test(`a current ${action} failure 
   assert(!full.hidden && compact.hidden);
 });
 
+for (const expanded of [true,false]) test('a new '+(expanded?'body':'glyph')+' frame keeps the pressed text node',async t=>{
+  const {full,compact,fire,flush,find} = await companion(t,expanded);
+  const pose = expanded ? full : compact;
+  const pressed = {nodeType:3, data:pose.textContent};
+  pose.firstChild = pressed;
+  pose.contains = node=>node===pose || node===pose.firstChild;
+  Object.defineProperty(pose,'textContent',{
+    get:()=>pose.firstChild.data,
+    set:data=>{pose.firstChild = {nodeType:3,data};},
+  });
+  fire('pointerdown',{target:pose,pointerId:1});
+  fire('selectionchange');
+  await flush();
+  assert.equal(pose.textContent,'frame 2');
+  assert.equal(pose.firstChild,pressed);
+  fire('pointerup',{target:pose,pointerId:1});
+  pose.click();
+  assert.equal(find('#organism-inspector').open,true);
+});
+
 test('a queued hover cannot swallow a click or delay opening the inspector',async t=>{
   const {state,full,fire,flush,organism,requests,find} = await companion(t);
   state.motion = 'Full';

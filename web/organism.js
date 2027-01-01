@@ -157,7 +157,12 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     const node = view.expanded ? full : compact;
     const other = view.expanded ? compact : full;
     if (!other.hidden) other.hidden = true;
-    text(node, view.pose);
+    // WebKit cancels a click when a new pose replaces the text node
+    // between pointerdown and pointerup. Keep the same hit target.
+    const glyphs = node.firstChild;
+    if (glyphs?.nodeType === 3 && !glyphs.nextSibling) {
+      if (glyphs.data !== view.pose) glyphs.data = view.pose;
+    } else text(node, view.pose);
     // A multiline title becomes a native GTK tooltip over the terminal.
     // Keep the explanation available to assistive technology and Inspect.
     const description = [view.label, view.explanation, notice || view.reply].filter(Boolean).join('\n');
