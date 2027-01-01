@@ -448,12 +448,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     return next.previous===target.previous&&next.records?.every((record,i)=>sameRecord(record,target.records[i]));
   }
 
-  function mayFocusAfterRead(focus){
+  function mayFocusAfterRead(focus,disabledByAction=false){
     // Refreshing the list can remove a focused card and leave focus on the
     // body. Moving to another control, e.g. Find, abandons the pending jump.
     const active=document.activeElement;
     return document.hasFocus?.()!==false&&
-      (active===focus||active===document.body&&focus?.isConnected===false);
+      (active===focus||active===document.body&&(disabledByAction||focus?.isConnected===false));
   }
 
   async function comparePair(activate=true){
@@ -467,10 +467,12 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     }
     beforeSelect.value=before.revision;afterSelect.value=after.revision;
     reviewControls();
-    // Starting the request disables the Compare button and may blur it.
+    // WebKit can blur the disabled Compare button to the body a frame
+    // later. The button is already enabled again when the promise resolves.
     const pending=freezeSelection(null,target),focus=document.activeElement;
+    const disabledByAction=focus===quickCompare&&quickCompare.disabled;
     const review=await pending;
-    if(review&&review===frozen&&tools.open&&activate&&mayFocusAfterRead(focus)){
+    if(review&&review===frozen&&tools.open&&activate&&mayFocusAfterRead(focus,disabledByAction)){
       tools.dataset.comparison='true';
       tools.scrollTop=0;reviewDiff.focus({preventScroll:true});
     }

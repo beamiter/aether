@@ -1386,6 +1386,29 @@ test('a finished comparison is retained but only focuses its diff if the reader 
   }
 });
 
+test('a disabled quick comparison can blur to the body before its reply reaches WebKit',async()=>{
+  const rows=[7,6].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64)}));
+  for(const moved of [false,true]){
+    let finish;
+    const {get,document,focused,blocks,reads}=loadingCommandSearch({compare:()=>new Promise(resolve=>{finish=resolve;})});
+    document.body=get('body');
+    blocks.setChatPresentation(true,true,'7','unified');
+    reads[0].resolve({...snapshot,blocks:rows});await new Promise(setImmediate);
+    get('#command-block-previous').click();
+    const button=get('#block-compare');
+    button.focus();
+    const comparing=button.click();
+    assert.equal(button.disabled,true);
+    assert.equal(focused(),button);
+    document.body.focus();
+    if(moved)get('#history-find-query').focus();
+    finish({owner,reviewId:'87dea754-7433-48a5-9c44-bcaf5137a207',complete:true,summary:'one change',comparison:'-a\n+b\n'});
+    await comparing;
+    assert.equal(focused(),get(moved?'#history-find-query':'#command-review-diff'));
+    assert.equal(get('#command-block-tools').dataset.comparison,moved?undefined:'true');
+  }
+});
+
 test('repeated hits keep command controls stable and reset the navigation range at the selected record',async()=>{
   const {get,document}=commandBlockDom();
   const records=[4,3,2].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
