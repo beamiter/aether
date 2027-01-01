@@ -17,6 +17,10 @@ import subprocess
 import tempfile
 import time
 
+# libwayland traces use either @ or # before an object ID. Keep the
+# complete identifier so a different text input cannot satisfy the check.
+IME_PREEDIT = re.compile(r'(zwp_text_input_v3[@#]\d+)\.preedit_string\("ni", 2, 2\)')
+
 
 def native_process_wait_diagnostics(process, pidfd, same_identity):
     """Keep bounded process/wait metadata while the failed fixture is alive."""
@@ -447,7 +451,7 @@ def exercise_vim9(driver, fixtures, root, control, ime, keyboard, compositor):
                  "Vim preedit did not clear after commit")
         assert ime.wait(timeout=5) == 0
         trace = (root / "webdriver.log").read_text(errors="replace")
-        preedit = re.search(r'(zwp_text_input_v3[@#]\d+)\.preedit_string\("ni", 2, 2\)', trace)
+        preedit = IME_PREEDIT.search(trace)
         assert preedit, "WebKit did not receive the native Wayland Vim9 preedit"
         commits = re.findall(rf'{re.escape(preedit[1])}\.commit_string\("([^"]*)"\)', trace[preedit.end():])
         assert commits == ["你"], commits
@@ -927,8 +931,7 @@ def run(args):
         (control / "start").touch()
         wait_for((control / "preedit").exists, "compositor did not deliver preedit")
         trace_path = root / "webdriver.log"
-        preedit_pattern = re.compile(r'zwp_text_input_v3@(\d+)\.preedit_string\("ni", 2, 2\)')
-        preedit = wait_for(lambda: preedit_pattern.search(trace_path.read_text(errors="replace")),
+        preedit = wait_for(lambda: IME_PREEDIT.search(trace_path.read_text(errors="replace")),
                            "the Wayland WebView did not receive preedit")
         anchor = wait_for(lambda: driver.execute("""
             const layer = document.querySelector('#terminal-preedit');
@@ -939,7 +942,7 @@ def run(args):
                  input:document.querySelector('#ime-input').getBoundingClientRect().toJSON(),
                  canvas:document.querySelector('main canvas').getBoundingClientRect().toJSON(), scroll:[scrollX,scrollY]} : null;
         """), "preedit did not paint by the visible terminal cursor")
-        context = f"zwp_text_input_v3@{preedit[1]}"
+        context = preedit[1]
         rectangle_pattern = re.compile(re.escape(context) + r"\.set_cursor_rectangle\((-?\d+), (-?\d+), (\d+), (\d+)\)")
 
         def caret_rectangle():
@@ -962,7 +965,7 @@ def run(args):
         wait_for(lambda: driver.execute("return document.querySelector('#terminal-preedit').hidden;"),
                  "committed preedit did not clear")
         trace = trace_path.read_text(errors="replace")
-        assert f'{context}.commit_string("你")' in trace
+        assert f'{context}.commit_string("你")' in trace[preedit.end():]
         assert ime.wait(timeout=5) == 0
 
         left = driver.execute(fixtures["READ"])["current_tab"]
