@@ -2175,12 +2175,43 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   afterSelect.addEventListener('change',reviewControls);
   reviewMarkdown.addEventListener('click',()=>void saveReview('markdown','md'));
   reviewJson.addEventListener('click',()=>void saveReview('json','json'));
-  recordsMarkdown.addEventListener('click',()=>void saveRecords('markdown'));
-  recordsJson.addEventListener('click',()=>void saveRecords('json'));
-  collapseSelected.addEventListener('click',()=>foldSelected(false));
-  expandSelected.addEventListener('click',()=>foldSelected(true));
-  batchButton.addEventListener('click',()=>reviewCommandBatch());
-  quickReview.addEventListener('click',()=>reviewCommandBatch());
+  // These buttons can keep focus through a selection or pane change. Bind
+  // a held press to identities only, without retaining the command text.
+  function bindRecordButton(control,action,records=batchRecords){
+    let pointer,space;
+    const capture=()=>!control.disabled&&{owner,rows:records().map(({sequence,revision})=>({sequence,revision}))};
+    function unchanged(press){
+      if(!press||control.disabled||owner!==press.owner||getOwner()!==owner)return false;
+      const rows=records();
+      return rows.length>0&&rows.length===press.rows.length&&rows.every((row,i)=>sameRecord(row,press.rows[i]));
+    }
+    control.addEventListener('pointerdown',()=>{pointer=capture();});
+    control.addEventListener('pointercancel',()=>{pointer=null;});
+    control.addEventListener('click',event=>{
+      if(event?.detail){
+        const press=pointer;pointer=null;
+        if(!unchanged(press))return;
+      }
+      return action();
+    });
+    // Native buttons activate on Space release. Keep Enter, accessibility
+    // and programmatic clicks independent of any abandoned pointer press.
+    control.addEventListener('keydown',event=>{
+      if(event.key===' '&&!event.repeat&&!event.defaultPrevented)space=capture();
+    });
+    control.addEventListener('keyup',event=>{
+      if(event.key!==' '||!space)return;
+      if(!unchanged(space))event.preventDefault();
+      space=null;
+    });
+  }
+  const selected=()=>[...selectedRecords.values()];
+  bindRecordButton(recordsMarkdown,()=>void saveRecords('markdown'),selected);
+  bindRecordButton(recordsJson,()=>void saveRecords('json'),selected);
+  bindRecordButton(collapseSelected,()=>foldSelected(false),selected);
+  bindRecordButton(expandSelected,()=>foldSelected(true),selected);
+  bindRecordButton(batchButton,()=>reviewCommandBatch());
+  bindRecordButton(quickReview,()=>reviewCommandBatch());
   quickUndo.addEventListener('click',()=>{
     if(quickUndo.disabled)return;
     if(document.activeElement===quickUndo)returnToTerminal();
@@ -2233,8 +2264,8 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(commandSearchOpen)closeSearch();
     else{search.suspend();tools.open=false;returnToTerminal();}
   });
-  quickCopy.addEventListener('click',()=>copyCommands());
-  removeSelected.addEventListener('click',()=>askClear(true));
+  bindRecordButton(quickCopy,()=>copyCommands());
+  bindRecordButton(removeSelected,()=>askClear(true));
   clearSelectionButton?.addEventListener('click',()=>clearSelection(true));
   blockBar?.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.ctrlKey||event.metaKey||

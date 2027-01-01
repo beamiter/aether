@@ -944,6 +944,81 @@ test('single selection freezes a verified repeated run and never accepts a delay
   assert.doesNotMatch(copies[1],/#7/);
 });
 
+test('a held record button cannot act on a selection expanded before release',async()=>{
+  const {get,document}=commandBlockDom(),calls=[];
+  const next={...block,sequence:'5',revision:'b'.repeat(64),command:'second'};
+  const record=(...args)=>calls.push(args);
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,blocks:[next,block],visibility_revision:'1',can_undo_clear:false}),
+    changeVisibility:record,prepareBatch:record,insertBatch:record,exportRecords:record,copyText:record,
+    returnToTerminal(){},
+  });
+  blocks.updateOwner();blocks.setChatPresentation(true,true,'5','block');await new Promise(setImmediate);
+  const list=get('#command-block-list');
+  for(const id of ['command-record-export-json','command-record-export-markdown','command-record-collapse',
+    'command-record-expand','command-record-batch-review','block-review','block-copy-command','block-remove']){
+    const open=id!=='command-record-expand';
+    const summary=list.children[0].querySelector('summary');
+    summary.events.click({detail:1,preventDefault(){}});
+    summary.events.click({ctrlKey:true,preventDefault(){}});
+    for(const card of list.children)card.open=open;
+    const button=get('#'+id);
+    assert.equal(button.disabled,false,id);
+    button.events.pointerdown();
+    button.events.keydown({key:' '});
+    blocks.navigateCommandBlocks('select-all');
+    button.events.keydown({key:' ',repeat:true});
+    let cancelled=false;
+    button.events.keyup({key:' ',preventDefault(){cancelled=true;}});
+    assert.ok(cancelled,id);
+    await button.events.click({detail:1});
+    assert.deepEqual(calls,[],id);
+    assert.equal(get('#block-clear-review').open,false,id);
+    assert.ok(list.children.every(card=>card.open===open),id);
+  }
+  const copy=get('#block-copy-command');
+  list.children[0].querySelector('summary').events.click({detail:1,preventDefault(){}});
+  copy.events.pointerdown();
+  blocks.navigateCommandBlocks('newest');
+  await copy.events.click({detail:1});
+  assert.deepEqual(calls,[],'the number of targets is unchanged but the current record changed');
+  copy.events.pointerdown();await copy.events.click({detail:1});
+  assert.deepEqual(calls,[[next.command]]);
+});
+
+test('record presses check exact targets while keeping fresh keyboard and pointer activations',async()=>{
+  const {get,document}=commandBlockDom(),writes=[];
+  let active=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,read:async()=>({...snapshot,owner:active}),returnToTerminal(){},
+    exportRecords:async(attachment,records)=>{
+      writes.push([attachment,records]);return {count:records.length,path:'records.json'};
+    },
+  });
+  const button=get('#command-record-export-json'),press=()=>button.events.pointerdown();
+  const release=async(detail=1)=>{button.events.click({detail});await new Promise(setImmediate);};
+  async function load(){
+    blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  }
+  await load();
+  press();blocks.navigateCommandBlocks('select-all');await release();
+  press();button.events.pointercancel();await release();
+  press();button.events.keydown({key:' '});
+  active={...owner,generation:4};
+  await load();blocks.navigateCommandBlocks('select-all');
+  await release();
+  let cancelled=false;
+  button.events.keyup({key:' ',preventDefault(){cancelled=true;}});
+  assert.ok(cancelled);
+  assert.deepEqual(writes,[]);
+  press();await get('#command-block-refresh').click();await release();
+  button.events.keydown({key:' '});
+  button.events.keyup({key:' ',preventDefault(){assert.fail('unchanged native Space activation');}});
+  await release(0);
+  const expected=[active,[{sequence:block.sequence,revision:block.revision}]];
+  assert.deepEqual(writes,[expected,expected]);
+});
+
 test('record filter finds a long literal suffix without hiding selections or exporting a different revision',async()=>{
   const {get,document,focused}=commandBlockDom();
   Object.defineProperty(document,'activeElement',{get:focused});
