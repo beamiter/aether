@@ -1647,6 +1647,44 @@ test('native read fencing prevents pending navigation crossing owners with overl
   assert.equal(get('#command-block-previous-bookmark').disabled,true);
 });
 
+test('pending batch review respects Find, Escape and other dialogs while allowing native button blur',async()=>{
+  for(const target of ['find','clear','modal','blur','pane','shortcut','toolbar','tools']){
+    let finish;
+    const {get,document,focused,blocks,reads,changeOwner}=loadingCommandSearch({
+      prepareBatch:(attachment,records)=>new Promise(resolve=>{
+        finish=()=>resolve({owner:attachment,records,commands:[block.command],text:block.command,
+          ticket:'fixture',canInsert:target!=='tools'});
+      }),
+      insertBatch:()=>assert.fail('reviewing a batch must not insert it'),
+    });
+    document.body=get('body');
+    blocks.setChatPresentation(true,true,'4','block');
+    reads[0].resolve(snapshot);await new Promise(setImmediate);
+    blocks.navigateCommandBlocks('oldest');
+    blocks.navigateCommandBlocks('select-all');
+    const button=target==='tools'?get('#command-record-batch-review'):
+      ['toolbar','find','modal'].includes(target)?get('#block-review'):null;
+    button?.focus();
+    const pending=button?button.click():blocks.reviewCommandBatch();
+    if(button){
+      assert.ok(button.disabled);
+      document.body.focus(); // WebKit can blur this disabled button a frame later.
+    }
+    if(target==='find')get('#history-find-query').focus();
+    if(target==='clear')get('#block-clear-selection').click();
+    if(target==='modal')get('dialog:modal').open=true;
+    if(target==='blur')document.hasFocus=()=>false;
+    if(target==='pane')changeOwner({...owner,generation:9});
+    const focus=focused();
+    finish();await pending;
+    const opens=['shortcut','toolbar','tools'].includes(target);
+    assert.equal(get('#command-block-batch-review').open,opens,target);
+    assert.equal(focused(),opens?get('#command-block-batch-review-close'):focus,target);
+    assert.equal(get('#command-block-batch-review-commands').value,opens?block.command:'',target);
+    if(opens)assert.equal(get('#command-block-batch-review-insert').disabled,target==='tools');
+  }
+});
+
 test('a selected batch opens with verified chronological records and copy checks native retention again',async()=>{
   const {get,document}=commandBlockDom();
   const newer={...block,sequence:'5',revision:'b'.repeat(64),command:'printf second'};

@@ -484,15 +484,19 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
 
   async function reviewCommandBatch(){
     if(!canReviewBatch())return;
-    const attachment=owner,chosen=batchRecords();
+    const attachment=owner,chosen=batchRecords(),selectedCount=selectedRecords.size;
     const records=chosen.map(({sequence,revision})=>({sequence,revision}));
     const commands=chosen.map(record=>record.command);
     const operation={};
     batchPreparation=operation;
     updateRecordControls();
+    const focus=document.activeElement;
+    const disabledByAction=(focus===quickReview||focus===batchButton)&&focus.disabled;
     try{
       const review=await prepareBatch(attachment,records);
-      if(batchPreparation!==operation||!batchIsCurrent(records,attachment))return;
+      // Escape can clear an explicit selection but leave the same card current.
+      if(batchPreparation!==operation||selectedCount!==selectedRecords.size||!batchIsCurrent(records,attachment))return;
+      if(document.querySelector('dialog:modal')?.open||!mayFocusAfterRead(focus,disabledByAction))return;
       if(!sameOwner(review?.owner,attachment)||!Array.isArray(review.records)||review.records.length!==records.length||
         !review.records.every((record,index)=>sameRecord(record,records[index]))||!Array.isArray(review.commands)||
         review.commands.length!==commands.length||!review.commands.every((command,index)=>command===commands[index])||
