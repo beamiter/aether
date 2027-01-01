@@ -267,6 +267,16 @@ dialog .buttons {
 }
 #appearance-form label {display: flex; align-items: center; gap: 8px; flex: 1 1 14rem; min-width: 0;}
 #appearance-theme {flex: 1; min-width: 0;}
+#appearance-theme-error {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  scroll-margin-block: 6px;
+  color: var(--failure);
+  overflow-wrap: anywhere;
+}
+/* Keep the live region mounted without reserving a row between controls. */
+#appearance-theme-error:empty {position: absolute;}
 #appearance-preview, #theme-editor-preview {
   display: flex;
   flex-wrap: wrap;

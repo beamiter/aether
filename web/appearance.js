@@ -2,6 +2,21 @@ import {applyTheme,renderThemePreview} from './theme.js';
 import {installThemeEditor} from './theme-editor.js';
 import {bindEditorInput} from './filter-input.js';
 
+// File errors may contain private paths. Only fixed diagnostics from the
+// settings backend or the theme renderer are safe to show verbatim.
+const themeDiagnostics=new Set([
+  'Selected theme is unavailable. Refresh the theme list.',
+  'Theme name is too long.',
+  'Theme contains invalid interface colors.',
+  'Cannot locate the user configuration directory.',
+  'Missing configuration directory.',
+  'Cannot parse saved appearance settings.',
+  'Settings are being saved. Try again.',
+  'Settings changed, but disk synchronization could not be confirmed.',
+  'Appearance worker is unavailable.',
+  'Local sessions unavailable.',
+]);
+
 function preferencesMatch(saved,expected){
   return !!saved && Object.keys(expected).every(key=>key==='organism'&&expected.organism
     ? Object.keys(expected.organism).every(name=>saved.organism?.[name]===expected.organism[name])
@@ -15,6 +30,8 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   const refresh = document.querySelector('#appearance-refresh');
   const customize = document.querySelector('#appearance-customize');
   const status = document.querySelector('#appearance-status');
+  const themeError = document.querySelector('#appearance-theme-error');
+  const contrast = document.querySelector('#appearance-contrast');
   const fontFamily = document.querySelector('#terminal-font-family');
   const fontSize = document.querySelector('#terminal-font-size');
   const shell = document.querySelector('#terminal-local-shell');
@@ -177,9 +194,13 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     customize.disabled = value||!editable.length||!previews.has(select.value);
   }
 
-  function preview() {
+  function preview(error='') {
     customize.disabled = pending||!editable.length||!previews.has(select.value);
+    // The contrast output is normally live. During rollback announce only
+    // the failure, so the prior theme's “Applied” label doesn't contradict it.
+    contrast.setAttribute('aria-live',error?'off':'polite');
     renderThemePreview(document,previews.get(select.value),select.value===selected);
+    themeError.textContent=error;
   }
 
   function appendTheme(name){
@@ -199,7 +220,9 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
     },
   });
   customize.addEventListener('click',()=>{
-    if(!pending&&!customize.disabled)editor.open(select.value,previews.get(select.value),editable);
+    if(pending||customize.disabled)return;
+    themeError.textContent='';
+    editor.open(select.value,previews.get(select.value),editable);
   });
 
   function showEvaStartup(){
@@ -265,6 +288,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
 
   function load() {
     if (pending) return Promise.resolve(false);
+    themeError.textContent='';
     return serialize(async()=>{
       try { accept(await invoke('read_appearance'));return true; }
       catch (error) { status.textContent = String(error?.message ?? error);return false; }
@@ -313,22 +337,31 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
       revealSection(event.target, dialog.querySelector('.settings-links'));
     }
   });
-  select.addEventListener('change',preview);
+  select.addEventListener('change',()=>preview());
   refresh.addEventListener('click', load);
   document.querySelector('#appearance-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (pending) return;
-    const theme=select.value;
+    themeError.textContent='';
+    status.textContent='';
+    const theme=select.value,requestSession=session,top=dialog.scrollTop;
     return serialize(async()=>{
       try {
         const saved=await invoke('set_appearance', {theme});
         if(saved?.selected!==theme)throw Error('The selected theme was not confirmed.');
         accept(saved);
-        status.textContent = 'Theme saved and applied to local terminals.';
+        // A visible preview already reports the applied theme.
+        if(document.querySelector('#appearance-preview').hidden&&session===requestSession){
+          status.textContent='Theme saved and applied to local terminals.';
+        }
       } catch (error) {
-        select.value = selected;
-        preview();
-        status.textContent = String(error?.message ?? error);
+        if(session!==requestSession)return;
+        const reveal=dialog.open&&dialog.scrollTop===top&&
+          [apply,select,document.body].includes(document.activeElement);
+        const message=error?.message??error;
+        select.value=selected;
+        preview(themeDiagnostics.has(message)?message:'Theme change not confirmed. Refresh themes and try again.');
+        if(reveal&&dialog.scrollHeight>dialog.clientHeight)themeError.scrollIntoView({block:'nearest'});
       }
     });
   });

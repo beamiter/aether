@@ -12,11 +12,12 @@ function setup(invoke,applyFont,report) {
   const document = {
     handlers: {}, addEventListener,
     documentElement: {style: {setProperty: (key, value) => styles.set(key, value), removeProperty: key => styles.delete(key)}},
-    createElement: () => ({}),
+    createElement: () => ({style:{}}),
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, {
-        handlers: {}, children: [],
+        handlers: {}, children: [], style:{setProperty(){}},
         addEventListener,
+        setAttribute(name,value) { this[name]=value; },
         append(child) { this.children.push(child); },
         replaceChildren() { this.children = []; },
         showModal() { this.open = true; }, close() { this.open = false; },
@@ -67,7 +68,7 @@ test('appearance restores native selection, applies only successful changes and 
   h.control('theme').value = 'aether-default';
   await h.control('form').handlers.submit({preventDefault() {}});
   assert.equal(h.control('theme').value, 'dracula');
-  assert.match(h.control('status').textContent, /save failed/);
+  assert.match(h.control('theme-error').textContent, /not confirmed/);
   assert.equal(h.styles.get('background-color'), 'rgb(1 2 3)');
   fail = false;
   h.control('theme').value = 'aether-default';
@@ -563,6 +564,74 @@ test('save feedback stays with the controls unless the user navigates during the
   }
 });
 
+test('theme failures report one safe message beside Apply and clear on another choice, refresh or retry',async()=>{
+  const palette={foreground:[0,0,0],background:[255,255,255],cursor:[8,9,10],ansi:Array(16).fill([5,6,7])};
+  const settings={...defaultSettings,previews:[palette,palette]};
+  let failure,gate;
+  const h=setup(async(command,args)=>{
+    if(command==='read_appearance')return settings;
+    if(gate)await gate.promise;
+    if(failure)throw failure;
+    return {...settings,selected:args.theme,theme};
+  });
+  await h.appearance.ready;
+  const select=h.control('theme'),warning=h.control('theme-error'),contrast=h.control('contrast');
+  const apply=()=>h.control('form').handlers.submit({preventDefault(){}});
+  const choose=()=>{select.value='dracula';select.handlers.change({target:select});};
+  choose();
+  failure='Selected theme is unavailable. Refresh the theme list.';
+  await apply();
+  assert.equal(warning.textContent,failure);
+  assert.equal(h.control('status').textContent,'');
+  assert.equal(contrast['aria-live'],'off');
+  assert.equal(select.value,'aether-default');
+  choose();
+  assert.equal(warning.textContent,'');
+  assert.equal(contrast['aria-live'],'polite');
+  failure=Error('Settings changed, but disk synchronization could not be confirmed.');
+  await apply();
+  assert.equal(warning.textContent,failure.message);
+  await h.control('refresh').handlers.click();
+  assert.equal(warning.textContent,'');
+  choose();
+  failure=Error('Settings are being saved. Try again. /私人/secret/theme.toml');
+  await apply();
+  assert.match(warning.textContent,/Refresh themes/);
+  assert.doesNotMatch(warning.textContent,/secret|私人|being saved/);
+  assert.equal(h.control('status').textContent,'');
+  gate=deferred();failure=null;
+  const retry=apply();
+  assert.equal(warning.textContent,'');
+  gate.resolve();await retry;
+  assert.equal(warning.textContent,'');
+  assert.equal(h.control('status').textContent,'');
+  assert.match(contrast.textContent,/^Applied/);
+  assert.equal(contrast['aria-live'],'polite');
+});
+
+test('a late theme failure cannot move a new focus or reopen a warning in another settings visit',async()=>{
+  for(const move of ['none','scroll','focus','reopen']){
+    const h=await openSettings(),{document,el}=h;
+    const dialog=el('appearance'),warning=h.control('theme-error');
+    Object.assign(dialog,{scrollTop:60,clientHeight:220,scrollHeight:980});
+    const scrolls=[];
+    warning.scrollIntoView=options=>scrolls.push(options.block);
+    document.activeElement=h.control('apply');
+    h.receipt=structuredClone(h.stored());
+    h.control('theme').value='dracula';
+    h.gate=deferred();
+    const applying=h.apply();
+    await tick();
+    if(move==='scroll')dialog.scrollTop=230;
+    if(move==='focus')document.activeElement=el('terminal-font-family');
+    if(move==='reopen'){dialog.close();h.control('open').handlers.click();}
+    h.gate.resolve();await applying;
+    assert.deepEqual(scrolls,move==='none'?['nearest']:[],move);
+    if(move==='reopen')assert.equal(warning.textContent,'');
+    else assert.match(warning.textContent,/confirm/);
+  }
+});
+
 test('applying a theme and refreshing its catalog preserve unsaved preferences field by field',async()=>{
   const h=await openSettings(),{el}=h;
   el('terminal-local-shell').value='/bin/sh';
@@ -650,7 +719,7 @@ test('unconfirmed theme, preference and companion receipts never change live con
   const initial=h.fonts.length;
   h.receipt=structuredClone(h.stored());
   h.control('theme').value='dracula';await h.apply();
-  assert.match(h.control('status').textContent,/confirm/);
+  assert.match(h.control('theme-error').textContent,/confirm/);
   el('terminal-font-size').value='20';await h.save();
   assert.match(h.control('status').textContent,/confirm/);
   assert.equal(el('terminal-font-size').value,'20');
