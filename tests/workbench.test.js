@@ -361,6 +361,53 @@ test('a sidebar sync keeps a visible focused conversation in place but respects 
   assert.deepEqual(h.opens,[]);
 });
 
+test('keyboard movement follows visible conversations through scheduled and in-flight background sync',async () => {
+  for (const pending of [false,true]) {
+    const h = sidebar(), first = row('first'), second = row('second');
+    await h.calls[0].reply(page([first,second]));
+    h.search.focus();
+    h.document.emit('aether-workspace-attention-changed');
+    if (pending) h.flush();
+    h.key('ArrowDown');
+    assert.ok(h.document.activeElement === h.entry());
+    h.key('ArrowDown',{target:h.entry()});
+    assert.ok(h.document.activeElement === h.entry(1));
+    h.entry(1).click(); // Enter on the focused button
+    assert.deepEqual(h.opens,[]);
+    await h.calls[1].reply(page([row('new'),first,second],2));
+    assert.deepEqual(h.opens,[{kind:'Api',id:second.id,generation:2}]);
+  }
+});
+
+test('a removed keyboard target cannot redirect Enter to the first conversation',async () => {
+  const h = sidebar(), first = row('first'), second = row('second');
+  await h.calls[0].reply(page([first,second]));
+  h.entry().focus();
+  h.document.emit('aether-workspace-catalog-changed');
+  h.flush();
+  h.key('End',{target:h.entry()});
+  assert.ok(h.document.activeElement === h.entry(1));
+  await h.calls[1].reply(page([first],2));
+  assert.ok(h.document.activeElement === h.list);
+  h.key('Enter',{target:h.document.activeElement});
+  assert.deepEqual(h.opens,[]);
+  h.key('ArrowDown',{target:h.list});
+  assert.ok(h.document.activeElement === h.entry());
+});
+
+test('search Enter during sync keeps the displayed match only while search retains focus',async () => {
+  for (const action of ['reorder','remove','blur']) {
+    const h = sidebar(), first = row('first'), second = row('second');
+    await h.calls[0].reply(page([first,second]));
+    h.search.focus();
+    h.document.emit('aether-workspace-catalog-changed');
+    h.key('Enter');
+    if (action === 'blur') h.get('outside').focus();
+    await h.calls[1].reply(page(action === 'remove' ? [second] : [second,first],2));
+    assert.deepEqual(h.opens,action === 'reorder' ? [{kind:'Api',id:first.id,generation:2}] : []);
+  }
+});
+
 test('a sync during a click preserves exact CLI identity, duplicate labels and source privacy',async () => {
   const h = sidebar();
   const source = home => row('',{kind:'Cli',provider:'Codex',id:'jterm:cli:v1:'+JSON.stringify(['Codex','host',home,'same-id'])});

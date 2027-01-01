@@ -89,7 +89,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   let kindBeforeCodex = null;
   let projectOptions = null;
   let operation = null, busy = false, selection = null, timer = null, ready = false, lastSync = 0;
-  let items = [], afterResults = null, opening = null;
+  let items = [], filtering = false, afterResults = null, opening = null;
   const entries = new Map();
   const nameDrafts = new Map();
   let entryNumber = 0;
@@ -170,9 +170,10 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   document.addEventListener('pointerdown',cancelChoice,true);
   document.addEventListener('keydown',event => { if (!event.repeat) cancelChoice(); },true);
   win.addEventListener('blur',cancelChoice);
-  function choose(row, manage) {
+  function choose(row, manage, origin) {
     if (!page?.rows.includes(row)) return;
     whenSettled(() => {
+      if (origin && document.activeElement !== origin) return;
       const current = items.find(item => sameSource(item.row,row));
       if (!current) return;
       if (!manage && row.kind === 'Cli' && (row.live_epoch !== current.row.live_epoch || row.running !== current.row.running)) {
@@ -228,6 +229,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
   }
 
   function render() {
+    filtering = false;
     const focused = document.activeElement;
     const previouslyFocused = items.find(({item}) => item.contains(focused));
     const previousOffset = list.scrollTop;
@@ -303,7 +305,12 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
     markActive();
     if (previouslyFocused) {
       const manage = previouslyFocused.more === focused;
-      (next ? manage || next.button.disabled ? next.more : next.button : query).focus({preventScroll:true});
+      // Returning to search here would make a following Enter open an
+      // unrelated first result if the focused conversation disappeared.
+      let target = items.length ? list : query;
+      if (next) target = manage || next.button.disabled ? next.more : next.button;
+      else if (items.length) list.tabIndex = -1;
+      target.focus({preventScroll:true});
     }
   }
 
@@ -388,6 +395,7 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
 
   function filter(delay = 0, start = 0) {
     cancelChoice();
+    filtering = true;
     offset = start;
     list.scrollTop = 0;
     schedule({operation:'filter'},delay);
@@ -474,14 +482,20 @@ export function installWorkspaceNavigation(document, {invoke, showTool, read, wr
       event.preventDefault();
       if (event.repeat) return;
       const value = query.value, openFirst = event.key === 'Enter';
-      whenSettled(() => {
+      const select = () => {
         if (document.activeElement !== query || value !== query.value) return;
-        if (openFirst) items.find(({button}) => !button.disabled)?.button.click();
-        else if (items.length) (items[0].button.disabled ? items[0].more : items[0].button).focus();
-      });
+        if (openFirst) {
+          const first = items.find(({button}) => !button.disabled);
+          if (first) choose(first.row,false,query);
+        } else if (items.length) (items[0].button.disabled ? items[0].more : items[0].button).focus();
+      };
+      // A background sync leaves the displayed results navigable. Only
+      // activation waits for the updated source and generation in choose().
+      if (page && !filtering) select();
+      else whenSettled(select);
       return;
     }
-    if (busy || operation || !list.contains(event.target)) return;
+    if (filtering || !list.contains(event.target)) return;
     const index = items.findIndex(({item}) => item.contains(event.target));
     if (event.key === 'ContextMenu' && index >= 0) {
       event.preventDefault();
