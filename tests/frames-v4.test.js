@@ -1242,16 +1242,49 @@ function sparseFrames(cols = 120, wide = []) {
   return {base, edit};
 }
 
-function sparseSurface(base, scale, options) {
+function sparseSurface(base, scale, options, paper) {
   const clears = [], glyphs = [];
   const g = {globalAlpha:1,globalCompositeOperation:'source-over',lineWidth:1,
     setTransform(){},save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},
     clearRect(...area){clears.push(area);},fillText(text){glyphs.push(text);}};
   const canvas = {style:{},getContext:()=>g};
+  if (paper !== undefined) setTerminalPaper(canvas,paper);
   paint(canvas,base,scale,undefined,options);
   clears.length = glyphs.length = 0;
   return {clears,glyphs,g,draw:next=>paint(canvas,next,scale,undefined,options)};
 }
+
+test('unaligned rows clear only through transparent gaps around the changed cells and cursor',()=>{
+  const cols = 6, options = {ownedOpaqueContext:true,cursorLayerRevision:1};
+  const ink = {...cell,text:'A'}, blank = Array(cols).fill(cell);
+  const row = cells => packedRow({wrapped:false,cells});
+  const text = row(Array(cols).fill(ink));
+  const changed = row([{...ink,text:'界',style:3,width:2,underline:'double'},{...cell,width:0},ink,ink,ink,ink]);
+  function draw(scale,{gap=blank,active=options,paper=0,cursor,selection}={}) {
+    const proof = {...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_visible:cursor!==undefined,cursor_row:cursor??3};
+    const base = accept(null,{kind:'snapshot',stamp:proof,cols,rows:[text,text,row(gap),text,row(gap),text,text]});
+    const next = accept(base,{kind:'delta',stamp:{...proof,revision:String(BigInt(base.revision)+1n)},
+      base_revision:base.revision,rows:[{index:3,row:changed}]});
+    const select = frame => selection ? Object.freeze({...frame,selection}) : frame;
+    const grid = sparseSurface(select(base),scale,active,paper);
+    grid.draw(select(next));
+    return grid;
+  }
+  for (const scale of [1.1,1.15,1.2].map(Math.fround)) {
+    const w = Math.floor(cols*12*scale), h = 24*scale;
+    const top = Math.round(2.5*h), end = Math.round(4.5*h);
+    const grid = draw(scale);
+    assert.deepEqual(grid.clears,[[0,top,w,end-top]]);
+    assert.equal(grid.glyphs.join(''),'界AAAA');
+    assert.deepEqual(draw(scale,{cursor:2}).clears,[[0,0,w,end]],'a stationary cursor occupies the upper gap');
+    for (const outside of [
+      {gap:[...blank.slice(1),{...cell,background:'#ffee00'}]},
+      {gap:[...blank.slice(1),{...cell,underline:'double'}]},
+      {gap:[...blank.slice(2),{...ink,text:'界',width:2},{...cell,width:0}]},
+      {paper:0x112233}, {active:{ownedOpaqueContext:true}}, {selection:[{row:1,first:0,last:3}]},
+    ]) assert.deepEqual(draw(scale,outside).clears,[[0,0,w,Math.floor(7*h)]]);
+  }
+});
 
 test('isolated packed replacements preserve unchanged fractional bands and align short edits',()=>{
   const {base} = sparseFrames(120,[[0,53],[2,55],[3,63]]);

@@ -1045,6 +1045,31 @@ function paintBackgrounds(g, frame, damage, merge, paper, covered, bands, opaque
   }
 }
 
+// Unaligned pixels blend neighboring rows. Only the unpainted interior
+// of a blank wallpaper row can separate damage without touching that blend.
+function emptyPaperRow(frame,y,paper) {
+  if (frame.cursor_visible && y===frame.cursor_row) return false;
+  const row = frame.rows[y];
+  if (!Object.isFrozen(row) || row.length !== frame.cols) return false;
+  for (let x=0; x<frame.cols; x++) {
+    const cell = rowCell(row,x);
+    if (cell.width!==1 || cell.text!==' ' || cell.style || cell.underline ||
+        !sameCellColor(cell.background,paper)) return false;
+  }
+  return true;
+}
+
+function nearbyPaperGap(frame,row,step,paper) {
+  // Search at most one eight-row band on either side. Without a proven
+  // gap, extend the repaint to that edge of the canvas.
+  for (let i=0; i<8; i++) {
+    row += step;
+    if (row < 0 || row >= frame.rows.length) break;
+    if (emptyPaperRow(frame,row,paper)) return row;
+  }
+  return step < 0 ? -1 : frame.rows.length;
+}
+
 export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio || 1, retainedRows, options) {
   const sourceFrame = frame;
   // Fullscreen CLIs use the alternate screen. They share the live grid's
@@ -1077,9 +1102,14 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     canvas.ownerDocument?.fonts?.status !== 'loading' && (bandRows === 1 ||
       (!fractionalRows && Number.isInteger(cellPixels) && Number.isInteger(scale*8) &&
        options?.ownedOpaqueContext === true && cellBoundedCursorContext(canvas.getContext('2d')))));
+  const paperGaps = fractionalRows && !bandRows && scale === deviceScale && rowPixels >= 4 &&
+    paper !== undefined && options?.ownedOpaqueContext === true && cursorLayerRevision > 0 &&
+    Object.isFrozen(sourceFrame) && Object.isFrozen(rows) && !frame.selection &&
+    (!frame.images || !Object.keys(frame.images).length) && canvas.ownerDocument?.fonts?.status !== 'loading' &&
+    cellBoundedCursorContext(canvas.getContext('2d'));
   const full = !last || (playback && frame.selection) || last.cursorLayer!==cursorLayer || last.cursorLayerRevision!==cursorLayerRevision ||
     last.fontRevision !== fontRevision || last.scale !== scale || scrollAligned !== last.scrollAligned ||
-    bandRows !== last.bandRows || (fractionalRows && !bandRows) ||
+    bandRows !== last.bandRows || (fractionalRows && !bandRows && (!paperGaps || !last.paperGaps)) ||
     canvas.width !== width || canvas.height !== height ||
     previous.session !== frame.session || previous.epoch !== frame.epoch ||
     previous.layout !== frame.layout || previous.screen !== frame.screen || previous.cols !== frame.cols ||
@@ -1090,7 +1120,7 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     last.cursorInk !== cursorInk);
   const oldCursorRow = cursorMoved && previous.cursor_visible ? previous.cursor_row : -1;
   const newCursorRow = cursorMoved && frame.cursor_visible ? frame.cursor_row : -1;
-  const canPaintCells = !full && !frame.selection && Number.isInteger(cellPixels);
+  const canPaintCells = !full && !paperGaps && !frame.selection && Number.isInteger(cellPixels);
   // Local history tiles may retain rows from the exact source last painted.
   // Wire moves remain revision-bound; neither hint can bypass paint guards.
   const retained = retainedRows && previous && retainedRows.base === previous &&
@@ -1158,10 +1188,24 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
       damage.push({y, first: 0, last: frame.cols});
     }
   }
+  let clearBand;
+  if (paperGaps && !full && damage.length && damage.length < rows.length) {
+    // Outside this interval the rows and cursor are unchanged. Extend
+    // through all occupied neighbors, then clear to each blank midpoint.
+    const start = nearbyPaperGap(frame,damage[0].y,-1,paper)+1;
+    const end = nearbyPaperGap(frame,damage[damage.length-1].y,1,paper);
+    damage.length = 0;
+    appendBandRect(damage,start,end,0,frame.cols);
+    if (start || end<rows.length) {
+      const top = start ? Math.round((start-.5)*rowPixels) : 0;
+      const bottom = end<rows.length ? Math.round((end+.5)*rowPixels) : height;
+      clearBand = {top,height:bottom-top};
+    }
+  }
   // Keep the original public frame for replay. The private comparison frame
   // can contain dense backing rows without array indexing and a hidden cursor.
   // Copy only primitive options so repeated replays never retain older states.
-  const state = {frame,source:sourceFrame,scale,deviceScale,bandRows,scrollAligned,fontRevision,cursorLayer,cursorLayerRevision,cursorInk,
+  const state = {frame,source:sourceFrame,scale,deviceScale,bandRows,scrollAligned,paperGaps,fontRevision,cursorLayer,cursorLayerRevision,cursorInk,
     ownedOpaqueContext:options?.ownedOpaqueContext === true,cursorCellBounded:last?.cursorCellBounded === true};
   if (!damage.length && !copy) {
     rememberPaint(canvas,state,playback);
@@ -1267,7 +1311,8 @@ export function paint(canvas, frame, deviceScale = globalThis.devicePixelRatio |
     damage.every(({y,first,last}) => first >= 0 && last <= frame.cols && last <= frame.rows[y].length);
   // Raster bands already replace every pixel. Shared Canvas callers keep
   // their arbitrary-clip-compatible clear even with neutral blend properties.
-  if (!rasterized && !batched && !covered && !opaqueScroll) {
+  if (clearBand) g.clearRect(0,clearBand.top,width,clearBand.height);
+  else if (!rasterized && !batched && !covered && !opaqueScroll) {
     if (damage.length === frame.rows.length && damage.every(span => span.first === 0 && span.last === frame.cols)) {
       g.clearRect(0, 0, width, height);
     } else if (bandRows) {
