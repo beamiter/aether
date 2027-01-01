@@ -1915,15 +1915,19 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
  };
  await h.click('#open');await frame(1,false);
  const initialReads=rectReads;
+ const hint=h.el('#terminal-link-hint');
+ let hidden=hint.hidden,hintWrites=0;
+ Object.defineProperty(hint,'hidden',{get:()=>hidden,set:value=>{hintWrites++;hidden=value;}});
  for(let i=0;i<100;i++)canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
  assert.equal(rectReads,initialReads,'empty admitted links avoid hover geometry');
+ assert.equal(hintWrites,0,'ordinary pointer motion leaves the hidden underline alone');
  assert.equal(canvas.title,'');assert.equal(canvas.style.cursor,'');
  await frame(2,true);
  assert.equal(canvas.title,`Ctrl-click to open ${target}`,'stationary pointer discovers incoming OSC8');
  assert.equal(canvas.style.cursor,'pointer');
  assert.ok(rectReads>initialReads);
- const hint=h.el('#terminal-link-hint');
  assert.equal(hint.hidden,false);
+ assert.equal(hintWrites,1);
  assert.equal(hint.style.width,`${CELL_WIDTH}px`);
  h.keyup({key:'Control',ctrlKey:true}); // WebKitGTK can deliver the pre-release mask.
  assert.equal(hint.hidden,true);
@@ -1933,7 +1937,9 @@ test('OSC8 hover remains current across a new frame without synthesizing a click
  h.keydown({key:'Shift',ctrlKey:true,shiftKey:true});
  assert.equal(hint.hidden,true);
  h.keyup({key:'Shift',ctrlKey:true});
+ const visibleWrites=hintWrites;
  await frame(3,true);
+ assert.equal(hintWrites,visibleWrites,'a stationary link does not toggle its underline on output');
  assert.equal(canvas.title,`Ctrl-click to open ${target}`);
  const linkedReads=rectReads;
  await frame(4,false);
@@ -2572,11 +2578,17 @@ test('split observations paint the inactive shell and cannot claim live input',a
  assert.equal(panes.style['--first-pane-share'],'64fr');
  assert.equal(prefs.get('aether.split-share.columns.v1'),'64','invalid input cannot replace saved width');
  const peerSnapshot=channelSnapshot(frame(a));
+ let geometry,geometryWrites=0;
+ Object.defineProperty(h.el('#peer-canvas').dataset,'geometry',{
+  get:()=>geometry,set:value=>{geometryWrites++;geometry=value;},configurable:true,
+ });
  await events[1]({owner:b,kind:'update',sequence:'1',frame:null,preview:{layout,...directFrame(peerSnapshot)},status:channelHealth(2)});
  assert.equal(painted.at(-1).canvas,h.el('#peer-canvas'));assert.equal(painted.at(-1).epoch,1);
  const peerRevision=String(BigInt(raw.revision)+1n);
  await events[1]({owner:b,kind:'update',sequence:'2',frame:null,preview:{layout,...passiveDelta(peerSnapshot,peerRevision)},status:channelHealth(2)});
  assert.equal(painted.at(-1).canvas,h.el('#peer-canvas'));assert.equal(painted.at(-1).epoch,1);
+ assert.equal(geometry,String(raw.cols)+'x'+raw.rows.length);
+ assert.equal(geometryWrites,1,'the passive delta reuses the geometry of its snapshot');
  assert.equal(previewReceipts.at(-1).layout,layout);
  assert.equal(previewReceipts.at(-1).revision,peerRevision);
  assert.deepEqual(adopted,[2]);
@@ -6170,6 +6182,11 @@ test('real selection publishes changed metadata and describes released frozen ou
  await h.click('#open');
  await deliver(1,true,2);
  assert.match(description,/column 3/);
+ const cursor=h.el('#cursor-status');
+ let textUpdates=0;
+ cursor.firstChild=cursor.lastChild={nodeType:3,
+  get data(){return description;},set data(value){textUpdates++;descriptions++;description=value;},
+ };
  canvas.handlers.pointermove({clientX:2,clientY:2,ctrlKey:true});
  const beforeRects=rectReads,stableTitle=titleWrites,stableHealth=healthWrites;
  await deliver(2,true,3);
@@ -6192,6 +6209,7 @@ test('real selection publishes changed metadata and describes released frozen ou
  await deliver(4,false,5);
  assert.match(description,/column 6/);
  await deliver(5,false,5,false);
+ assert.equal(textUpdates,3,'cursor movement and selection release update the existing diagnostics text node');
  assert.equal(titleWrites,heldTitle+1,'selection release clears the tooltip once');
  assert.equal(healthWrites,stableHealth,'the shell status remains unchanged across these updates');
 });

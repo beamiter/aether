@@ -1,13 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHeldKeys} from '../web/shortcut-settings.js';
 import {acceptMarkedClosePreparation,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview} from '../web/terminal-close-review.js';
-function harness(){
+function harness(holdKey){
  const nodes=new Map();let focused=null;
  const node=id=>{if(!nodes.has(id))nodes.set(id,{open:false,textContent:'',handlers:{},addEventListener(name,fn){this.handlers[name]=fn;},showModal(){this.open=true;},close(){this.open=false;this.handlers.close?.();},focus(){focused=id;}});return nodes.get(id);};
  let owner={session:'one',epoch:1,generation:1};
- const review=installTerminalCloseReview({querySelector:node},{isCurrent:target=>target===owner});
+ const review=installTerminalCloseReview({querySelector:node},{isCurrent:target=>target===owner,holdKey});
  return {review,node,owner,focused:()=>focused,replace(){owner={...owner,generation:2};}};
 }
+test('closing a running terminal review keeps Return and Escape out of the next prompt',async()=>{
+ for(const code of ['Enter','NumpadEnter','Escape']){
+  const keys=createHeldKeys(),h=harness(keys.hold);
+  const pending=h.review.request(h.owner,{running:true}),dialog=h.node('#terminal-close-review');
+  const button=h.node(code==='Enter'?'#terminal-close-confirm':'#terminal-close-cancel');
+  const press={code,key:code==='Escape'?'Escape':'Enter',target:button,shiftKey:true,
+   preventDefault(){this.defaultPrevented=true;}};
+  dialog.handlers.keydown(press);
+  assert.equal(press.defaultPrevented,undefined);
+  if(code==='Escape')dialog.handlers.cancel({preventDefault(){}});
+  else button.handlers.click();
+  assert.equal(await pending,code==='Enter');
+  assert.equal(keys.blocks({...press,repeat:true}),true);
+  keys.release({key:'Shift',code:'ShiftLeft'});
+  assert.equal(keys.blocks({...press,shiftKey:false}),true);
+  keys.release(press);
+  assert.equal(keys.blocks(press),false);
+ }
+});
+
 test('running work defaults to Cancel and cancellation preserves target state',async()=>{
  const h=harness(),pending=h.review.request(h.owner,{running:true});
  assert.equal(h.focused(),'#terminal-close-cancel');assert(h.node('#terminal-close-review').open);

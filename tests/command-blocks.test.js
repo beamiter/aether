@@ -1364,6 +1364,36 @@ test('Eva failure controls bind the exact retained shell-reported failure and re
   assert.equal(calls[0].current(),false);
 });
 
+test('Clear review keeps native button activation but never repeats it into the shell',async()=>{
+  const {get,document}=commandBlockDom(),held=[];
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>owner,read:async()=>({...snapshot,visibility_revision:'1',can_undo_clear:false}),
+    changeVisibility:async()=>snapshot,returnToTerminal(){},holdKey:event=>held.push(event.code),
+  });
+  blocks.updateOwner();blocks.openFromCommand('browse');await new Promise(setImmediate);
+  blocks.askClear();
+  const dialog=get('#block-clear-review');
+  assert.ok(dialog.open);
+  const press=options=>{
+    const event={key:'Enter',code:'Enter',target:get('#block-clear-cancel'),
+      preventDefault(){this.defaultPrevented=true;},...options};
+    dialog.events.keydown(event);
+    return !!event.defaultPrevented;
+  };
+  for(const options of [{key:' ',code:'Space'},{isComposing:true},{keyCode:229},{key:'Process'}]){
+    assert.equal(press(options),false);
+  }
+  assert.equal(press({repeat:true}),true);
+  assert.equal(press({key:'Escape',code:'Escape',repeat:true}),true);
+  assert.deepEqual(held,[]);
+  assert.equal(press({code:'NumpadEnter'}),false);
+  get('#block-clear-cancel').click();
+  assert.equal(dialog.open,false);
+  blocks.askClear();
+  assert.equal(press({target:get('#block-clear-confirm')}),false);
+  assert.deepEqual(held,['NumpadEnter','Enter']);
+});
+
 test('live transcript clear review is scoped to the unchanged snapshot and selected pane',async()=>{
   const {get,document}=commandBlockDom();
   let active=owner, changes=0;

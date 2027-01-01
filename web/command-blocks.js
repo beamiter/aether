@@ -13,6 +13,7 @@ import {commandDuration,blockNavTarget,commandBlockRange,MAX_COMMAND_BLOCKS as M
 import {annotatedOutput,decodeOutputAnnotations} from './command-output-annotations.js';
 import {completedReferenceRanges} from './file-preview.js';
 import {MAX_LOCAL_SHELLS} from './local-layout.js';
+import {holdReviewKey} from './shortcut-settings.js';
 
 export {commandDuration};
 
@@ -530,6 +531,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       (n===1?' command':' commands')+' from this pane'+(selected?'.':', including any hidden by filters.');
     clearDialog.showModal();
   }
+  clearDialog.addEventListener('keydown',event=>holdReviewKey(event,holdKey));
   document.querySelector('#block-clear-cancel').addEventListener('click',()=>clearDialog.close());
   document.querySelector('#block-clear-confirm').addEventListener('click',()=>{
     const intent=clearIntent;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCommandCorrection} from '../web/command-correction.js';
 
-function fixture(invoke, storage = {getItem: () => null, setItem() {}}) {
+function fixture(invoke, storage = {getItem: () => null, setItem() {}}, holdKey) {
   const elements = new Map();
   const document = {querySelector(selector) {
     if (!elements.has(selector)) elements.set(selector, {
@@ -13,7 +13,7 @@ function fixture(invoke, storage = {getItem: () => null, setItem() {}}) {
     return elements.get(selector);
   }};
   let owner = {session: 'one', epoch: 1, generation: 1};
-  const ui = installCommandCorrection(document, {invoke, getOwner: () => owner}, storage);
+  const ui = installCommandCorrection(document, {invoke, getOwner: () => owner, holdKey}, storage);
   return {ui, document, owner, setOwner: next => { owner = next; }, el: selector => document.querySelector(selector)};
 }
 const block = {sequence: '1', revision: 'a'.repeat(64), command: 'git statsu'};
@@ -25,6 +25,31 @@ async function enable(h) {
   h.el('#command-correction-enabled').handlers.change();
   await tick();
 }
+
+test('closing the correction review cannot send a held Enter to an inserted draft',async()=>{
+  const held=[];
+  const h=fixture(async name=>{
+    if(name==='request_command_correction')return proposal;
+    if(name==='inspect_correction_draft')return {risk:null};
+  },undefined,event=>held.push(event.code));
+  await enable(h);
+  h.ui.offer(block,h.owner);
+  await h.el('#command-correction-request').handlers.click();
+  await tick();
+  const dialog=h.el('#command-correction'),draft=h.el('#command-correction-draft');
+  const close=h.el('#command-correction-close');
+  const press=(target,key,code=key)=>dialog.handlers.keydown({target,key,code,
+    preventDefault(){assert.fail('the first key must keep its native action');}});
+  press(draft,'Enter');
+  press(h.el('#command-correction-insert'),'Enter');
+  assert.deepEqual(held,[]);
+  await h.el('#command-correction-form').handlers.submit({preventDefault(){}});
+  assert.match(h.el('#command-correction-status').textContent,/inserted/);
+  press(close,'Enter','NumpadEnter');
+  close.handlers.click();
+  assert.equal(dialog.open,false);
+  assert.deepEqual(held,['NumpadEnter']);
+});
 
 test('permission to share a failure is scoped to the current review and displayed provider',async()=>{
   const calls=[],writes=[];

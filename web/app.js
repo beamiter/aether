@@ -274,12 +274,16 @@ const mixedFrames=passiveMixedFrames({
     if(!binding.viewId)rememberLocalGeometry(frame);
     return frame;
   },
-  paint:(canvas,frame)=>{paint(canvas,frame);canvas.dataset.geometry=`${frame.cols}x${frame.rows.length}`;},
+  paint:(canvas,frame)=>{paint(canvas,frame);updatePreviewGeometry(canvas,frame);},
   clear:canvas=>{clearPaint(canvas);delete canvas.dataset.geometry;},
 });
 let mixedFrameTimer=null,mixedBindings=[];
 let passiveScale=globalThis.devicePixelRatio||1;
 
+function updatePreviewGeometry(surface,frame){
+  const geometry=`${frame.cols}x${frame.rows.length}`;
+  if(surface.dataset.geometry!==geometry)surface.dataset.geometry=geometry;
+}
 function allocateLayoutToken(){
   if(layoutSerial===0xffffffff)throw new Error('Terminal layout tokens exhausted');
   return ++layoutSerial;
@@ -289,7 +293,7 @@ const passiveSurfaces=makePassiveSurfaces({
   clear(surface){clearPaint(surface);delete surface.dataset.geometry;},
   paint(surface,frame){
     paint(surface,frame);
-    surface.dataset.geometry=`${frame.cols}x${frame.rows.length}`;
+    updatePreviewGeometry(surface,frame);
     rememberLocalGeometry(frame);
   },
 });
@@ -1470,7 +1474,7 @@ function validateChannelPeer(preview,target,frameVersion){
 function paintPeer(frame){
   if(!frame)return;
   paint(peerCanvas,frame);peerState=frame;
-  peerCanvas.dataset.geometry=`${frame.cols}x${frame.rows.length}`;
+  updatePreviewGeometry(peerCanvas,frame);
   rememberLocalGeometry(frame);
 }
 function sameObservation(left,right){
@@ -1805,7 +1809,7 @@ function correctionOwner(){
   const target=localView();
   return target&&!remoteShellTabs.has(target.epoch)&&!startupSettings?.safeMode&&!privatePane(target.epoch)?target:null;
 }
-const corrections=installCommandCorrection(document,{invoke,withInput:withReviewedInput,getOwner:correctionOwner});
+const corrections=installCommandCorrection(document,{invoke,withInput:withReviewedInput,getOwner:correctionOwner,holdKey});
 function commandBatchInputProblem(attachment){
   if(localView()!==attachment||inputOwner()!==attachment||keyQueue.locked||!ime.isSettled()||pendingTerminalClose){
     return 'The selected shell is unavailable for input.';
@@ -3514,7 +3518,7 @@ async function closeMarkedTabs(){
     report(await reconcileMarkedClose(target,resolved,result));
   }
 }
-terminalCloseReview=installTerminalCloseReview(document,{isCurrent:closeReviewCurrent});
+terminalCloseReview=installTerminalCloseReview(document,{isCurrent:closeReviewCurrent,holdKey});
 document.addEventListener('visibilitychange',()=>terminalCloseReview.refresh());
 closeMarkedButton.addEventListener('click',closeMarkedTabs);
 // A program can consume Ctrl+D without exiting the shell. Only associate a
@@ -3818,7 +3822,12 @@ function describeCursor(frame=visibleLiveFrame()){
   const size=`${frame.cols} × ${frame.rows.length}`;
   if(terminalSize.textContent!==size)terminalSize.textContent=size;
   const description=`${size} cells · cursor row ${frame.cursor_row+1}, column ${frame.cursor_col+1} · ${frame.cursor_shape}${frame.cursor_visible?'':' (hidden)'}${frame.pending_wrap?' · wrap pending':''}`;
-  if(cursorStatus.textContent!==description)cursorStatus.textContent=description;
+  if(cursorStatus.textContent!==description){
+    // Replacing the node on every cursor move forces style work even in folded Diagnostics.
+    const text=cursorStatus.firstChild;
+    if(text?.nodeType===3&&text===cursorStatus.lastChild)text.data=description;
+    else cursorStatus.textContent=description;
+  }
 }
 function imageAt(event,frame=visibleLiveFrame()){
   if(!owner||owner.session===sshSession||changingTab||recovery||input.disabled||inlineHistory.active()||
@@ -3897,14 +3906,17 @@ function hyperlinkAt(event,frame=visibleLiveFrame()){
   return target?{...point,target,revision:frame.revision,layout:frame.layout,screen:frame.screen,
     cells,lead:point.col-Number(hit.width===0)}:null;
 }
+function setLinkHintHidden(hidden){
+  if(linkHint.hidden!==hidden)linkHint.hidden=hidden;
+}
 // Only decorate the contiguous OSC 8 span under the pointer. This overlay
 // never mutates cached canvas tiles or replaces program-supplied SGR ink.
 function showHyperlinkUnderline(link){
-  if(!link){linkHint.hidden=true;return;}
+  if(!link)return setLinkHintHidden(true);
   const {cells,lead,row}=link;
   const id=rowCell(cells,lead).hyperlink_id;
   const matches=cell=>cell.hyperlink_id===id && !cell.underline && !(cell.style&(4|CELL_CONCEALED));
-  if(!matches(rowCell(cells,lead))){linkHint.hidden=true;return;}
+  if(!matches(rowCell(cells,lead)))return setLinkHintHidden(true);
   let start=lead,end=lead+rowCell(cells,lead).width;
   while(start>0){
     const previous=start-1-Number(rowCell(cells,start-1).width===0);
@@ -3919,7 +3931,7 @@ function showHyperlinkUnderline(link){
   linkHint.style.left=`${(canvas.offsetLeft||0)+start*CELL_WIDTH}px`;
   linkHint.style.top=`${(canvas.offsetTop||0)+(row+1)*CELL_HEIGHT-3}px`;
   linkHint.style.width=`${(end-start)*CELL_WIDTH}px`;
-  linkHint.hidden=false;
+  setLinkHintHidden(false);
 }
 function artifactAt(event, frame=visibleLiveFrame()) {
   if (!event || !owner || fullscreenCodexOwner !== owner || owner.session === sshSession ||

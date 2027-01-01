@@ -692,6 +692,15 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       else run(action);
     }
   }, true);
+  // Let registered shortcuts, key recording and IME input handle the
+  // chord first. A remaining Ctrl+Space can activate a control on release.
+  document.defaultView?.addEventListener('keydown', event => {
+    if (event.defaultPrevented || !event.ctrlKey || event.key !== ' ' || event.altKey || event.metaKey ||
+        !event.target?.matches?.('button, input[type=checkbox], input[type=radio]') ||
+        event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return;
+    event.preventDefault();
+    if (!event.repeat) holdKey(event);
+  });
   document.addEventListener('keyup', heldKeys.release, true);
   document.defaultView?.addEventListener('blur', heldKeys.clear);
   setShortcuts([]);

@@ -55,6 +55,15 @@ export function createHeldKeys({trackSoftKeys = false} = {}) {
   return {hold, holdComposition, blocks, release, clear:() => held.clear()};
 }
 
+// Native buttons activate on Enter down and Escape can close the dialog
+// immediately. Keep that first action native, then shield the next prompt.
+export function holdReviewKey(event, holdKey) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      (event.key !== 'Enter' && event.key !== 'Escape')) return;
+  if (event.repeat) event.preventDefault();
+  else holdKey?.(event);
+}
+
 // Focus can move across tools before keyup. Catch the held key before
 // document-level shortcuts or the newly focused terminal can use it.
 export function captureHeldKeys(document, held = createHeldKeys()) {

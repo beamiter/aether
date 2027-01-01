@@ -1,3 +1,5 @@
+import {holdReviewKey} from './shortcut-settings.js';
+
 // Match every visible pane to its checked attachment by position. Labels
 // and job descriptions are display text only, never part of the approval.
 function showPanes(document,detail,panes){
@@ -34,7 +36,7 @@ function showPanes(document,detail,panes){
 
 // A review authorizes one exact visible attachment. It never stores input or
 // mutates the terminal while the user is deciding.
-export function installTerminalCloseReview(document,{isCurrent}) {
+export function installTerminalCloseReview(document,{isCurrent,holdKey}) {
   const dialog=document.querySelector('#terminal-close-review');
   const title=document.querySelector('#terminal-close-title');
   const cancel=document.querySelector('#terminal-close-cancel');
@@ -49,6 +51,9 @@ export function installTerminalCloseReview(document,{isCurrent}) {
     detail.textContent='';
     current.resolve(approved&&isCurrent(current.target));
   }
+  dialog.addEventListener('keydown',event=>{
+    if(event.key==='Escape'||event.target===cancel||event.target===confirm)holdReviewKey(event,holdKey);
+  });
   cancel.addEventListener('click',()=>finish(false));
   confirm.addEventListener('click',()=>finish(true));
   dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});

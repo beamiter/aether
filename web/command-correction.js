@@ -1,6 +1,8 @@
+import {holdReviewKey} from './shortcut-settings.js';
+
 const preferenceKey = 'aether.command-corrections.v1';
 
-export function installCommandCorrection(document, {invoke, getOwner, withInput=(_owner,send)=>send()}, storage) {
+export function installCommandCorrection(document, {invoke, getOwner, holdKey, withInput=(_owner,send)=>send()}, storage) {
   const dialog = document.querySelector('#command-correction');
   const enabled = document.querySelector('#command-correction-enabled');
   const share = document.querySelector('#command-correction-share');
@@ -158,7 +160,11 @@ export function installCommandCorrection(document, {invoke, getOwner, withInput=
     configuration.catch(() => {});
     dialog.close();
   }
-  document.querySelector('#command-correction-close').addEventListener('click', close);
+  const dismiss = document.querySelector('#command-correction-close');
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.target === dismiss) holdReviewKey(event, holdKey);
+  });
+  dismiss.addEventListener('click', close);
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   configure();
   return {

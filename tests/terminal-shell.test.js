@@ -201,6 +201,54 @@ test('palette rejects mismatched field text and respects a fresh edit before act
   assert.deepEqual(calls, ['Split pane']);
 });
 
+test('unhandled Ctrl+Space keeps buttons and consent controls inert through modifier release', () => {
+  const ui = palette([]);
+  ui.close.click();
+  for (const tag of ['button','input[type=checkbox]','input[type=radio]']) {
+    const target = {matches:selector => selector.split(/,\s*/).includes(tag)};
+    for (const shiftKey of [false,true]) {
+      const event = ui.press(' ', {code:'Space', target, ctrlKey:true, shiftKey});
+      assert.equal(event.defaultPrevented, undefined);
+      ui.doc.defaultView.send('keydown', event);
+      assert.ok(event.defaultPrevented);
+      ui.release('Control', {code:'ControlLeft'});
+      for (const repeat of [false,true]) {
+        assert.ok(ui.press(' ', {code:'Space', target, repeat}).defaultPrevented);
+      }
+      ui.release(' ', {code:'Space'});
+      const fresh = ui.press(' ', {code:'Space', target, shiftKey});
+      ui.doc.defaultView.send('keydown', fresh);
+      assert.equal(fresh.defaultPrevented, undefined);
+    }
+  }
+});
+
+test('the button fallback leaves terminal input, shortcuts, recording and IME keys alone', () => {
+  let opened = 0;
+  const ui = palette([{label:'Quick Select',shortcuts:[['ctrl+shift+space','Ctrl+Shift+Space']],
+    run:() => opened++}]);
+  ui.close.click();
+  const target = {matches:() => true};
+  const press = flags => {
+    const event = ui.press(' ', {target, code:'Space', ctrlKey:true, ...flags});
+    ui.doc.defaultView.send('keydown', event);
+    ui.release(' ', {code:'Space'});
+    return event;
+  };
+  for (const flags of [{target:{id:'ime-input'}}, {target:{matches:() => false}},
+    {altKey:true}, {metaKey:true}, {isComposing:true}, {keyCode:229},
+    {getModifierState:key => key === 'AltGraph'}]) {
+    assert.equal(press(flags).defaultPrevented, undefined);
+  }
+  assert.ok(press({shiftKey:true}).defaultPrevented);
+  assert.equal(opened, 1);
+  const recorded = ui.press(' ', {target, code:'Space', ctrlKey:true});
+  recorded.preventDefault();
+  ui.doc.defaultView.send('keydown', recorded);
+  ui.release('Control', {code:'ControlLeft'});
+  assert.equal(ui.press(' ', {target, code:'Space'}).defaultPrevented, undefined);
+});
+
 test('Ctrl+Space cannot click a palette button or repeat into the query after Control comes up', () => {
   const ui = palette([{label:'New tab'}]);
   for (const target of [ui.buttons[0], ui.selectors[0], ui.close, ui.query]) {
