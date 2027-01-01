@@ -608,6 +608,9 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
       return;
     }
     if (event.defaultPrevented || event.getModifierState?.('AltGraph')) return;
+    // Navigation and editing may repeat inside the palette. Escape or a
+    // mouse click can give the PTY focus before the key is released.
+    if (!event.repeat) holdKey(event, {allowRepeat:true});
     // Ctrl+Space can switch input methods and still click a focused
     // button on release. Leave the first key in the field to the IME.
     if (event.key === ' ' && event.ctrlKey) {

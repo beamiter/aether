@@ -358,11 +358,15 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
   dialog.addEventListener('keydown',event=>{
     const view=active;
     if(!isFocused()||!view)return;
-    if(input.composing||event.isComposing||event.keyCode===229){
+    if(input.composing||event.isComposing||event.keyCode===229||event.key==='Process'){
       heldActions.holdComposition(event);
       return;
     }
     if(event.defaultPrevented||event.altKey||event.metaKey||event.getModifierState?.('AltGraph'))return;
+    // Keep editing and navigation repeats in this dialog. Even with no
+    // selection or a switch pending, a held Enter must not reach the PTY.
+    if(event.key==='Enter'&&event.repeat)return event.preventDefault();
+    if(!event.repeat)heldActions.hold(event,{allowRepeat:event.key!=='Enter'});
     if(event.key==='Escape'&&!event.ctrlKey){
       event.preventDefault();
       if(!event.repeat){heldActions.hold(event);close();}
@@ -419,15 +423,9 @@ export function installTerminalTabPicker(document,{listTabs,listPanes,selectTab,
       if(focused)next.button.focus({preventScroll:true});
       else announcement.textContent=next.label;
       revealChoice();
-    }else if(event.key==='Enter'){
-      const useSelection=event.target===query||event.target===dialog;
-      const nativeButton=event.target===dismiss||event.target===tabs||event.target===panes||
-        view.entries.some(entry=>entry.button===event.target&&!entry.button.disabled);
-      if(!useSelection&&!nativeButton)return;
-      if(useSelection||event.repeat)event.preventDefault();
-      if(event.repeat||useSelection&&(!view.selected||view.lost))return;
-      heldActions.hold(event);
-      if(useSelection)void choose(view,view.selected,view.render);
+    }else if(event.key==='Enter'&&(event.target===query||event.target===dialog)){
+      event.preventDefault();
+      if(view.selected&&!view.lost)void choose(view,view.selected,view.render);
     }
   });
   tabs.addEventListener('click',()=>changeScope(false));

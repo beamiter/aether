@@ -285,6 +285,30 @@ test('palette navigation can repeat across rows, but releasing Control never edi
   }
 });
 
+test('held navigation and editing repeat in the palette without following Escape to the PTY', () => {
+  for (const key of ['ArrowDown','PageUp','Tab','Backspace',' ']) {
+    const ui = palette([{label:'Tab A'}, {label:'Tab B'}]);
+    const code = key === ' ' ? 'Space' : key;
+    const terminal = {id:'ime-input'};
+    ui.dialog.contains = target => target === ui.query || ui.buttons.includes(target);
+    ui.dialog.close = () => { ui.dialog.open = false; ui.doc.activeElement = terminal; };
+    const press = repeat => {
+      const event = ui.press(key, {code, target:ui.focused, repeat, currentTarget:ui.dialog});
+      assert.equal(event.defaultPrevented, undefined);
+      return ui.dialog.send('keydown', event);
+    };
+    press(false);
+    press(true);
+    if (key === 'ArrowDown') assert.equal(ui.focused, ui.buttons[1]);
+    ui.dialog.send('keydown', {key:'Escape', code:'Escape', target:ui.focused});
+    ui.release('Escape', {code:'Escape'});
+    assert.equal(ui.dialog.open, false);
+    assert.ok(ui.press(key, {code, repeat:true, target:terminal}).defaultPrevented);
+    ui.release(key, {code, target:terminal});
+    assert.equal(ui.press(key, {code, target:terminal}).defaultPrevented, undefined);
+  }
+});
+
 test('refreshing tab results keeps the exact focused owner through reordering and privacy updates', () => {
   const tabs = [{id:'a',target:{}}, {id:'b',target:{}}], calls = [];
   const ui = palette([], {sources:{'#':() => tabs.map(tab => ({

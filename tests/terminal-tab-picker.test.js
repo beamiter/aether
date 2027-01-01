@@ -810,6 +810,55 @@ test('blur blocks old pointer and keyboard activation, and late switches cannot 
  assert.equal(pending.control('').open,false);
 });
 
+test('held navigation and editing stop repeating when the picker returns to the PTY',()=>{
+ for(const key of ['ArrowDown','PageUp','Tab','Delete',' ']){
+  const h=setup([descriptor(1,'First'),descriptor(2,'Second')]),code=key===' '?'Space':key;
+  h.picker.open();
+  const query=h.control('query'),target={};
+  h.control('').contains=node=>node===query||h.buttons().includes(node);
+  h.key(key,{code});
+  if(key==='ArrowDown')assert.equal(h.buttons()[1].dataset.selected,'true');
+  h.key(key,{code,repeat:true});
+  if(key==='ArrowDown')assert.equal(h.buttons()[0].dataset.selected,'true');
+  h.key('Escape',{code:'Escape'});h.release('Escape','Escape');
+  assert(h.key(key,{code,repeat:true,target},false).defaultPrevented);
+  h.release(key,code);
+  assert(!h.key(key,{code,target},false).defaultPrevented);
+ }
+});
+
+test('Enter cannot repeat out of an empty result or a pending switch closed with its button',async()=>{
+ for(const code of ['Enter','NumpadEnter']){
+  const empty=setup([descriptor(1,'First')]);
+  empty.picker.open();empty.query('missing');
+  assert(empty.key('Enter',{code}).defaultPrevented);
+  empty.key('Escape',{code:'Escape'});
+  assert(empty.key('Enter',{code,repeat:true,target:{}},false).defaultPrevented);
+  assert.deepEqual(empty.selected,[]);
+  let finish;
+  const busy=setup([descriptor(1,'First')],()=>new Promise(resolve=>finish=resolve));
+  busy.picker.open();const pending=busy.buttons()[0].handlers.click();
+  const close=busy.control('close');
+  assert(!busy.key('Enter',{code,target:close}).defaultPrevented);
+  close.handlers.click();finish(true);await pending;
+  assert(busy.key('Enter',{code,repeat:true,target:{}},false).defaultPrevented);
+  busy.release('Enter',code);
+  assert(!busy.key('Enter',{code,target:{}},false).defaultPrevented);
+ }
+});
+
+test('IME Process owns a physical Enter even when GTK omits keyCode 229',async()=>{
+ const h=setup([descriptor(1,'First')]),code='NumpadEnter';
+ h.picker.open();
+ assert(!h.key('Process',{code,shiftKey:true}).defaultPrevented);
+ h.release('Shift','ShiftLeft');
+ assert(h.key('Enter',{code,repeat:false}).defaultPrevented);
+ assert.deepEqual(h.selected,[]);
+ h.release('Enter',code);
+ h.key('Enter',{code});await tick();
+ assert.equal(h.selected.length,1);
+});
+
 test('Ctrl+N/P repeat inside the picker without typing when Ctrl comes up first',()=>{
  const rows=Array.from({length:7},(_,i)=>descriptor(i,'Tab '+i,'local',{current:i===3}));
  for(const [key,step] of [['n',1],['p',-1]]){
