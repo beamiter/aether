@@ -1260,6 +1260,7 @@ impl LocalSessions {
             let Some(job) = owned.phone.take() else {
                 continue;
             };
+            let history_cursor = job.history_cursor();
             let bridge = &mut owned.bridge;
             let Ok(owner) = bridge.attachment(owned.target.epoch) else {
                 job.reject(Reply::Gone);
@@ -1268,9 +1269,20 @@ impl LocalSessions {
             let active = self.registry.reader.as_ref() == Some(&owner.session);
             let writable = (active || owned.parked_input) && bridge.phone_writable(&owner);
             job.answer(owner.generation, writable, |input| {
-                let Some(input) = input else {
+                let Some(write) = input else {
+                    if let Some(cursor) = &history_cursor {
+                        return bridge
+                            .phone_history(owner.epoch, |t| Reply::hosted_history(t, cursor))
+                            .unwrap_or(Reply::Busy);
+                    }
                     return bridge
                         .phone_frame(owner.epoch, |frame, history| {
+                            // A resize or synchronized update can leave only an older
+                            // snapshot available. Publishing it without its history would
+                            // discard the phone's scrollback and outstanding cursors.
+                            if history.is_none() {
+                                return Reply::Busy;
+                            }
                             Reply::hosted_with_history(frame, history)
                         })
                         .unwrap_or(Reply::Busy);
@@ -1278,10 +1290,20 @@ impl LocalSessions {
                 if bridge.first_editor_wait().is_some() {
                     return Reply::Busy;
                 }
+                let Some(alternate) =
+                    bridge.phone_history(owner.epoch, |t| t.alternate_screen_active())
+                else {
+                    return Reply::Busy;
+                };
+                if alternate != write.alternate {
+                    return Reply::Gone;
+                }
+                let codex = write.input.is_submission()
+                    && bridge.matches_live_child(|pid| {
+                        crate::codex_preview::foreground_codex(pid).is_some()
+                    });
                 let result = bridge.phone_input(&owner, |terminal| {
-                    input.encode(|name, shift, ctrl| {
-                        terminal.encode_key(name, shift, false, ctrl).ok()
-                    })
+                    write.input.hosted_bytes(terminal, || codex)
                 });
                 if result.is_ok() {
                     owned.captured_add = None;

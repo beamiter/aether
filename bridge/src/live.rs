@@ -1517,10 +1517,26 @@ impl LiveBridge {
         project: impl FnOnce(&CellFrame, Option<&jterm_engine::terminal::Terminal>) -> R,
     ) -> Result<R, String> {
         self.check(epoch)?;
+        let history = self.phone_history_source();
         let frame = self.current_snapshot()?;
-        let terminal = self.session.as_ref().unwrap().terminal();
-        let live = !self.resize_held(Instant::now()) && !terminal.publication_held();
-        Ok(project(&frame, live.then_some(terminal)))
+        Ok(project(&frame, history))
+    }
+
+    fn phone_history_source(&self) -> Option<&jterm_engine::terminal::Terminal> {
+        let terminal = self.session.as_ref()?.terminal();
+        (!self.resize_held(Instant::now()) && !terminal.publication_held()).then_some(terminal)
+    }
+
+    /// Read a retained page without constructing a new live cell frame.
+    /// Resize and synchronized-output holds use the same boundary as a
+    /// phone frame. Neither path consumes the renderer's publication.
+    pub fn phone_history<R>(
+        &self,
+        epoch: u32,
+        project: impl FnOnce(&jterm_engine::terminal::Terminal) -> R,
+    ) -> Option<R> {
+        self.check(epoch).ok()?;
+        self.phone_history_source().map(project)
     }
 
     pub fn phone_writable(&self, owner: &Attachment) -> bool {
@@ -2196,6 +2212,9 @@ mod terminal_preferences_tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        let read = |t: &jterm_engine::terminal::Terminal| t.history_rows();
+        assert_eq!(bridge.phone_history(epoch, read), Some(3));
+        assert_eq!(bridge.phone_history(epoch - 1, read), None);
         assert!(bridge
             .set_history_row_limit(MAX_PROJECTED_HISTORY_ROWS + 1)
             .is_err());
@@ -2205,6 +2224,7 @@ mod terminal_preferences_tests {
             0
         );
         bridge.close(epoch).unwrap();
+        assert_eq!(bridge.phone_history(epoch, read), None);
     }
     #[test]
     fn custom_shell_close_guard_uses_selected_executable_identity() {
