@@ -28,6 +28,13 @@ export function installChatDock(document, {read,write,requestFit,focusWorkspace,
       get('chat-find-bar').contains(target) ? get('chat-find-query') : null;
   });
 
+  // Closing Find moves focus to its toggle. GTK can restart the same
+  // Escape after Shift comes up, in both the center and docked view.
+  section.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && event.defaultPrevented && !event.repeat && !event.isComposing &&
+        event.keyCode !== 229 && document.activeElement === get('chat-find')) holdKey?.(event);
+  });
+
   // Moving the editor resets both native scroll offsets. Anchor to a visible
   // message across wrapping changes without retaining discarded messages.
   function capture() {

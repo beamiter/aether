@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installChatDock} from '../web/chat-dock.js';
+import {createHeldKeys} from '../web/shortcut-settings.js';
 import {registerWorkspaceView, notifyWorkspaceChange} from '../web/workspace-views.js';
 
 function harness({overlay=false,holdKey} = {}) {
@@ -180,4 +181,31 @@ test('hiding Chat reserves only the dismissal key when focus returns to the work
       dock.show();
     }
   }
+});
+
+test('releasing Shift while Escape closes Chat search cannot also return focus to the terminal', () => {
+  const held = createHeldKeys();
+  const {document,get,state} = harness({holdKey:held.hold});
+  const section = get('workspace-api'), find = get('chat-find');
+  const key = {type:'keydown',key:'Escape',code:'Escape'};
+  const dismissed = {...key,target:get('chat-find-query'),shiftKey:true,defaultPrevented:true};
+  document.activeElement = get('chat-draft');
+  section.dispatchEvent(dismissed);
+  document.activeElement = find;
+  find.focus();
+  for (const guard of [{isComposing:true},{keyCode:229},{repeat:true},{defaultPrevented:false}])
+    section.dispatchEvent({...dismissed,...guard});
+  assert.equal(held.blocks({...key,repeat:true}),false);
+  section.dispatchEvent(dismissed);
+  find.closest = () => null;
+  function escape() {
+    const event = {...key,target:find,repeat:false,preventDefault(){}};
+    if (!held.blocks(event)) get('api-dock').dispatchEvent(event);
+  }
+  held.release({key:'Shift',code:'ShiftLeft'});
+  escape();
+  assert.equal(state.focus,'chat-find');
+  held.release(key);
+  escape();
+  assert.equal(state.focus,'ime-input');
 });
