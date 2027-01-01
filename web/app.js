@@ -141,8 +141,9 @@ function syncStartupWelcome(){
     sshSession===null&&!changingTab&&localTabEpochs.size<=1&&
     usesBlockPrompt()&&activePane.dataset.chatSurface!=='running'&&
     !document.querySelector('#command-block-list')?.children?.length;
-  startupWelcome.hidden=!visible;
-  if(blockEmptyHint&&visible)blockEmptyHint.hidden=true;
+  const hidden=!visible;
+  if(startupWelcome.hidden!==hidden)startupWelcome.hidden=hidden;
+  if(blockEmptyHint&&visible&&!blockEmptyHint.hidden)blockEmptyHint.hidden=true;
 }
 function dismissStartupWelcome(){
   if(startupWelcomeConsumed&&(!startupWelcome||startupWelcome.hidden))return;
@@ -490,7 +491,14 @@ afterEnd:callback=>{
   const flush=()=>{callback();refreshTerminalControls();};
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(flush);else flush();
 },preedit:text=>{
-  terminalPreedit.textContent=text;terminalPreedit.hidden=text==='';
+  // Preserve the node while the spelling changes, including an empty update.
+  if(terminalPreedit.textContent!==text){
+    const leaf=terminalPreedit.firstChild;
+    if(leaf?.nodeType===3&&leaf===terminalPreedit.lastChild)leaf.data=text;
+    else terminalPreedit.textContent=text;
+  }
+  const hidden=text==='';
+  if(terminalPreedit.hidden!==hidden)terminalPreedit.hidden=hidden;
   if(ime.isComposing())refreshImeGeometry();else retireImeGeometry();
   void Promise.resolve().then(refreshTerminalControls);
 },onCompose(){cancelCodexPause();terminalKeys.clearText();},typed:terminalKeys.text,commit:sendTerminalText});

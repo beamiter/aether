@@ -13,7 +13,7 @@ test('uses measured line caret rather than textarea CSS box and leaves preedit u
  const f=fixture();assert.deepEqual(imeCaretGeometry(f),{owner:f.owner,layout:'42',request:9,rect:{x:69,y:323.5,width:1,height:21},viewport:{width:1100,height:760}});assert.deepEqual(f.count(),[1,1]);
 });
 test('unfocused, detached, hidden, ownerless or inactive views cannot publish geometry',()=>{
- for(const mutate of [f=>f.owner=null,f=>f.composing=false,f=>f.element.isConnected=false,f=>f.document.hidden=true,f=>f.document.activeElement={}]){
+ for(const mutate of [f=>f.owner=null,f=>f.composing=false,f=>f.element.isConnected=false,f=>f.document.hidden=true,f=>f.document.body=null,f=>f.document.activeElement={}]){
   const f=fixture();mutate(f);assert.equal(imeCaretGeometry(f),null);assert.deepEqual(f.count(),[0,0]);
  }
 });
@@ -43,4 +43,42 @@ test('a retired frame, primary shell or hidden caret cannot refresh idle IME geo
  for(const change of [{session:'other'},{epoch:2},{screen:'primary'},{cursor_visible:false},{layout:null}]){
   assert.equal(followsTerminalCaret(owner,{...frame,...change}),false);
  }
+});
+
+test('IME caret probes share one empty isolated host per connected body and remove even failed probes',()=>{
+ const f=fixture();
+ const hosts=[],children=new Set(),create=f.document.createElement;
+ function replaceBody(){
+  f.document.body={append(host){host.parentNode=this;hosts.push(host);}};
+ }
+ replaceBody();
+ f.document.createElement=()=>{
+  const node=create(),remove=node.remove;
+  node.attachShadow=({mode})=>{
+   assert.equal(mode,'closed');
+   assert.equal(node.inert,true);
+   assert.equal(node.style.display,'contents');
+   return {host:node,append(probe){assert.equal(probe.textContent,'x');children.add(probe);}};
+  };
+  node.setAttribute=(name,value)=>assert.deepEqual([name,value],['aria-hidden','true']);
+  node.remove=()=>{children.delete(node);remove();};
+  return node;
+ };
+ const read=()=>{
+  assert.deepEqual(imeCaretGeometry(f).rect,{x:69,y:323.5,width:1,height:21});
+  assert.equal(children.size,0);
+ };
+ read();read();
+ assert.equal(hosts.length,1);
+ hosts[0].parentNode=null;
+ read();read();
+ assert.equal(hosts.length,2);
+ replaceBody();
+ read();
+ assert.equal(hosts.length,3);
+ f.document.createRange=()=>{throw Error('measurement');};
+ assert.throws(()=>imeCaretGeometry(f),/measurement/);
+ assert.equal(hosts.length,3);
+ assert.equal(children.size,0);
+ assert.deepEqual(f.count(),[0,6]);
 });

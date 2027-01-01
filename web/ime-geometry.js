@@ -20,9 +20,26 @@ export function syncEmptyImeCaret(input,preedit,ime) {
   return true;
 }
 
+// A temporary body child invalidates page-wide styles on every IME update.
+// Isolate the probe in an empty shadow tree. Never cache a caret or its text.
+const probeRoots=new WeakMap();
+function probeParent(document) {
+  const body=document.body,root=probeRoots.get(body);
+  if(root?.host.parentNode===body)return root;
+  const host=document.createElement('div');
+  if(!host.attachShadow)return body;
+  host.style.display='contents';
+  host.inert=true;
+  host.setAttribute('aria-hidden','true');
+  const next=host.attachShadow({mode:'closed'});
+  body.append(host);
+  probeRoots.set(body,next);
+  return next;
+}
+
 // Read-only geometry: never changes the composing input, selection or focus.
 export function imeCaretGeometry({document,element,owner,layout,composing,frame,request,window=globalThis}) {
-  if (!owner || document.hidden || document.activeElement!==element || !element.isConnected) return null;
+  if (!owner || !document.body || document.hidden || document.activeElement!==element || !element.isConnected) return null;
   if (!composing && (!followsTerminalCaret(owner,frame) || String(frame.layout)!==String(layout))) return null;
   const box=element.getBoundingClientRect(),style=window.getComputedStyle(element);
   if (box.width<=0 || box.height<=0 || style.visibility==='hidden' || style.display==='none') return null;
@@ -32,7 +49,7 @@ export function imeCaretGeometry({document,element,owner,layout,composing,frame,
   const mirror=document.createElement('div');
   Object.assign(mirror.style,{position:'fixed',left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',
     font:style.font,letterSpacing:style.letterSpacing,whiteSpace:'pre',visibility:'hidden',pointerEvents:'none',margin:'0',padding:'0',border:'0'});
-  mirror.textContent='x';document.body.append(mirror);
+  mirror.textContent='x';probeParent(document).append(mirror);
   let caret;
   try {const range=document.createRange();range.setStart(mirror.firstChild,0);range.collapse(true);const rect=range.getBoundingClientRect();caret={x:rect.x,y:rect.y,width:1,height:rect.height};}
   finally {mirror.remove();}

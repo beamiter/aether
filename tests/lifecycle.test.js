@@ -9111,3 +9111,42 @@ test('DOM paste after compositionend preserves order, validation and focus cance
  await turn();
  assert.deepEqual(seen,[['text_shell','你']]);
 });
+
+test('terminal preedit updates one text node and only changes visibility on transitions',async()=>{
+ const sent=[],geometry=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='refresh_terminal_ime_geometry')geometry.push(args.retire);
+  if(name==='text_shell')sent.push(args.text);
+  return null;
+ });
+ await h.click('#open');
+ h.focus('#ime-input');
+ const input=h.el('#ime-input'),preedit=h.el('#terminal-preedit'),welcome=h.el('#startup-welcome');
+ const writes=[],nodes=[];
+ let hidden=true;
+ Object.defineProperty(welcome,'hidden',{get:()=>true,set(){assert.fail('unchanged welcome rewritten');}});
+ Object.defineProperties(preedit,{
+  hidden:{get:()=>hidden,set(value){writes.push(value);hidden=value;}},
+  textContent:{get(){return this.firstChild?.data??'';},set(data){
+   this.firstChild=this.lastChild={nodeType:3,data};nodes.push(this.firstChild);
+  }},
+ });
+ input.handlers.compositionstart();
+ await tick();
+ for(const data of ['n','ni','ni','你🌙','','hao']){
+  input.handlers.compositionupdate({data});
+  await tick();
+  assert.equal(preedit.textContent,data);
+  assert.equal(preedit.hidden,!data);
+ }
+ assert.deepEqual(sent,[]);
+ assert.deepEqual(geometry,Array(7).fill(false));
+ input.handlers.compositionend({data:'你好🌙'});
+ await tick();
+ assert.deepEqual(sent,['你好🌙']);
+ assert.deepEqual(writes,[false,true,false,true]);
+ assert.equal(nodes.length,1);
+ assert.equal(nodes[0].data,'');
+ assert.equal(geometry.at(-1),true);
+});
