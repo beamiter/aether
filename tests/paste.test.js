@@ -200,6 +200,21 @@ test('a delayed menu read cannot follow focus or a new terminal session',async()
   assert.deepEqual(h.sent,[]);assert.equal(h.panel.hidden,true);assert.equal(h.focused(),0);
  }
 });
+test('only the active Paste menu read blocks Send command, even when an old reply arrives first',async()=>{
+ const finish=[];
+ const h=menuHarness(()=>new Promise(resolve=>finish.push(resolve)));
+ h.open();assert.equal(h.buttonPermit()(),true);
+ const first=h.button.handlers.click();
+ assert.equal(h.buttonPermit(),null);
+ h.button.handlers.keydown({key:'Escape',preventDefault(){}});
+ assert.equal(h.buttonPermit()(),true);
+ h.open();const second=h.button.handlers.click();
+ finish[0]({kind:'text',text:'stale'});await first;
+ assert.equal(h.buttonPermit(),null);assert.deepEqual(h.sent,[]);
+ finish[1]({kind:'text',text:'中文'});await second;
+ assert.deepEqual(h.sent,[{text:'中文',owner:1}]);
+ assert.equal(h.buttonPermit()(),true);
+});
 test('confirm and cancel restore the originating terminal focus only after explicit review action',()=>{
  for(const action of ['confirm','cancel']){
   const h=focusHarness();h.offer('review\n',h.origin);h.document.activeElement=h[action];h[action].handlers.click();

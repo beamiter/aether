@@ -9317,6 +9317,53 @@ test('copying the displayed grid and selections conceals only hidden columns and
  assert.equal(seen.length,3);
 });
 
+function openPasteMenu(h){
+ const origin=h.el('#ime-input'),menu=h.el('#terminal-paste-menu');
+ const document=menu.ownerDocument={activeElement:origin,defaultView:{innerWidth:600,innerHeight:400}};
+ origin.isConnected=true;
+ origin.focus=()=>{document.activeElement=origin;};
+ menu.focus=()=>{document.activeElement=menu;};
+ h.pointer('contextmenu',{button:2});
+ assert.equal(document.activeElement,menu);
+ return {origin,menu,document};
+}
+
+test('Send command requires a fresh click after a pending Paste menu read',async()=>{
+ for(const text of ['single','one\ntwo']){
+  const clipboard=deferred(),sent=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='local_command_blocks')return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};
+   if(name==='read_terminal_paste'){sent.push('read');return clipboard.promise;}
+   if(name==='paste_shell')sent.push(args.text);
+   if(name==='submit_local_chat'){sent.push('submit');return true;}
+   if(name==='key_event_shell')sent.push(args.event.name);
+  },({epoch})=>({...channelHealth(epoch),chat:{surface:'prompt',prompt:'1',newest_completed:null}}),
+  undefined,undefined,{},undefined,{mouseCanvas:true});
+  await h.click('#open-integrated');
+  h.click('#terminal-unified-mode');
+  const {origin,menu,document}=openPasteMenu(h);
+  const read=h.click('#terminal-paste-menu');
+  menu.handlers.keydown({key:'Enter',code:'Enter',target:menu});
+  await h.click('#terminal-paste-menu');
+  assert.equal(h.el('#terminal-chat-send').disabled,false);
+  h.click('#terminal-chat-send');await tick();
+  h.click('#terminal-chat-send');await tick();
+  assert.deepEqual(sent,['read']);
+  clipboard.resolve({kind:'text',text});await read;await tick();
+  assert.equal(document.activeElement,origin);
+  if(text==='single'){
+   assert.deepEqual(sent,['read','single']);
+   h.click('#terminal-chat-send');await tick();
+   assert.deepEqual(sent,['read','single','submit']);
+  }else{
+   assert.equal(h.el('#paste-review').hidden,false);
+   h.click('#terminal-chat-send');await tick();
+   assert.deepEqual(sent,['read']);
+  }
+ }
+});
+
 test('activating or dismissing the Paste menu never replays its held key into the terminal',async()=>{
  for(const [key,code,shiftKey] of [['Enter','Enter',false],['Enter','NumpadEnter',true],['Escape','Escape',false],['Escape','Escape',true]]){
   const sent=[],clipboard=deferred();
@@ -9327,13 +9374,7 @@ test('activating or dismissing the Paste menu never replays its held key into th
    if(name==='key_event_shell'){sent.push(args.event.name);return true;}
   },undefined,undefined,undefined,{},undefined,{mouseCanvas:true});
   await h.click('#open');
-  const origin=h.el('#ime-input'),menu=h.el('#terminal-paste-menu');
-  const document=menu.ownerDocument={activeElement:origin,defaultView:{innerWidth:600,innerHeight:400}};
-  origin.isConnected=true;
-  origin.focus=()=>{document.activeElement=origin;};
-  menu.focus=()=>{document.activeElement=menu;};
-  h.pointer('contextmenu',{button:2});
-  assert.equal(document.activeElement,menu);
+  const {origin,menu,document}=openPasteMenu(h);
   const down=(target,options={})=>{
    const event={key,code,currentTarget:target,target,preventDefault(){this.defaultPrevented=true;},...options};
    h.keydown(event);

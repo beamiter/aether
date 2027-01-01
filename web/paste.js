@@ -27,10 +27,10 @@ export function installPasteReview({
   const content=panel.querySelector?.('.paste-content');
   let pending=null, rejected=null, blockedReturn=null;
   let generation=0, latestRead=null;
-  let dismissMenu=null;
+  let menu=null;
   function cancelReads(){
     if(latestRead?.returnQueued)blockedReturn=latestRead.epoch;
-    generation++;latestRead=null;dismissMenu?.();
+    generation++;latestRead=null;menu?.dismiss();
   }
   function clearReview(){
     pending=null;rejected=null;blockedReturn=null;
@@ -107,7 +107,7 @@ export function installPasteReview({
   function bindMenu({canvas,button,origin,available,read}){
     let target=null;
     const dismiss=()=>{if(target){target=null;button.hidden=true;}};
-    dismissMenu=dismiss;
+    menu={dismiss,get reading(){return target?.reading;}};
     const valid=item=>item&&item===target&&item.epoch===getEpoch()&&available()&&panel.hidden&&
       button.ownerDocument.activeElement===button&&origin.isConnected;
     canvas.addEventListener('contextmenu',event=>{
@@ -208,7 +208,9 @@ export function installPasteReview({
   // A failed read still needs the short guard against repeated clicks.
   function buttonPermit(){
     const epoch=getEpoch();
-    if(epoch===null||!panel.hidden||recentlyRejected(epoch))return null;
+    // The context menu reads outside the key queue and keeps focus when
+    // Send is clicked. Require a fresh click after its paste decision.
+    if(epoch===null||menu?.reading||!panel.hidden||recentlyRejected(epoch))return null;
     const read=latestRead;
     return ()=>!read||read.accepted;
   }
