@@ -552,6 +552,12 @@ def run(args):
                 ),
                 "clipboard permission not applied",
             )
+            if value and args.backend == "wayland":
+                # wl-copy claimed the selection after GTK's initial focus
+                # serial. WebDriver clicks and modifier masks do not produce
+                # a new wl_keyboard.key serial. Send a non-text key while
+                # the permission dialog still owns focus, before the write.
+                subprocess.run(["wtype", "-k", "Shift_L"], env=env, check=True, timeout=3)
             driver.click("#terminal-clipboard-close")
             time.sleep(0.35)
 
