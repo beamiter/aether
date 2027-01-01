@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {detectLanguage, extractOutline, formatByteSize, isMarkdownPath, renderHighlightedSource, tokenizeSource} from '../web/file-preview-syntax.js';
 import {renderMarkdownPreview} from '../web/file-preview-markdown.js';
 import {sourceDocument} from '../web/file-preview-source.js';
 import {createFilePreview} from '../web/file-preview.js';
+
+test('the preview gutter and both source layers share a fixed-pitch fallback', () => {
+  const css = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
+  const gutter = css.match(/\.preview-gutter\s*\{[^}]*font:\s*([^;]+);/)?.[1];
+  const source = css.match(/#preview-source,\s*#preview-source-highlight\s*\{[^}]*font:\s*([^;]+);/)?.[1];
+  assert.match(source, /var\(--terminal-font-family,\s*monospace\)/);
+  assert.equal(gutter, source);
+});
 
 test('detectLanguage identifies common code, config, and special filenames', () => {
   assert.equal(detectLanguage('src/main.rs').label, 'Rust');
