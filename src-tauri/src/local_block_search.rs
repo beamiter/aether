@@ -87,6 +87,9 @@ struct BlockHit {
     record: BlockSelection,
     label: String,
     surface: Surface,
+    // Workspace snippets slice the same snapshot. The WebView uses UTF-16.
+    #[serde(skip)]
+    byte_start: usize,
     start: usize,
     end: usize,
     text: String,
@@ -187,6 +190,13 @@ fn representative(text: &str) -> Option<std::ops::Range<usize>> {
     let length = utf8_prefix(line, 160).len();
     (length > 0).then_some(start..start + length)
 }
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
 fn search_records(
     records: &[RetainedBlock],
     bookmarked: impl Fn(&str) -> bool,
@@ -275,15 +285,16 @@ fn scan_records(
             }
             budget.consume_bytes(text.len());
             result.scanned_bytes += text.len();
-            let make_hit = |start, end, matched: &str| BlockHit {
+            let make_hit = |byte_start, start, matched: &str| BlockHit {
                 record: BlockSelection {
                     sequence: block.sequence.clone(),
                     revision: block.revision.clone(),
                 },
                 label: label.clone(),
                 surface,
+                byte_start,
                 start,
-                end,
+                end: start + utf16_len(matched),
                 text: matched.into(),
                 bookmarked: is_bookmarked,
             };
@@ -293,13 +304,8 @@ fn scan_records(
                         result.capped = true;
                         return result;
                     }
-                    let start = text[..range.start].encode_utf16().count();
-                    let matched = &text[range];
-                    result.hits.push(make_hit(
-                        start,
-                        start + matched.encode_utf16().count(),
-                        matched,
-                    ));
+                    let start = utf16_len(&text[..range.start]);
+                    result.hits.push(make_hit(range.start, start, &text[range]));
                     break; // Browse is one representative per eligible block.
                 }
                 continue;
@@ -318,13 +324,11 @@ fn scan_records(
                     result.capped = true;
                     return result;
                 }
-                utf16_cursor += text[byte_cursor..found.start()].encode_utf16().count();
-                let start = utf16_cursor;
-                utf16_cursor += found.as_str().encode_utf16().count();
+                let start = utf16_cursor + utf16_len(&text[byte_cursor..found.start()]);
+                let hit = make_hit(found.start(), start, found.as_str());
+                utf16_cursor = hit.end;
                 byte_cursor = found.end();
-                result
-                    .hits
-                    .push(make_hit(start, utf16_cursor, found.as_str()));
+                result.hits.push(hit);
                 if first_per_record {
                     continue 'records;
                 }
@@ -433,6 +437,10 @@ mod tests {
         assert_eq!((result.hits[1].start, result.hits[1].end), (10, 12));
         let utf16 = text.encode_utf16().collect::<Vec<_>>();
         for hit in result.hits {
+            assert!(text[hit.byte_start..].starts_with(&hit.text));
+            let wire = serde_json::to_value(&hit).unwrap();
+            assert!(wire.get("byte_start").is_none());
+            assert_eq!(wire["start"], hit.start);
             assert_eq!(
                 String::from_utf16(&utf16[hit.start..hit.end]).unwrap(),
                 hit.text
@@ -543,7 +551,7 @@ mod tests {
             record(
                 2,
                 " \n  echo 文  \nsecond",
-                Some("\n😀 result\nother"),
+                Some("\u{3000}😀 result\nother"),
                 Some(1),
             ),
             record(1, "other", None, Some(0)),
@@ -563,6 +571,7 @@ mod tests {
         );
         assert_eq!(output.hits.len(), 1);
         assert_eq!(output.hits[0].text, "😀 result");
+        assert_eq!(output.hits[0].byte_start, 3);
         assert_eq!((output.hits[0].start, output.hits[0].end), (1, 10));
         assert!(output.scan_incomplete);
         assert_eq!(output.unavailable_outputs, 1);

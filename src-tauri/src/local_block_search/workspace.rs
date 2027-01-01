@@ -54,22 +54,18 @@ fn validate_targets(targets: &[SessionSelector]) -> Result<(), String> {
     Ok(())
 }
 
-// Keep nearby characters on this line for the picker. Offsets refer to
-// the original UTF-16 text, even when the rendered preview is shortened.
-fn context(text: &str, start: usize, matched: &str) -> Option<(String, String)> {
-    let mut offset = 0;
-    let byte = text.char_indices().find_map(|(byte, ch)| {
-        let current = offset;
-        offset += ch.len_utf16();
-        (current == start).then_some(byte)
-    })?;
-    let after = text[byte..].strip_prefix(matched)?;
-    let before = text[..byte].rsplit('\n').next().unwrap_or_default();
+// Walk only the visible context on this line, even for a hit at the end
+// of a large output. The scan already knows the exact UTF-8 boundary.
+fn context(text: &str, byte: usize, matched: &str) -> Option<(String, String)> {
+    let (before, tail) = text.split_at_checked(byte)?;
+    let after = tail.strip_prefix(matched)?;
     let cut = before
         .char_indices()
         .rev()
-        .nth(43)
-        .map_or(0, |(index, _)| index);
+        .take_while(|&(_, ch)| ch != '\n')
+        .take(44)
+        .last()
+        .map_or(byte, |(index, _)| index);
     Some((
         before[cut..].to_string(),
         after
@@ -138,7 +134,7 @@ pub(crate) async fn search_workspace_blocks<R: tauri::Runtime>(
                     Surface::Command => row.command.as_str(),
                     Surface::Output => row.captured_output().ok_or("The output is unavailable.")?,
                 };
-                let (before, after) = context(text, hit.start, &hit.text)
+                let (before, after) = context(text, hit.byte_start, &hit.text)
                     .ok_or("The command result changed. Search again.")?;
                 result.hits.push(WorkspaceHit {
                     target: target.clone(),
@@ -164,16 +160,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_is_line_local_and_matches_original_utf16_offsets() {
+    fn preview_is_line_local_and_checks_the_original_byte_boundary() {
         let source = "skip\n🧪文 target 后缀\nskip";
+        let start = source.find("target").unwrap();
         assert_eq!(
-            context(source, 9, "target"),
+            context(source, start, "target"),
             Some(("🧪文 ".to_string(), " 后缀".to_string()))
         );
         assert_eq!(context(source, 6, "文"), None);
-        assert_eq!(context(source, 9, "other"), None);
+        assert_eq!(context(source, usize::MAX, "文"), None);
+        assert_eq!(context(source, start, "other"), None);
+        assert_eq!(
+            context("🧪\n文", 5, "文"),
+            Some((String::new(), String::new()))
+        );
         let long = format!("{}hit{}", "文".repeat(90), "👋".repeat(100));
-        let (left, right) = context(&long, 90, "hit").unwrap();
+        let (left, right) = context(&long, long.find("hit").unwrap(), "hit").unwrap();
         assert_eq!(left.chars().count(), 44);
         assert_eq!(right.chars().count(), 72);
     }
