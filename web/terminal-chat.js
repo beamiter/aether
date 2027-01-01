@@ -16,7 +16,7 @@ export function validateChatStatus(chat) {
   if (chat.running !== undefined) validateRunningCommand(chat);
 }
 
-export function installTerminalChat(document, {getOwner, blocks, canSend, sendEnter, focusTerminal, revealCursor, onModeChange, integrated, interrupt, announce}) {
+export function installTerminalChat(document, {getOwner, blocks, canSend, startSend, sendEnter, focusTerminal, revealCursor, onModeChange, integrated, interrupt, announce}) {
   const running = installRunningCommand(document,{getOwner,canSend,focusTerminal,revealCursor,interrupt,announce});
   const toggle = document.querySelector('#terminal-chat-toggle');
   const pane = document.querySelector('#active-pane');
@@ -35,6 +35,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
   ]);
   const selectedSessions = new Map();
   let owner = null, mode = 'terminal', lastStatus = null, sent = null, sending = null;
+  let readingPaste = false, press = null;
   let lastPresentation = null;
   const currentStatus = () => owner === lastStatus?.owner ? lastStatus.info : null;
 
@@ -55,6 +56,11 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
       if (next === 'terminal') globalThis.sessionStorage?.removeItem(key);
       else globalThis.sessionStorage?.setItem(key, next);
     } catch { /* Keep the preference in memory. */ }
+  }
+
+  function updateSend() {
+    const disabled = send.hidden || readingPaste || !!sending || sent === currentStatus()?.chat?.prompt || !canSend();
+    if (send.disabled !== disabled) send.disabled = disabled;
   }
 
   function render() {
@@ -95,8 +101,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     running.update(owner,chat);
     const sendHidden = surface !== 'prompt';
     if (send.hidden !== sendHidden) send.hidden = sendHidden;
-    const sendDisabled = sendHidden || !!sending || sent === chat?.prompt || !canSend();
-    if (send.disabled !== sendDisabled) send.disabled = sendDisabled;
+    updateSend();
     const newest = shellStatus?.chat?.newest_completed ?? null;
     // PTY frame/status deliveries often leave the transcript structure unchanged.
     // Avoid reopening its layout/navigation path on every output frame.
@@ -149,9 +154,20 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     button.addEventListener('click', () => switchMode(mode === value ? 'terminal' : value));
   }
 
-  send.addEventListener('click', () => {
+  // Re-enabling a button before pointerup can still generate a click.
+  // Keyboard and assistive activations have no preceding pointer press.
+  send.addEventListener('pointerdown', () => {
+    press = {owner, prompt: currentStatus()?.chat?.prompt, disabled: send.disabled, permit: startSend?.()};
+  });
+  send.addEventListener('pointercancel', () => { press = null; });
+  send.addEventListener('click', event => {
     const prompt = currentStatus()?.chat?.prompt;
-    if (mode === 'terminal' || !prompt || sending || sent === prompt || getOwner() !== owner || !canSend()) return;
+    if (event?.detail && press) {
+      const previous = press;
+      press = null;
+      if (previous.disabled || previous.owner !== owner || previous.prompt !== prompt || previous.permit && !previous.permit()) return;
+    }
+    if (mode === 'terminal' || !prompt || readingPaste || sending || sent === prompt || getOwner() !== owner || !canSend()) return;
     const attachment = owner;
     const action = {};
     if (document.activeElement === send) focusTerminal();
@@ -170,6 +186,7 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
 
   return {
     updateOwner,
+    setPasteReading(value) { readingPaste = value; updateSend(); },
     switchMode, modeFor: selection, restoreMode: setSelection,
     currentPrompt: () => currentStatus()?.chat?.prompt ?? null,
     currentSurface: () => currentStatus()?.chat?.surface,

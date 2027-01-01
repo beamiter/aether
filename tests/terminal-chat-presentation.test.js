@@ -33,15 +33,45 @@ test('streaming status updates preserve transcript layout until presentation inp
   assert.equal(calls.length,2,'a new owner always updates presentation');
 });
 
+function chatControls(){
+  const nodes=new Map();
+  return id=>{
+    if(!nodes.has(id))nodes.set(id,{dataset:{},handlers:{},attrs:{},append(){},
+      addEventListener(type,fn){this.handlers[type]=fn;},
+      setAttribute(name,value){this.attrs[name]=value;},getAttribute(name){return this.attrs[name];}});
+    return nodes.get(id);
+  };
+}
+
+test('a Send pointer press belongs to its original owner and prompt without blocking assistive clicks',()=>{
+  const get=chatControls(),sent=[];
+  let owner={session:'first'};
+  const chat=installTerminalChat({querySelector:get},{getOwner:()=>owner,integrated:()=>true,canSend:()=>true,
+    blocks:{setChatPresentation(){}},revealCursor(){},onModeChange(){},focusTerminal(){},
+    sendEnter(prompt){sent.push(prompt);}});
+  const show=prompt=>chat.showStatus({chat:{surface:'prompt',prompt,newest_completed:null}},owner);
+  chat.updateOwner();chat.switchMode('unified');show('1');
+  const send=get('#terminal-chat-send');
+  send.handlers.pointerdown();
+  show('2');send.handlers.click({detail:1});
+  send.handlers.pointerdown();
+  owner={session:'second'};chat.updateOwner();chat.switchMode('unified');show('2');
+  send.handlers.click({detail:1});
+  chat.setPasteReading(true);show('2');
+  assert.equal(send.disabled,true);
+  send.handlers.pointerdown();
+  chat.setPasteReading(false);
+  assert.equal(send.disabled,false);
+  send.handlers.click({detail:1});
+  assert.deepEqual(sent,[]);
+  send.handlers.pointerdown();show('3');
+  send.handlers.click({detail:0});
+  assert.deepEqual(sent,['3']);
+});
+
 test('mode and Send buttons keep their Enter out of the restored terminal until release',()=>{
   for(const code of ['Enter','NumpadEnter']){
-    const nodes=new Map(),hooks={},owner={session:'jsh'},terminal={},sent=[];
-    const get=id=>{
-      if(!nodes.has(id))nodes.set(id,{dataset:{},handlers:{},attrs:{},append(){},
-        addEventListener(type,fn){this.handlers[type]=fn;},
-        setAttribute(name,value){this.attrs[name]=value;},getAttribute(name){return this.attrs[name];}});
-      return nodes.get(id);
-    };
+    const get=chatControls(),hooks={},owner={session:'jsh'},terminal={},sent=[];
     const document={querySelector:get,defaultView:{addEventListener(type,fn){hooks[type]=fn;}}};
     const chat=installTerminalChat(document,{getOwner:()=>owner,integrated:()=>true,canSend:()=>true,
       blocks:{setChatPresentation(){}},revealCursor(){},onModeChange(){},focusTerminal(){document.activeElement=terminal;},

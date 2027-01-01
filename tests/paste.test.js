@@ -169,12 +169,12 @@ function focusHarness(options,document={activeElement:null}){
  h.panel.contains=target=>[h.preview,h.escaped,h.confirm,h.cancel,h.lineOnly].includes(target);
  return {...h,document,origin,focused:()=>focused};
 }
-function menuHarness(read){
+function menuHarness(read,onReading){
  const h=focusHarness(),el=()=>({handlers:{},addEventListener(name,fn){this.handlers[name]=fn;}});
  const canvas=el(),button=Object.assign(el(),{hidden:true,style:{},offsetWidth:80,offsetHeight:30,
   ownerDocument:h.document,focus(){h.cancelReads();h.document.activeElement=this;}});
  h.document.defaultView={innerWidth:400,innerHeight:300};
- h.bindMenu({canvas,button,origin:h.origin,available:()=>true,read});
+ h.bindMenu({canvas,button,origin:h.origin,available:()=>true,read,onReading});
  const open=(extra={})=>canvas.handlers.contextmenu({clientX:395,clientY:297,preventDefault(){},...extra});
  return {...h,button,open};
 }
@@ -201,17 +201,21 @@ test('a delayed menu read cannot follow focus or a new terminal session',async()
  }
 });
 test('only the active Paste menu read blocks Send command, even when an old reply arrives first',async()=>{
- const finish=[];
- const h=menuHarness(()=>new Promise(resolve=>finish.push(resolve)));
+ const finish=[],states=[];
+ const h=menuHarness(()=>new Promise(resolve=>finish.push(resolve)),value=>states.push(value));
  h.open();assert.equal(h.buttonPermit()(),true);
  const first=h.button.handlers.click();
+ const press=h.startButtonPress();
  assert.equal(h.buttonPermit(),null);
  h.button.handlers.keydown({key:'Escape',preventDefault(){}});
+ assert.equal(press(),false);
  assert.equal(h.buttonPermit()(),true);
  h.open();const second=h.button.handlers.click();
  finish[0]({kind:'text',text:'stale'});await first;
+ assert.deepEqual(states,[true,false,true]);
  assert.equal(h.buttonPermit(),null);assert.deepEqual(h.sent,[]);
  finish[1]({kind:'text',text:'中文'});await second;
+ assert.deepEqual(states,[true,false,true,false]);
  assert.deepEqual(h.sent,[{text:'中文',owner:1}]);
  assert.equal(h.buttonPermit()(),true);
 });
@@ -397,6 +401,39 @@ test('Send command keeps the adjacent-click guard after a refused paste',async()
  assert.equal(h.buttonPermit(),null);
  h.offer('next');
  assert.equal(h.buttonPermit()(),true);
+});
+
+test('a pointer press retains the original clipboard decision past cancellation or the refusal timeout',async()=>{
+ for(const outcome of ['accepted','refused','cancelled','replacement']){
+  let now=0;
+  const h=harness({now:()=>now});
+  const consume=h.readNative(Promise.resolve(outcome==='refused'?{kind:'too_large'}:{kind:'text',text:'one'}),null);
+  const press=h.startButtonPress();
+  assert.equal(press(),true,'a click can still queue behind this same pending read');
+  if(outcome==='cancelled')h.cancelReads();
+  if(outcome==='replacement')h.offer('two');
+  await consume();
+  now=1000;
+  assert.equal(press(),outcome==='accepted');
+  assert.equal(h.startButtonPress()(),true);
+ }
+});
+
+test('a new clipboard read invalidates a held press even after both replies',async()=>{
+ for(const next of [{kind:'text',text:'second'},{kind:'too_large'}]){
+  let now=0;
+  const h=harness({now:()=>now});
+  const before=h.startButtonPress();
+  const first=h.readNative(Promise.resolve({kind:'text',text:'first'}),null);
+  const during=h.startButtonPress();
+  await first();
+  assert.equal(before(),false);
+  assert.equal(during(),true);
+  await h.readNative(Promise.resolve(next),null)();
+  now=1000;
+  assert.equal(during(),false);
+  assert.equal(h.startButtonPress()(),true);
+ }
 });
 
 test('Send command waits for the final guarded image receipt',async()=>{

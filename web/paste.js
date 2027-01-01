@@ -26,7 +26,7 @@ export function installPasteReview({
   if (!holdKey && panel.ownerDocument) holdKey = captureHeldKeys(panel.ownerDocument).hold;
   const content=panel.querySelector?.('.paste-content');
   let pending=null, rejected=null, blockedReturn=null;
-  let generation=0, latestRead=null;
+  let generation=0, latestRead=null, readSequence=0;
   let menu=null;
   function cancelReads(){
     if(latestRead?.returnQueued)blockedReturn=latestRead.epoch;
@@ -104,9 +104,14 @@ export function installPasteReview({
   }
   // A canvas has a browser navigation menu, even when its hidden IME
   // textarea has focus. Only read the clipboard on an explicit Paste.
-  function bindMenu({canvas,button,origin,available,read}){
+  function bindMenu({canvas,button,origin,available,read,onReading}){
     let target=null;
-    const dismiss=()=>{if(target){target=null;button.hidden=true;}};
+    function setReading(value){
+      if(!target||target.reading===value)return;
+      target.reading=value;
+      onReading?.(value);
+    }
+    const dismiss=()=>{if(target){setReading(false);target=null;button.hidden=true;}};
     menu={dismiss,get reading(){return target?.reading;}};
     const valid=item=>item&&item===target&&item.epoch===getEpoch()&&available()&&panel.hidden&&
       button.ownerDocument.activeElement===button&&origin.isConnected;
@@ -119,6 +124,7 @@ export function installPasteReview({
       button.style.left=Math.max(0,Math.min(event.clientX,innerWidth-button.offsetWidth))+'px';
       button.style.top=Math.max(0,Math.min(event.clientY,innerHeight-button.offsetHeight))+'px';
       button.focus({preventScroll:true});
+      setReading(false);
       target={epoch:getEpoch(),reading:false};
     });
     button.addEventListener('blur',dismiss);
@@ -145,7 +151,7 @@ export function installPasteReview({
       if(item.reading)return;
       // Keep focus on the button while GTK replies. Switching sessions,
       // dismissing the menu or starting a different paste cancels delivery.
-      item.reading=true;
+      setReading(true);
       const value=await read().catch(()=>null);
       if(item!==target)return;
       if(!valid(item))return dismiss();
@@ -159,6 +165,8 @@ export function installPasteReview({
   // A later key, modifier release or second paste must not overtake this one.
   function readNative(promise,origin,forwardEmpty=true){
     const epoch=getEpoch(), started=generation;
+    // Preserve FIFO for both reads, but retire any Send press between them.
+    readSequence++;
     // A failed read cannot authorize forwarding Ctrl+V to the application.
     const result=promise.catch(()=>null);
     const read=latestRead={accepted:false,returnQueued:false,epoch,returnFocus:origin};
@@ -213,6 +221,12 @@ export function installPasteReview({
     if(epoch===null||menu?.reading||!panel.hidden||recentlyRejected(epoch))return null;
     const read=latestRead;
     return ()=>!read||read.accepted;
+  }
+  // A click can arrive after Escape, loss of focus or a refused paste.
+  // A still-pending keyboard read keeps its normal queued submit check.
+  function startButtonPress(){
+    const permit=buttonPermit(),sequence=readSequence,started=generation;
+    return ()=>!!permit&&started===generation&&sequence===readSequence&&(!!latestRead||permit());
   }
   function finish(action){
     const item=pending;
@@ -285,6 +299,6 @@ export function installPasteReview({
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,bindMenu,reset,guardSubmit,readNative,cancelReads,submitPermit,buttonPermit,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,bindMenu,reset,guardSubmit,readNative,cancelReads,submitPermit,buttonPermit,startButtonPress,handleOriginKey:event=>reviewKey(event,true)};
 }
 

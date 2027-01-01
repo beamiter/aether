@@ -1966,6 +1966,7 @@ const terminalChat=installTerminalChat(document,{
        pendingTerminalClose||changingTab||!ime.isSettled())return false;
     return invokeAttached('interrupt_local_chat',{epoch:attachment.epoch,token},attachment);
   },
+  startSend:pasteReview.startButtonPress,
   sendEnter:(prompt,receipt)=>{
     const permit=pasteReview.buttonPermit();
     if(!permit)return;
@@ -4566,6 +4567,7 @@ canvas.addEventListener('paste',paste);imeInput.addEventListener('paste',paste);
 pasteReview.bindMenu({
   canvas,button:document.querySelector('#terminal-paste-menu'),origin:imeInput,
   available:()=>typeof invoke==='function'&&!changingTab&&!recovery&&!keyQueue.locked&&!ime.isComposing(),
+  onReading:terminalChat.setPasteReading,
   read:()=>invoke('read_terminal_paste'),
 });
 

@@ -4619,7 +4619,7 @@ test('slow Ctrl+V keeps Kitty modifiers, two paste decisions, typing and Return 
    '中文','press Enter','release Enter']);
 });
 test('Send command waits for the paste decision before submitting the displayed prompt',async()=>{
- for(const outcome of ['review','refused','timeout','escape','blur','accepted']){
+ for(const held of [false,true])for(const outcome of ['review','refused','timeout','escape','blur','accepted']){
   const clipboard=deferred(),sent=[];
   const h=harness(async(name,args)=>{
    if(name==='open_shell')return 1;
@@ -4637,7 +4637,8 @@ test('Send command waits for the paste decision before submitting the displayed 
   const chord={key:'V',code:'KeyV',ctrlKey:true,shiftKey:true,currentTarget:origin,preventDefault(){}};
   origin.handlers.keydown(chord);origin.handlers.keyup(chord);
   assert.equal(button.disabled,false);
-  h.click('#terminal-chat-send');h.click('#terminal-chat-send');
+  if(held)button.handlers.pointerdown();
+  else{h.click('#terminal-chat-send');h.click('#terminal-chat-send');}
   await tick();
   assert.deepEqual(sent,[]);
   if(outcome==='escape')origin.handlers.keydown({key:'Escape',target:origin,currentTarget:origin,
@@ -4646,9 +4647,14 @@ test('Send command waits for the paste decision before submitting the displayed 
   if(outcome==='timeout')clipboard.reject(Error('Clipboard timeout'));
   else clipboard.resolve(outcome==='refused'?{kind:'too_large'}:{kind:'text',text:outcome==='review'?'one\ntwo':'中文'});
   await tick();
+  if(held){button.handlers.click({detail:1});await tick();}
   assert.equal(panel.hidden,outcome!=='review');
   assert.deepEqual(sent,outcome==='accepted'?[['paste','中文'],['submit','1']]:[],outcome);
   assert.equal(button.disabled,outcome==='accepted');
+  if(held&&['escape','blur'].includes(outcome)){
+   button.handlers.pointerdown();button.handlers.click({detail:1});await tick();
+   assert.deepEqual(sent,[['submit','1']]);
+  }
   if(outcome==='review'){
    h.click('#paste-confirm');await tick();
    assert.deepEqual(sent,[['paste','one\ntwo']]);
@@ -9346,12 +9352,16 @@ test('Send command requires a fresh click after a pending Paste menu read',async
   const read=h.click('#terminal-paste-menu');
   menu.handlers.keydown({key:'Enter',code:'Enter',target:menu});
   await h.click('#terminal-paste-menu');
-  assert.equal(h.el('#terminal-chat-send').disabled,false);
+  const send=h.el('#terminal-chat-send');
+  assert.equal(send.disabled,true);
   h.click('#terminal-chat-send');await tick();
   h.click('#terminal-chat-send');await tick();
   assert.deepEqual(sent,['read']);
+  send.handlers.pointerdown();
   clipboard.resolve({kind:'text',text});await read;await tick();
   assert.equal(document.activeElement,origin);
+  assert.equal(send.disabled,false);
+  send.handlers.click({detail:1});await tick();
   if(text==='single'){
    assert.deepEqual(sent,['read','single']);
    h.click('#terminal-chat-send');await tick();
