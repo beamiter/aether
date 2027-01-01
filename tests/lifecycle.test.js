@@ -36,7 +36,7 @@ import {installTerminalFocus} from '../web/terminal-focus.js';
 import {installToolPanelFocus} from '../web/tool-panel-focus.js';
 import {installTerminalMouse} from '../web/terminal-mouse.js';
 import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from '../web/terminal-selection.js';
-import {installTerminalShell} from '../web/terminal-shell.js';
+import {installCommandLine,installTerminalShell} from '../web/terminal-shell.js';
 import {installTerminalTabPicker} from '../web/terminal-tab-picker.js';
 import {dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue} from '../web/viewport.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
@@ -82,6 +82,12 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  const elements=new Map(),timers=new Map();let id=0;
  const element=()=>({querySelector:el,querySelectorAll:()=>[],contains:()=>false,hasAttribute:()=>false,getBoundingClientRect:()=>({left:0,top:0,width:900,bottom:690}),remove(){this.removed=true;},children:[],disabled:false,value:'',textContent:'',style:{setProperty(name,value){this[name]=value;}},dataset:{},handlers:{},classList:{add(){},toggle(){}},cloneNode(){return element();},focus(){},append(child){this.children.push(child);},showModal(){this.open=true;},close(){this.open=false;},click(){return this.handlers.click?.();},getAttribute(name){return this.attributes.get(name)??null;},scrollTo(){},attributes:new Map(),setAttribute(name,value){this.attributes.set(name,String(value));},removeAttribute(name){this.attributes.delete(name);},replaceChildren(...options){this.options=options;},addEventListener(name,fn){this.handlers[name]=fn}});
  const el=selector=>{if(!elements.has(selector))elements.set(selector,element());return elements.get(selector)};
+ // The command editor and the IME ordering helper both observe these events.
+ const line=el('#input');
+ line.addEventListener=(name,fn)=>{
+  const previous=line.handlers[name];
+  line.handlers[name]=previous?event=>{previous(event);return fn(event);}:fn;
+ };
  const canvasEvents=new Map();
  if (animation.mouseCanvas) {
   const canvas=el('canvas'), captured=new Set();
@@ -117,7 +123,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  installEvaWorkCard:()=>({available:()=>false,start(){},close(){},layoutChanged(){}}),openEvaTaskComposer(){},openEvaTaskAttention(){},setWorkspaceEvaReviewer(){},
  crypto:{randomUUID:()=>`12345678-1234-4234-8234-${(++workspaceId).toString(16).padStart(12,'0')}`},compatibleLocalPresentation,readWorkspaceTabGroupsState:()=>readWorkspaceTabGroupsState(storage),saveWorkspaceTabGroups:value=>saveWorkspaceTabGroups(value,storage),readMixedWorkspaceLayout:()=>readMixedWorkspaceLayout(storage),saveMixedWorkspaceLayout:value=>saveMixedWorkspaceLayout(value,storage),plainLocalTab,MAX_LOCAL_SHELLS,validLocalGeometry,localSplitPair,readLocalShellLayout:()=>readLocalShellLayout(storage),saveLocalShellLayout:value=>saveLocalShellLayout(value,storage),readThreePaneLayout:()=>readThreePaneLayout(storage),saveThreePaneLayout:value=>saveThreePaneLayout(value,storage),
  CELL_CONCEALED,CELL_HEIGHT,CELL_WIDTH,setInterval(fn){timers.set(++id,fn);return id},clearInterval(i){timers.delete(i)},setTimeout,clearTimeout,...animation};
- Object.assign(context,{Event,WALLPAPER_SCENES,followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
+ Object.assign(context,{Event,installCommandLine,WALLPAPER_SCENES,followsTerminalCaret,imeCaretGeometry,syncEmptyImeCaret});
  vm.runInNewContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8').replace(/^import .*\n/gm,''),context);
  return {el,timers,filesTerminal(detail){for(const fn of pageEvents.get('aether-files-terminal')??[])fn({detail});},keyup(event){for(const fn of pageEvents.get('keyup')??[])fn(event);},keydown(event){for(const fn of pageEvents.get('keydown')??[])fn(event);},click:s=>el(s).handlers.click(),submit:()=>el('#command').handlers.submit({preventDefault(){}}),submitSsh:()=>el('#ssh-terminal-form').handlers.submit({preventDefault(){}}),
   focus(selector){document.activeElement=selector==='body'?document.body:el(selector);fire(pageEvents,'focusout');fire(pageEvents,'focusin');},
@@ -3083,9 +3089,11 @@ test('SSH terminal recovers the same grid on a new generation and reattaches rea
  await h.click('#recover');assert.equal(h.el('#input').disabled,false);
  h.el('#input').value='echo ready';await h.submit();
  assert.equal(seen.filter(a=>a.command?.kind==='write').length,1);
+ h.el('#input').value='same remote only';
  await h.click('#detach');assert.equal(h.el('#open-ssh').disabled,true);
  await h.click('#attach');assert.equal(h.el('#input').disabled,true);
  assert.match(h.el('#status').textContent,/SSH shell in view-only mode/);
+ assert.equal(h.el('#input').value,'same remote only');
  await h.click('#close');assert.equal(seen.at(-1).command.owner.generation,4);
  assert.equal(h.el('#open-ssh').disabled,false);
 });
@@ -3481,7 +3489,10 @@ test('an expired detached SSH session frees the host field for a new connection'
    default:throw Error(action.command.kind);
   }
  });
- h.el('#ssh-terminal-host').value='lab';await h.submitSsh();await h.click('#detach');await h.click('#attach');
+ h.el('#ssh-terminal-host').value='lab';await h.submitSsh();
+ h.el('#input').value='draft for expired SSH';
+ await h.click('#detach');await h.click('#attach');
+ assert.equal(h.el('#input').value,'');
  assert.equal(h.el('#open-ssh').disabled,false);assert.equal(h.el('#ssh-terminal-host').disabled,false);
 });
 test('late failed poll from old epoch cannot stop new session',async()=>{
@@ -4653,6 +4664,76 @@ test('oversized committed text is rejected before encoding without locking input
  ime.handlers.compositionstart();ime.handlers.compositionend({data:'é'.repeat(2048)+'x'});await tick();
  assert.equal(seen.length,2);assert.equal(h.el('#input').disabled,false);
 });
+test('Send line ignores preedit, then writes only the completed command and a deliberate blank line',async()=>{
+ const writes=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='write_shell'){writes.push(new TextDecoder().decode(Uint8Array.from(args.bytes)));return args.bytes.length;}
+ });
+ await h.click('#open');
+ const input=h.el('#input'),send=h.el('#send');
+ input.value='示例';input.handlers.compositionstart();
+ input.value='示例xue';input.handlers.input({isComposing:true,data:'xue'});
+ assert.ok(send.disabled);
+ let prevented=false;
+ send.handlers.pointerdown({preventDefault(){prevented=true;}});
+ assert.ok(prevented);
+ await h.submit();
+ input.handlers.compositionend({data:''});
+ input.handlers.blur();
+ input.handlers.keyup({key:'Enter'});
+ await h.submit();
+ assert.equal(input.value,'示例xue');
+ assert.deepEqual(writes,[]);
+ input.value='示例雪';input.handlers.input({isComposing:false});
+ assert.equal(send.disabled,false);
+ await h.submit();await h.submit();
+ assert.deepEqual(writes,['示例雪\n','\n']);
+});
+
+test('Send line waits for physical release even if focus or modifiers change',async()=>{
+ const h=harness(async name=>name==='open_shell'?1:null);
+ await h.click('#open');
+ const press=(code,extra={})=>{
+  const event={key:'Enter',target:h.el('#input'),code,preventDefault(){this.defaultPrevented=true;},...extra};
+  h.keydown(event);
+  return !!event.defaultPrevented;
+ };
+ for(const code of ['Enter','NumpadEnter']){
+  assert.equal(press(code,{target:h.el('#send'),shiftKey:true}),false);
+  assert.equal(press(code,{target:h.el('#input'),repeat:true}),true);
+  assert.equal(press('KeyV',{key:'v',ctrlKey:true}),false);
+  h.keyup({key:'Shift',code:'ShiftLeft'});
+  assert.equal(press(code,{target:h.el('#ime-input')}),true);
+  assert.equal(press(code),true);
+  h.keyup({code,key:'Enter',target:h.el('#open')});
+  assert.equal(press(code,{key:'Process',isComposing:true,keyCode:229}),false);
+  assert.equal(press(code),true);
+  h.keyup({code,key:'Enter',target:h.el('#open')});
+  assert.equal(press(code),false);
+  h.windowFocus(false);h.windowFocus(true);
+  assert.equal(press(code),false);
+  h.keyup({code,key:'Enter'});
+ }
+});
+
+test('Send line keeps the jsh return byte and accepts explicit paste after interrupted input',async()=>{
+ const writes=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='write_shell'){writes.push(new TextDecoder().decode(Uint8Array.from(args.bytes)));return args.bytes.length;}
+  if(name==='local_command_blocks')return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};
+ });
+ await h.click('#open-integrated');
+ const input=h.el('#input');
+ input.value='xue';input.handlers.input({isComposing:true,data:'xue'});
+ await h.submit();
+ assert.deepEqual(writes,[]);
+ input.value='雪';input.handlers.input({inputType:'insertFromPaste'});
+ await h.submit();
+ assert.deepEqual(writes,['雪\r']);
+});
+
 test('command byte bound reserves newline before encoding and permits correction',async()=>{
  const lengths=[],writes=[];
  class BoundedEncoder extends TextEncoder{encode(text){lengths.push(text.length);assert.ok(text.length<=4096);return super.encode(text);}}
@@ -7186,6 +7267,52 @@ test('a local and equal-epoch SSH tab share one mixed split and passive frames c
  assert(!calls.some(([name,args])=>name==='write_shell'||name==='ssh_terminal'&&args.action.command?.kind==='write'));
 });
 
+test('a new SSH shell starts clean after detaching a local draft and each write goes to its own session',async()=>{
+ const local={session:'a'.repeat(32),epoch:1,generation:1},remote={...local,session:'b'.repeat(32)};
+ const viewId='c'.repeat(32),frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const writes=[];
+ function accept(args){
+  writes.push([args.owner?.session??args.epoch,new TextDecoder().decode(Uint8Array.from(args.bytes))]);
+  return args.bytes.length;
+ }
+ const h=harness(async(name,args)=>{
+  switch(name){
+   case 'open_shell':return local;
+   case 'poll_shell':case 'ack_shell':case 'detach_shell':return null;
+   case 'write_shell':return accept(args);
+   case 'activate_local_tab':return {Ok:{owner:{...local,generation:3},
+    frame:{...frame,session:local.session,epoch:local.epoch},input_allowed:true}};
+   case 'ssh_terminal':{
+    const {action}=args;
+    if(action.operation==='open')return {view_id:viewId,owner:remote};
+    if(action.operation==='view')return {view_id:viewId,response:action.action.operation==='attach'
+      ? {owner:{...remote,generation:3},frame:{...frame,session:remote.session,epoch:remote.epoch}}:null};
+    if(['ack','detach'].includes(action.command?.kind))return null;
+    if(action.command?.kind==='status')return channelHealth(1);
+    if(action.command?.kind==='write')return accept(action.command);
+    if(action.command?.kind==='poll')return null;
+   }
+  }
+  throw Error('unexpected command draft IPC '+name);
+ });
+ const input=h.el('#input');
+ await h.click('#open');
+ input.value='本地草稿';
+ await h.click('#detach');
+ h.el('#ssh-terminal-host').value='remote';await h.submitSsh();
+ assert.equal(input.disabled,false);
+ assert.equal(input.value,'');
+ input.value='远程草稿';await h.submit();
+ input.value='远程待编辑';input.handlers.compositionstart();
+ input.value='远程待编辑gu';input.handlers.input({isComposing:true,data:'gu'});
+ await h.click('#detach');await h.click('#attach');
+ assert.equal(input.value,'远程待编辑');assert.equal(input.disabled,true);
+ await h.click('#return-to-local-view');
+ assert.equal(input.value,'本地草稿');
+ await h.submit();
+ assert.deepEqual(writes,[[remote.session,'远程草稿\n'],[local.epoch,'本地草稿\n']]);
+});
+
 test('mixed tab switches restore each command draft selection and collapsed caret',async()=>{
  const local={session:'a'.repeat(32),epoch:1,generation:1},remote={...local,session:'b'.repeat(32)};
  const viewId='c'.repeat(32),frame=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
@@ -7228,6 +7355,16 @@ test('mixed tab switches restore each command draft selection and collapsed care
  assert.deepEqual(draft(),['printf REMOTE-draft',8,10,'backward']);
  await h.click('#return-to-local-view');
  assert.deepEqual(draft(),['printf LOCAL-draft',4,4,'none']);
+ input.setSelectionRange(7,11,'backward');
+ input.handlers.compositionstart();
+ input.value='临时预编辑';input.handlers.input({isComposing:true,data:'临时预编辑'});
+ assert.equal(h.el('#send').disabled,true);
+ await h.el('#ssh-view-tab-list').children[0].handlers.click();
+ assert.deepEqual(draft(),['printf REMOTE-draft',8,10,'backward']);
+ assert.equal(h.el('#send').disabled,false);
+ await h.click('#return-to-local-view');
+ assert.deepEqual(draft(),['printf LOCAL-draft',7,11,'backward']);
+ assert.equal(h.el('#send').disabled,false);
 });
 
 test('running-work close cancellation retains the exact local PTY, draft and checkpoint until explicit confirmation',async()=>{

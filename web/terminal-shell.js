@@ -1,9 +1,64 @@
 import {createHeldKeys, keyboardChord, shortcutBindings} from './shortcut-settings.js';
 import {fuzzyHistoryMatch} from './command-history.js';
-import {bindFilterInput} from './filter-input.js';
+import {bindEditorInput, bindFilterInput} from './filter-input.js';
 import {tabQuery} from './terminal-tab-picker.js';
 import {pageIndex} from './list-page.js';
 import {wallpaperQuery} from './wallpaper-scenes.js';
+
+// The Session controls form is separate from the terminal's live IME.
+export function installCommandLine(document, input, send) {
+  const held = createHeldKeys();
+  const snapshot = () => {
+    const {value:text, selectionStart:start, selectionEnd:end, selectionDirection:direction} = input;
+    return text ? {text, selection:start == null ? null : [start, end, direction]} : null;
+  };
+  let confirmed = snapshot();
+  // Save the original range before an IME replaces selected text. For an
+  // input-only sequence the last ordinary edit is the rollback point.
+  input.addEventListener('compositionstart', () => {
+    if (!editor.composing) confirmed = snapshot();
+  });
+  function accept() {
+    confirmed = snapshot();
+    send.disabled = input.disabled;
+    send.title = '';
+  }
+  function waitForEdit() {
+    send.disabled = true;
+    send.title = 'Finish composing or edit the command before sending.';
+  }
+  const editor = bindEditorInput(input, accept, waitForEdit, waitForEdit);
+  send.addEventListener('pointerdown', event => {
+    if (editor.composing) event.preventDefault();
+  });
+  // The write receipt can re-enable the form or return focus to the PTY
+  // before keyup. A second newline could answer the next prompt.
+  document.addEventListener('keyup', held.release, true);
+  document.defaultView?.addEventListener('blur', held.clear);
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented ||
+        (event.key !== 'Enter' && event.code !== 'Enter' && event.code !== 'NumpadEnter')) return;
+    const fromLine = event.target === input || event.target === send;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') {
+      if (fromLine) held.holdComposition(event);
+      return;
+    }
+    if (held.blocks(event, true) || (fromLine && event.repeat)) return event.preventDefault();
+    if (!fromLine) return;
+    held.hold(event);
+    if (editor.composing) event.preventDefault();
+  }, true);
+  return {
+    get composing() { return editor.composing; },
+    capture: () => editor.composing ? confirmed : snapshot(),
+    restore(draft) {
+      editor.reset();
+      input.value = draft?.text ?? '';
+      if (draft?.selection) input.setSelectionRange(...draft.selection);
+      accept();
+    },
+  };
+}
 
 // Use the same action objects and availability checks as keyboard shortcuts.
 // Only complete phrases can promote a command above a matching tab title.

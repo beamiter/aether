@@ -43,7 +43,7 @@ import {installToolPanelFocus} from './tool-panel-focus.js';
 import {installTerminalCursor} from './terminal-cursor.js';
 import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from './terminal-selection.js';
 import {installWorkbench} from './workbench.js';
-import {installTerminalShell} from './terminal-shell.js';
+import {installCommandLine,installTerminalShell} from './terminal-shell.js';
 import {installTerminalTabPicker} from './terminal-tab-picker.js';
 import {installShortcutSettings} from './shortcut-settings.js';
 import {installEvaWorkCard} from './eva-work-card.js';
@@ -1684,14 +1684,8 @@ function setTabRoster(records){
     });
   }
 }
-function captureCommandDraft(){
-  const {value:text,selectionStart:start,selectionEnd:end,selectionDirection:direction}=input;
-  return text?{text,selection:start==null?null:[start,end,direction]}:null;
-}
-function restoreCommandDraft(draft){
-  input.value=draft?.text??'';
-  if(draft?.selection)input.setSelectionRange(...draft.selection);
-}
+const commandLine=installCommandLine(document,input,send);
+const {capture:captureCommandDraft,restore:restoreCommandDraft}=commandLine;
 function rememberLocalDraft(attachment,draft=captureCommandDraft()) {
   if(draft)localDrafts.set(attachment.session,draft);
   else localDrafts.delete(attachment.session);
@@ -2893,6 +2887,7 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
     sshPoll=destination===null?null:sshPollFor(opened,result);
     localTransport='channel';localInputSuspended=false;
     if(destination===null){detachedLocal=null;restoreLocalDraft(opened);rememberLocalTab(opened,configuration,paneId);}
+    else restoreCommandDraft(null);
     epoch=owner.epoch;showPaneGroup(activePaneKey());keyQueue={chain:Promise.resolve(),pending:0,locked:false};state=null;
     const fitBeforeStream=!!finishTyping&&opened.epoch===1&&opened.generation===1&&typeof Channel==='function';
     setActiveControls(true,{scheduleFit:!fitBeforeStream});
@@ -2951,7 +2946,7 @@ async function parkCurrentTerminalView(){
   if(history.park)history.park();else history.reset();
   owner=null;epoch=null;activeSshView=null;sshSession=null;sshKeyboardOwner=null;
   resetVisibleGroup();
-  sshInputSuspended=sshReloadNeeded=false;state=null;input.value='';
+  sshInputSuspended=sshReloadNeeded=false;state=null;restoreCommandDraft(null);
   filePreview.dismiss();pasteReview.reset();ime.reset();
   setLocalTools(true);clearTerminalPaint();renderLocalTabs();
 }
@@ -3167,6 +3162,7 @@ async function reconnect(selected=null,saved=null){
     if(!result||result.ended){
       if(expected)throw new Error('Retained local session no longer available.');
       if(activeSshView)removeSshView(activeSshView);
+      if(remote)restoreCommandDraft(null);
       sshSession=null;status.textContent=result?.message??'No existing shell session.';return;
     }
     const nextOwner=acceptOwner(result.owner);
@@ -3174,8 +3170,10 @@ async function reconnect(selected=null,saved=null){
     if(expected&&(nextOwner.session!==expected.session||nextOwner.epoch!==expected.epoch||
         nextOwner.generation<=expected.generation))throw new Error('Retained local session did not match the reconnect response.');
     const next=remote?acceptSshSnapshot(result,nextOwner):acceptAttachedSnapshot(result.frame,nextOwner,options);
-    if(saved)sshSession=nextOwner.session;
     if(remote){
+      const draft=record?record.draft:captureCommandDraft();
+      restoreCommandDraft(!saved&&nextOwner.session===sshSession?draft:null);
+      if(saved)sshSession=nextOwner.session;
       const reattached=rememberSshView(record?.id??result?.view_id,record?.destination??saved?.destination??'SSH shell',
         nextOwner,result?.catalog_id??saved?.id);
       if(reattached){
@@ -3223,6 +3221,7 @@ async function detachView(){
   // Keep the PTY identity even if the detach reply is lost. A later explicit
   // reconnect must not claim a different retained local terminal.
   if(previous.session!==sshSession){rememberLocalDraft(previous);detachedLocal=previous;}
+  else if(remote?.attachment===previous)remote.draft=captureCommandDraft();
   owner=null;epoch=null;state=null;transport++;polling=null;resetVisibleGroup();
   setLocalTools(false);
   renderLocalTabs();
@@ -3258,7 +3257,7 @@ function clearClosedActiveTerminal(){
   filePreview.dismiss();pasteReview.reset();ime.reset();history.reset();
   epoch=null;owner=null;state=null;
   resetVisibleGroup();
-  input.value='';clearTerminalPaint();
+  restoreCommandDraft(null);clearTerminalPaint();
   resize.disabled=close.disabled=detach.disabled=input.disabled=send.disabled=true;
 }
 function markedLocalOwners(){
@@ -3624,7 +3623,7 @@ async function closeActiveShell({afterEof=false}={}){
   recordLocalLayout();
 }
 document.querySelector('#command').addEventListener('submit',async event=>{
-  event.preventDefault();if(epoch===null||input.disabled)return;
+  event.preventDefault();if(epoch===null||input.disabled||event.isComposing||commandLine.composing)return;
   // Reserve one byte for the appended newline before creating an encoded copy.
   if(input.value.length>4095){status.textContent='Input exceeds 4096-byte bound';return;}
   // jsh's interactive line editor consumes the physical Enter byte.
@@ -3643,7 +3642,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
     if(!ownsInput(attachment,queue))return;
     if(!Number.isInteger(n)||n<0||n>bytes.length-at)throw new Error('invalid write count');at+=n;
     if(n===0)await new Promise(resolve=>setTimeout(resolve,10));
-  }if(at!==bytes.length)throw new Error('write blocked; do not resend automatically');input.value='';if(attachment.session!==sshSession)localDrafts.delete(attachment.session);}
+  }if(at!==bytes.length)throw new Error('write blocked; do not resend automatically');restoreCommandDraft(null);if(attachment.session!==sshSession)localDrafts.delete(attachment.session);}
   catch(e){failed=true;if(ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;status.textContent=`${at} bytes accepted: ${String(e?.message??e)}. Input locked; close/reopen before retrying.`;}}
  finally{if(clipboardCommand===clipboardSubmission)clipboardCommand=null;if(ownsInput(attachment,queue)){
    if(!failed&&!queue.locked){send.disabled=false;input.disabled=false;if(!commandPalette.isOpen()){
@@ -4617,7 +4616,7 @@ function captureSshReloadView(){
       ...(localTabDirectories.has(tab.owner.epoch)?{cwd:localTabDirectories.get(tab.owner.epoch)}:{})}));
     const localDetached=tabs.find(tab=>sameCloseOwner(tab.owner,detachedLocal))?.owner??null;
     return validateReloadView({version:2,tabs:local,views,remotes,groups,activeGroup:paneGroups.groupOf(activePaneKey()),
-      detachedLocal:localDetached,remoteDraft:input.value});
+      detachedLocal:localDetached,remoteDraft:captureCommandDraft()?.text??''});
   }
   const remembered=paneGroups.snapshot(paneGroups.groupOf(lastLocalEpoch));
   let localTree=remembered?.tree??null;
@@ -4625,7 +4624,7 @@ function captureSshReloadView(){
   const localPanes=[...(paneRectangles(localTree)?.keys()??[])];
   const legacyPair=localPanes.length===2&&remembered?.layout.kind==='pair';
   return validateReloadView({version:1,tabs,...(localPanes.length>1&&!legacyPair?{tree:localTree}:{}),splitEnabled:legacyPair,
-  splitEpochs:legacyPair?localPanes:[],detachedLocal,remoteDraft:input.value});
+  splitEpochs:legacyPair?localPanes:[],detachedLocal,remoteDraft:captureCommandDraft()?.text??''});
 }
 function restoreSshReloadView(view,{nativeRemotes=[],retainCheckpoint=false}={}){
   // Rehydrate identities only. The saved-layout launch action is intentionally
@@ -4727,7 +4726,7 @@ async function claimSshReload(){
         const record=sshTabsById.get(remote.viewId);
         if(sameCloseOwner(record?.attachment,remote.owner))record.draft=remote.draft?{text:remote.draft}:null;
       }
-      input.value=view.remoteDraft;
+      restoreCommandDraft({text:view.remoteDraft});
     }
     status.textContent=(input.disabled?'SSH view recovered. Input remains disabled.':'SSH output recovered in a fresh input view.')+
       (missing?` ${missing} retained ${missing===1?'pane was':'panes were'} unavailable.`:'');
