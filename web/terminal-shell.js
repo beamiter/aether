@@ -126,6 +126,9 @@ function preferredAction(value) {
   return terminalAliases.get(term) ?? preferredAgentAction(value);
 }
 
+const agentPhrase = /^(?:(new|open|resume|continue) )?(codex|agy|antigravity)(?: cli)?(?: (new|open|resume|continue|--continue|--last|sidebar))?$/;
+const startsNewSession = verb => verb === 'new' || verb === 'open';
+
 // Resolve complete phrases to existing actions. The query never becomes
 // a command line and the normal availability checks still own activation.
 function preferredAgentAction(value) {
@@ -141,15 +144,23 @@ function preferredAgentAction(value) {
   }
   if (term === 'codex ide' || term === 'open codex ide') return 'codex_ide:show';
   if (term === 'codex resume --last') return 'agent:resume:codex';
-  const match = /^(?:(new|open|resume|continue) )?(codex|agy|antigravity)(?: cli)?(?: (new|open|resume|continue|--continue|--last|sidebar))?$/.exec(term);
+  const match = agentPhrase.exec(term);
   if (!match || (match[1] && match[3])) return;
   const provider = match[2] === 'antigravity' ? 'agy' : match[2];
   const verb = match[1] || match[3];
   if (provider === 'codex' && (!verb || verb === 'sidebar')) return 'workspace:codex';
-  if (!verb || verb === 'new' || verb === 'open') return 'agent:launch:' + provider;
+  if (!verb || startsNewSession(verb)) return 'agent:launch:' + provider;
   if (verb === 'resume' || verb === 'continue' || (provider === 'codex' ? verb === '--last' : verb === '--continue')) {
     return 'agent:resume:' + provider;
   }
+}
+
+// A partial option can match a command description, and "new" also
+// occurs in "Resume … in new tab". Keep these results for explicit selection.
+function requiresAgentChoice(term) {
+  if (/(?:^|\s)--/.test(term) && /(?:^|\s)(?:codex|agy|antigravity)(?=\s|$)/.test(term)) return true;
+  const match = agentPhrase.exec(term.replace(/ +/g, ' '));
+  return match?.[1] && match[3] && match[3] !== 'sidebar' && startsNewSession(match[1]) !== startsNewSession(match[3]);
 }
 
 function exactPaletteMatch(label, lowerTerm, keys) {
@@ -370,7 +381,8 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         nextDefault = row.button;
       }
     }
-    if (lostTabQuery !== null) nextDefault = null;
+    if (lostTabQuery !== null ||
+        (first?.action.requireTopMatch && !exactAction && !exactOnly && requiresAgentChoice(term))) nextDefault = null;
     if (defaultButton === nextDefault && resultStop) return;
     defaultButton?.removeAttribute('data-default-action');
     nextDefault?.setAttribute('data-default-action', '');

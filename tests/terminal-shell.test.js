@@ -1155,6 +1155,46 @@ test('agent phrases preserve source selection, disabled results and explicit arg
   assert.deepEqual(calls, ['open antigravity']);
 });
 
+test('unrecognized CLI options or contradictory verbs need an explicit result choice before opening a session', () => {
+  const calls = [];
+  const ui = palette([
+    {id:'agent:resume:codex', label:'Resume Codex CLI in new tab', requireTopMatch:true,
+      paletteDetail:'Continue with codex resume --last', run:()=>calls.push('codex')},
+    {id:'agent:resume:agy', label:'Resume agy CLI in new tab', requireTopMatch:true,
+      paletteDetail:'Continue with agy --continue', run:()=>calls.push('agy')},
+  ]);
+  for (const term of ['new agy --continue', '＞ AGY --c', 'codex new --', 'codex --la',
+      'new codex resume', '> NEW   agy CLI continue', 'resume codex new', 'continue agy new']) {
+    ui.search(term);
+    assert.equal(ui.buttons.length, 1, term);
+    assert.equal(ui.buttons[0].getAttribute('data-default-action'), null);
+    ui.enter();
+    assert.equal(ui.dialog.open, true);
+    assert.deepEqual(calls, []);
+  }
+  ui.search('new codex resume');
+  ui.dialog.send('keydown', {key:'ArrowDown', target:ui.query});
+  ui.enter(ui.focused);
+  assert.deepEqual(calls, ['codex']);
+});
+
+test('valid CLI aliases, action IDs, bindings and ordinary search still activate from the query', () => {
+  const calls = [];
+  for (const text of ['codex resume --last', '> Codex --last', 'agent:resume:codex', 'F8', 'resume', '--last',
+      'Resume Codex CLI in new tab', 'resume codex in new tab', 'resume codex continue']) {
+    const ui = palette([{
+      id:'agent:resume:codex', label:'Resume Codex CLI in new tab', requireTopMatch:true,
+      paletteDetail:'Continue with codex resume --last', shortcuts:[['f8','F8']], run:()=>calls.push(text),
+    }]);
+    ui.search('codex --');
+    const [row] = ui.buttons;
+    ui.search(text);
+    assert.equal(ui.buttons[0], row);
+    ui.enter();
+    assert.deepEqual(calls.splice(0), [text]);
+  }
+});
+
 test('Enter never substitutes the IDE for a disabled exact Codex action', () => {
   for (const [term, id] of [['open codex', 'agent:launch:codex'], ['> Codex', 'workspace:codex']]) {
     const calls = [];
