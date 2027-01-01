@@ -71,6 +71,19 @@ test('repeated Markdown previews keep native table headers and limit the resize 
  assert.match(style, /@media\s+screen\s*\{\s*#preview-markdown\s+thead\s*\{[^}]*\bbreak-inside:\s*auto\b/);
 });
 
+test('fenced Markdown preserves ASCII columns and inherits the preview code font', () => {
+ const columns = '| iiiiii |\n| WWWWWW |';
+ const {tags} = preview()('~~~text\n' + columns + '\n~~~');
+ const [code] = tags('pre')[0].children;
+ assert.equal(code.tag, 'code');
+ assert.equal(code.textContent, columns);
+ const style = readFileSync(new URL('../web/style.css', import.meta.url), 'utf8');
+ const pre = style.match(/#preview-markdown pre\s*\{([^}]+)\}/)?.[1];
+ const child = style.match(/#preview-markdown pre > code\s*\{([^}]+)\}/)?.[1];
+ assert.match(pre, /var\(--terminal-font-family,\s*monospace\)/);
+ assert.match(child, /font-family:\s*inherit;/);
+});
+
 test('a malformed table cannot discard extra fields or consume a new Markdown block', () => {
  const render = preview();
  const prefix = '| Key | Value |\n|---|---|\n| name | A |\n';

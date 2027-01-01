@@ -2890,9 +2890,10 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  font: var(--preview-font-size, 12.5px)/1.5 var(--terminal-font-family, ui-monospace, monospace);
+  font: var(--preview-font-size, 12.5px)/1.5 var(--terminal-font-family, monospace);
   overflow-x: auto;
 }
+#preview-markdown pre > code {font-family: inherit;}
 #preview-markdown-toggle {margin-block: 0;}
 
 /* ===================== Eva Work Card ===================== */
