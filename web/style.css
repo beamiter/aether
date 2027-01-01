@@ -565,6 +565,7 @@ dialog .buttons {
 #command-block-search-reset {margin-inline-start: auto;}
 #command-block-search-status {color: var(--muted); margin-block: 4px; overflow-wrap: anywhere;}
 #command-block-matches {list-style: none; margin: 0; padding: 3px; max-height: min(18rem, 42vh); overflow: auto;}
+#command-block-matches:empty[aria-busy="true"] {display: block; height: 18rem;}
 #command-block-matches li {display: flex; align-items: center; gap: 4px;}
 #command-block-matches li + li {margin-top: 4px;}
 #command-block-matches button {text-align: start; padding: 4px 7px; min-height: 25px; font-size: .92rem;}

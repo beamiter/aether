@@ -269,7 +269,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     cancelQueuedScan();
     return new Promise((resolve,reject)=>{
       queuedScan={value,resolve,reject};
-      if(defer&&!runningScan)queuedScan.timer=setTimeout(drainScan,24);
+      if(defer&&!runningScan)queuedScan.timer=setTimeout(drainScan,48);
       else drainScan();
     });
   }
@@ -318,11 +318,17 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(selection?.rangeCount===1&&selection.getRangeAt(0)===activeRange)selection.removeAllRanges();
     activeRange=null;
   }
+  function releaseSpace(value){
+    if(!value?.keepSpace)return;
+    value.keepSpace=false;
+    results.setAttribute('aria-busy','false');
+  }
   function retire(message='',preserveSelection=false){
     // Removing a focused row otherwise returns keyboard input to the body.
     if(intentOwner&&document.activeElement&&results.contains(document.activeElement)&&
         getOwner()===intentOwner&&!form.hidden&&tools?.open!==false&&document.hasFocus?.()!==false)input.focus();
     if(!preserveSelection)releaseRange();
+    releaseSpace(request);
     request=null;view.clear();cancelQueuedScan();results.replaceChildren();status.textContent=message;navigation(null);
   }
   function invalidateForRefresh(){
@@ -405,7 +411,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       refreshFailed(pending,error);
     }
   }
-  async function search({preserveSelection=false,submitted=false,defer=false}={}){
+  async function search({preserveSelection=false,submitted=false,defer=false,keepSpace=false}={}){
     const owner=enterOwner();if(form.hidden||!owner||composition.composing)return;
     saveIntent();if(refreshingCards){retire('Refreshing completed commands…');return;}
     const intent=intents.get(session(owner));
@@ -414,7 +420,8 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     refreshFocus=null;
     if(!preserveSelection&&intent){intent.selected=null;intent.rank=null;}
     retire('',preserveSelection);const opts=options(),query=input.value;
-    const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],bookmarks:[],index:-1,browse:!query};request=value;
+    const value={owner,query,options:opts,signature:signature(query,opts),hits:[],buttons:[],bookmarks:[],index:-1,browse:!query,keepSpace};request=value;
+    if(keepSpace)results.setAttribute('aria-busy','true');
     status.textContent=query?'Searching completed commands…':'Loading completed commands…';
     try{
       if(!['all','command','output'].includes(opts.scope))throw Error('Choose a valid completed-command search scope.');
@@ -462,6 +469,7 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
       // manual output selection. Navigation above already reveals a new hit.
       if(index>=0&&value.index===index&&queryFocused())revealResult(value.buttons[index]);
     }catch(error){if(current(value)){value.invalid=true;saveIntent();value.hits=[];value.buttons=[];results.replaceChildren();navigation(value);status.textContent=String(error?.message??error);}}
+    finally{releaseSpace(value);}
   }
   function refresh({preserveSelection=true}={}){refreshingCards=null;return search({preserveSelection});}
   function changed(source){
@@ -470,10 +478,13 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     // first key, small lists, explicit actions and refreshes stay immediate.
     const defer=source==='input'&&input.value.length>0&&(
       queuedScan?.timer!=null||request?.renderedAt!=null&&performance.now()-request.renderedAt<75);
+    // A broad list fills its viewport. Keep that space through the burst
+    // without leaving any stale hit or bookmark available.
+    const keepSpace=source==='input'&&(request?.renderedAt!=null||request?.keepSpace);
     saveIntent();refreshFocus=null;
     const intent=intentOwner&&intents.get(session(intentOwner));
     if(intent){intent.selected=null;intent.rank=null;if(source!=='recall')intent.recall.edit();}
-    retire();return search({defer});
+    retire();return search({defer,keepSpace});
   }
   function clearQuery(){composition.reset();input.value='';return changed();}
   function reset(){applyOptions(defaults());return clearQuery();}

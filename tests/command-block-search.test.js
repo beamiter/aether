@@ -291,9 +291,11 @@ test('pending navigation ends a broad edit delay without duplicating scans',asyn
  await f.search('x');
  f.input.value='word';const next=f.input.events.input();
  await tick();assert.equal(f.scans(),1);
+ assert.equal(f.results['aria-busy'],'true');
  assert.equal(f.press(f.input,{key:'ArrowDown'}),true);
  await tick();assert.equal(f.scans(),2);
  await next;
+ assert.equal(f.results['aria-busy'],'false');
  assert.deepEqual(f.textareas[1].selection,[3,7]);
  t.mock.timers.tick(100);await tick();
  assert.equal(f.scans(),2);
@@ -357,18 +359,52 @@ test('rapid edits after a broad result retire all old actions and only scan the 
  assert.equal(f.results.children.length,0);
  assert.equal(f.next.disabled,true);
  stale.click();assert.equal(f.textareas[1].selection,undefined);
- t.mock.timers.tick(12);
- f.input.value='xyz';const last=f.input.events.input();
- t.mock.timers.tick(23);await tick();
+ t.mock.timers.tick(32);await tick();
  assert.equal(f.scans(),1);
+ f.input.value='xyz';const last=f.input.events.input();
+ t.mock.timers.tick(47);await tick();
+ assert.equal(f.scans(),1);
+ assert.equal(f.results['aria-busy'],'true');
  t.mock.timers.tick(1);await Promise.all([replaced,last]);
  assert.deepEqual(f.calls.map(([,query])=>query),['x','xyz']);
+ assert.equal(f.results['aria-busy'],'false');
  f.input.value='xy';await f.input.events.input();
  assert.equal(f.scans(),3,'a short list needs no delay');
  f.input.value='x';await f.input.events.input();
  now+=100;
  f.input.value='xy';await f.input.events.input();
  assert.equal(f.scans(),5,'a new burst starts immediately');
+});
+
+test('held Backspace keeps the list space until the latest reply, error or Escape',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ t.mock.method(performance,'now',()=>0);
+ const broad=Array.from({length:500},(_,i)=>hit(1,'x',i));
+ for(const finish of ['empty','error','Escape']){
+  const pending=deferred(),f=fixture({scan:(_owner,query)=>query==='xxxxx'?done(broad):pending.promise});
+  f.document.activeElement=f.input;
+  await f.search('xxxxx');
+  const edits=[];
+  for(let i=0;i<4;i++){
+   f.input.value=f.input.value.slice(1);
+   edits.push(f.input.events.input());
+   t.mock.timers.tick(32);await tick();
+   assert.equal(f.scans(),1);
+   assert.equal(f.results.children.length,0);
+   assert.equal(f.results['aria-busy'],'true');
+  }
+  if(finish==='Escape')assert.equal(f.press(f.input,{key:'Escape'}),true);
+  else assert.equal(f.press(f.input,{key:'F3'}),true);
+  await tick();
+  assert.equal(f.scans(),finish==='Escape'?1:2);
+  if(finish==='error')pending.reject(Error('failed scan'));
+  else pending.resolve(done([]));
+  await Promise.all(edits);
+  t.mock.timers.tick(100);await tick();
+  assert.equal(f.results['aria-busy'],'false');
+  assert.equal(f.scans(),finish==='Escape'?1:2);
+  if(finish==='error')assert.equal(f.status.textContent,'failed scan');
+ }
 });
 
 test('submit, option changes, preedit and panel retirement supersede a queued broad search',async t=>{
@@ -387,6 +423,7 @@ test('submit, option changes, preedit and panel retirement supersede a queued br
  const preedit=edit('xyzz');
  f.input.events.compositionstart();
  t.mock.timers.tick(100);await preedit;
+ assert.equal(f.results['aria-busy'],'false');
  assert.equal(f.scans(),3);
  f.input.value='中文';await f.input.events.compositionend({data:'中文'});
  assert.equal(f.scans(),4);
@@ -394,6 +431,7 @@ test('submit, option changes, preedit and panel retirement supersede a queued br
  f.controller.suspend();f.changeOwner();
  t.mock.timers.tick(100);await retired;await tick();
  assert.equal(f.scans(),4);
+ assert.equal(f.results['aria-busy'],'false');
  assert.equal(f.results.children.length,0);
 });
 
