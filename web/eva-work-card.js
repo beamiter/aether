@@ -1005,6 +1005,11 @@ export function installEvaWorkCard(document, {
     if (active && coveredScroll && tools.dataset.center) close(false);
   });
   const layoutObserver = document.defaultView?.ResizeObserver;
+  // WebKit can expose the resized window to hit testing before it delivers
+  // the observer callback. Drop a dock that no longer fits on that frame.
+  if (invoke) document.defaultView?.addEventListener('resize', () => {
+    if (active && main.classList.contains('eva-docked')) updateLayout();
+  });
   if (invoke && layoutObserver) {
     const observer = new layoutObserver(updateLayout);
     for (const element of [main, header, viewport]) observer.observe(element);

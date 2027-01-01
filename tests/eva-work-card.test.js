@@ -123,16 +123,17 @@ test('terminal gestures update only the selection control while Eva is open',asy
   terminal.fire('keyup');assert.equal(reads,count);
 });
 
-function fixture({activateConversationPane, onAction, getSelection=()=>null} = {}) {
+function fixture({activateConversationPane, onAction, getSelection=()=>null, defaultView} = {}) {
   const elements = new Map(), actions = [], expressions = [];
   let current = initialView, acceptEdit;
   const listeners = new Map();
-  const document = {createElement: element, addEventListener(name, handler) { listeners.set(name, handler); }};
+  const document = {defaultView, createElement: element, addEventListener(name, handler) { listeners.set(name, handler); }};
   function element() {
     const handlers = new Map(), styles = new Map(), classes = new Set();
     return {
       children: [],
       classList: {
+        contains: name => classes.has(name),
         add: name => classes.add(name),
         remove: (...names) => names.forEach(name => classes.delete(name)),
         toggle: (name, active) => active ? classes.add(name) : classes.delete(name),
@@ -201,6 +202,35 @@ function fixture({activateConversationPane, onAction, getSelection=()=>null} = {
     },
   };
 }
+
+test('a docked card gives up the terminal column during window resize, before the observer runs', async () => {
+  const handlers = new Map();
+  const defaultView = {
+    addEventListener(name, handler) { handlers.set(name, handler); },
+    getComputedStyle: node => node.style,
+  };
+  const {card, document, input, actions} = fixture({defaultView});
+  const get = document.getElementById, main = get('terminal-main'), terminal = get('terminal-content');
+  const viewport = get('.viewport');
+  main.style.setProperty('--eva-dock-width', '340px');
+  main.style.setProperty('--eva-dock-gap', '10px');
+  let width = 1800;
+  viewport.offsetWidth = viewport.clientWidth = width;
+  viewport.getBoundingClientRect = () => ({width, height: 500});
+  await card.open();
+  assert.equal(main.classList.contains('eva-docked'), true);
+  input.value = 'draft stays here';
+  width = 240;
+  handlers.get('resize')?.();
+  assert.equal(main.classList.contains('eva-docked'), false);
+  assert.equal(terminal.inert, true);
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, 'draft stays here');
+  assert.deepEqual(actions, [{operation: 'snapshot'}]);
+  card.close();
+  handlers.get('resize')?.();
+  assert.equal(terminal.inert, false);
+});
 
 test('opening Eva takes keyboard focus before a delayed snapshot and leaves a later focus choice alone', async () => {
   let release;
