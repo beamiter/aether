@@ -1,5 +1,6 @@
 import {needsHorizontalScroll} from './file-preview-source.js';
 import {bindFilterInput} from './filter-input.js';
+import {holdReviewKey} from './shortcut-settings.js';
 import {revealTextRange} from './preformatted-text.js';
 
 // A frozen text transformation. Only an explicit Copy or Insert can deliver
@@ -39,7 +40,7 @@ function reviewedText(source,result,skipped){
   return parts.join('');
 }
 
-export function installSelectionReplace(document,{getOwner,read,stamp,preview,copy,insert,report,restore}){
+export function installSelectionReplace(document,{getOwner,read,stamp,preview,copy,insert,report,restore,holdKey}){
   const dialog=document.querySelector('#selection-replace');
   const get=id=>document.querySelector('#replace-'+id);
   const find=get('find'),replacement=get('value'),regex=get('regex'),matchCase=get('case'),word=get('word'),all=get('all');
@@ -282,6 +283,8 @@ export function installSelectionReplace(document,{getOwner,read,stamp,preview,co
       if(activation||event.key==='Escape'&&composing())event.preventDefault();
       return;
     }
+    if(event.key==='Escape'||event.key==='Enter'&&button===get('close')&&!event.ctrlKey)
+      holdReviewKey(event,holdKey);
     // The approved text can change between press and release. A held
     // Return must also never reach the prompt after insertion.
     if(activation&&!(event.ctrlKey&&event.key==='Enter'&&!event.metaKey&&!event.altKey)){

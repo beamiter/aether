@@ -6,7 +6,7 @@ const pair={text:'two two',count:2,marks:[[0,3,0,3],[4,7,4,7]]};
 const tick=()=>new Promise(setImmediate);
 function fixture(t,source='one one',prompt={generation:'7',input_revision:'0'}){
   t.mock.timers.enable({apis:['setTimeout']});
-  const nodes=new Map(),reads=[],copies=[],inserts=[],reports=[];
+  const nodes=new Map(),reads=[],copies=[],inserts=[],reports=[],held=[];
   let owner={epoch:2,generation:5};
   function node(){
     return {events:{},value:'',checked:false,open:false,children:[],
@@ -29,13 +29,13 @@ function fixture(t,source='one one',prompt={generation:'7',input_revision:'0'}){
     getOwner:()=>owner,read:()=>source,stamp:()=>prompt,
     preview:request=>new Promise((resolve,reject)=>reads.push({request,resolve,reject})),
     copy:text=>copies.push(text),insert:(...args)=>inserts.push(args),
-    report:message=>reports.push(message),restore(){},
+    report:message=>reports.push(message),restore(){},holdKey:event=>held.push(event.code),
   });
   const dialog=get('#selection-replace');
   const edit=(name,value,event={})=>{
     get(name).value=value;get(name).events.input(event);t.mock.timers.tick(100);
   };
-  return {panel,dialog,get,reads,copies,inserts,reports,edit,owner,prompt,document,
+  return {panel,dialog,get,reads,copies,inserts,reports,held,edit,owner,prompt,document,
     retire(){owner={...owner};panel.updateOwner();}};
 }
 
@@ -82,6 +82,30 @@ test('preview coalesces changes and invalidates stale results before copy or ins
   assert.deepEqual(h.inserts,[]);
 });
 
+test('only the dismissal key is held when a replacement preview closes over the terminal',async t=>{
+  const h=fixture(t);
+  await h.panel.open();h.edit('find','one');
+  h.reads[0].resolve(pair);await tick();
+  const press=(code,extra={})=>{
+    let prevented=false;
+    h.dialog.key(code==='Escape'?'Escape':'Enter',{target:h.get('close'),code,...extra,preventDefault(){prevented=true;}});
+    return prevented;
+  };
+  assert.ok(press('Enter',{ctrlKey:true}));await tick();
+  assert.deepEqual(h.copies,[pair.text]);
+  assert.ok(press('Enter',{target:h.get('value')}));
+  for(const code of ['Enter','NumpadEnter','Escape']){
+    for(const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}])press(code,guard);
+    assert.ok(press(code,{repeat:true}));
+    assert.deepEqual(h.held,[]);
+    assert.equal(press(code,{shiftKey:true}),false);
+    assert.deepEqual(h.held.splice(0),[code]);
+  }
+  h.get('find').events.compositionstart();
+  assert.ok(press('Escape'));
+  assert.deepEqual(h.held,[]);
+});
+
 test('insertion delivers one line to the opening attachment only after Return is released',async t=>{
   const h=fixture(t);
   await h.panel.open();h.edit('find','one');
@@ -89,6 +113,7 @@ test('insertion delivers one line to the opening attachment only after Return is
   h.dialog.key('Enter',{target:h.get('insert')});
   h.dialog.key('Enter',{target:h.get('insert'),repeat:true});
   assert.deepEqual(h.inserts,[]);
+  assert.deepEqual(h.held,[]);
   h.get('insert').events.keyup({key:'Enter'});await tick();
   assert.equal(h.inserts.length,1);
   assert.deepEqual(h.inserts[0].slice(0,3),[h.owner,h.prompt,'two two']);

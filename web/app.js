@@ -5649,6 +5649,7 @@ function replacementSource(){
   return historyPanel.open&&history.hasSelection()?history:null;
 }
 selectionReplace=installSelectionReplace(document,{
+  holdKey,
   getOwner:()=>!changingTab&&!recovery&&!terminalPanel.hidden?owner:null,
   read:()=>{
     const source=replacementSource();
