@@ -96,7 +96,8 @@ def exercise(driver,owned,args):
             assert not row['hits'] and not row['previous'] and not row['next']
             assert any(word in row['status'].lower() for word in ['regex','regular expression','pattern']),row['status']
             return row
-        assert len(row['hits'])==count and row['status'].startswith((f'{count} matches ' if count else 'No matches ')),evidence['searches'][-1]
+        total='1 match' if count==1 else f'{count} matches' if count else 'No matches'
+        assert len(row['hits'])==count and row['status'].startswith(total+' in retained commands or captured output.'),evidence['searches'][-1]
         if count:
             driver.click('#command-block-matches li > button:first-child')
             wait(lambda:bool(state()['selected']),'precise selected result')
@@ -147,8 +148,9 @@ def exercise(driver,owned,args):
         assert driver.execute("""
           const rows=Array.from(document.querySelectorAll('#command-block-matches li'));
           return rows.length===3 && rows.every((row,i)=>row.children.length===2 &&
+            row.children[1].getAttribute('aria-label')?.endsWith('Line 1 · Column '+(1+7*i)) &&
             [...row.children].every(button=>button.tabIndex===(i===1?0:-1)));
-        """),'only the active result and its bookmark should be in the Tab order'
+        """),'bookmarks need distinct locations and only the active result pair should be in the Tab order'
         evidence['checks'].append('three_same_card_occurrences_default_case_insensitive_precise_ranges')
         toggle('case',True);assert search('needle',1)['selected']=='needle';toggle('case',False)
         toggle('regex',True);assert search('(?P<word>n[e]+dle)',3)['selected']=='Needle'
