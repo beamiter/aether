@@ -668,7 +668,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
   // at the live end of the list a reader can be halfway through an output.
   // Keep layout metrics and record identities, never nodes or captured text.
   function rememberPosition(){
-    if(!chat||!owner||!list.clientHeight||!cards.size||unified&&filter!=='all')return;
+    if(!chat||!owner||!list.clientHeight||!cards.size)return;
     const key=positionKey(owner),outputs=new Map();
     const top=list.getBoundingClientRect().top,bottom=top+list.clientHeight;
     let anchor=!followsLive()&&[...list.children].find(card=>!card.hidden&&card.getBoundingClientRect().bottom>top);
@@ -686,8 +686,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       outputs.set(card.dataset.sequence,{revision:card.dataset.revision,...outputPosition(document,field,field===output)});
     }
     positions.delete(key);
-    if(!anchor&&!outputs.size)return;
-    const saved={outputs,filter};
+    // A filtered Unified list also needs a marker for its live tail.
+    // Only restore it when resuming the same filter in the same shell.
+    if(!anchor&&!outputs.size&&!(unified&&filter!=='all'&&visibleNavigationRows().length))return;
+    const saved={outputs,filter,unified};
     if(anchor)Object.assign(saved,{sequence:anchor.dataset.sequence,revision:anchor.dataset.revision,
       offset:(output??anchor).getBoundingClientRect().top-top,output:!!output,latest:displayedSequence,unread});
     positions.set(key,saved);
@@ -698,7 +700,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(!chat||!owner||!list.clientHeight||!cards.size)return;
     const parked=positions.get(positionKey(owner));
     const saved=parked?.filter===filter?parked:null;
-    if(filter!=='all'&&!saved?.output)return;
+    if(filter!=='all'&&!saved?.output&&!(unified&&saved?.unified))return;
     const card=saved?.sequence&&searchCard(saved);
     if(card&&!card.hidden){
       const target=saved.output&&!unified?cardOutput(card)??card:card;

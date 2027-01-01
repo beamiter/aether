@@ -1631,6 +1631,48 @@ test('reading context names the command above a long output and returns to its s
 });
 
 
+test('Unified restores the same filtered transcript across tabs without targeting new filters or replacements',async()=>{
+  const {document,get}=commandBlockDom(),list=get('#command-block-list');
+  const peer={...owner,session:'b'.repeat(32),epoch:4};
+  const create=document.createElement;
+  let current,top=0,record={...block,exit:1};
+  Object.assign(list,{clientHeight:200,scrollHeight:1000,getBoundingClientRect:()=>({top:10})});
+  Object.defineProperty(list,'scrollTop',{get:()=>top,set:value=>{top=Math.max(0,Math.min(800,value));}});
+  const replace=list.replaceChildren;
+  list.replaceChildren=function(...children){top=0;replace.apply(this,children);};
+  document.createElement=tag=>{
+    const node=create(tag);
+    if(tag==='details')node.getBoundingClientRect=()=>({top:10-top,bottom:1010-top,height:1000});
+    return node;
+  };
+  const ui=installCommandBlocks(document,{getOwner:()=>current,returnToTerminal(){},
+    read:async()=>({...snapshot,owner:current,blocks:[record]})});
+  async function activate(next){
+    current=next;
+    ui.updateOwner();ui.setChatPresentation(true,true,record.sequence,'unified');
+    await new Promise(setImmediate);
+  }
+  await activate(owner);
+  list.scrollTop=300;ui.filterBy('failed');
+  assert.equal(top,300,'applying a new filter does not restore a saved scroll');
+  await activate(peer);
+  assert.equal(get('#block-filter').value,'all');
+  assert.equal(top,800,'the peer starts at Live even for the same revision');
+  list.scrollTop=145;
+  await activate({...owner,generation:3});
+  assert.equal(get('#block-filter').value,'failed');
+  assert.equal(top,300);
+  ui.filterBy('all');list.scrollTop=110;ui.filterBy('failed');
+  assert.equal(top,110,'explicitly reapplying the filter does not jump to the parked position');
+  list.scrollTop=800;
+  await activate(peer);assert.equal(top,145);
+  await activate(owner);assert.equal(top,800,'retain the filtered tail');
+  list.scrollTop=270;
+  await activate(peer);
+  record={...record,revision:'9'.repeat(64)};
+  await activate(owner);assert.equal(top,0,'a replacement cannot inherit a retired card offset');
+});
+
 async function unifiedResizeFixture(){
   const {document,get}=commandBlockDom();
   const list=get('#command-block-list'),observers=[];
