@@ -567,10 +567,14 @@ and shares the cell storage of unchanged rows across stable layouts. Canvas
 updates changed rows and the rows affected by cursor movement when row edges
 align to backing pixels. On the active text grid, fractional edges can align
 in groups of two, four or eight rows. With a 19 px row at 125% scale, a
-single-line edit repaints the four rows sharing a 95-pixel band. Fractional
-layouts with images, painted selections or no such alignment keep the full
-repaint. Moving the window between display scales also refreshes idle split
-panes and inline scrollback.
+single-line edit repaints the affected columns across a 95-pixel band of
+four rows. At other scales, a fully transparent blank row above or below
+the edit can stop the repaint on that side of the active wallpaper grid.
+An underline, cursor or colored background disqualifies that row. Without
+a safe boundary, painting continues to the edge of the canvas. Fractional
+row layouts with images or painted selections still use a full repaint.
+Moving the window between display scales also refreshes idle split panes
+and inline scrollback.
 
 The active canvas can also copy scrolling rows when the row height is a
 whole number of device pixels but the column width is fractional. For
@@ -2910,7 +2914,10 @@ with **Preview**, you return to that button and Enter previews it again.
 Activate a command or choose **Insert selected**.
 The exact native record is inserted into the original live shell prompt for
 review. Press Enter in the shell to execute it. Changing panes or prompts closes
-the picker. **Reload history** retries failed reads while preserving filters.
+the picker. If you start another search before insertion finishes, the picker
+keeps your new query. You can still preview and copy results. Choose
+**Reload history** before inserting another command. Reload also retries
+failed reads while preserving filters.
 The bounded recent tail and any skipped completion windows show diagnostics.
 
 ## Appearance
