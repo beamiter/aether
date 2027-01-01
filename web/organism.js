@@ -26,6 +26,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const win = document.defaultView;
   const find = id => document.querySelector('#organism-' + id);
   const full = find('full'), compact = find('compact'), inspector = find('inspector');
+  const details = find('details'), reply = find('reply');
   const list = document.querySelector('#command-block-list');
   const panel = document.querySelector('#command-block-panel');
   const welcome = document.querySelector('#startup-welcome');
@@ -50,7 +51,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   const modal = () => document.querySelector('dialog[open]:not(#organism-inspector)');
   const text = (node, value) => {if (node.textContent !== value) node.textContent = value;};
   const attribute = (node, key, value) => {if (node.getAttribute(key) !== value) node.setAttribute(key, value);};
-  const currentInteraction = source => !source || (source === inspection && inspector.open);
+  const requestedReply = source => source && inspector.open && source === inspection?.request;
+  const currentInteraction = source => !source || requestedReply(source);
 
   function hide() {
     if (!full.hidden) full.hidden = true;
@@ -92,7 +94,24 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   function protectedNow() {
     return now() < retreatUntil || obscured();
   }
-  function updateInspector(view = last) {
+  function revealReply(message) {
+    if (message !== undefined) text(reply, message);
+    const top = Math.min(reply.offsetTop,
+      Math.max(0, reply.offsetTop + reply.offsetHeight - details.clientHeight));
+    if (details.scrollTop !== top) details.scrollTop = top;
+    inspection.replyTop = details.scrollTop;
+  }
+  function beginInteraction() {
+    if (!inspector.open) return null;
+    // A reminder save can settle after a later gesture in the same dialog.
+    inspection.request = {};
+    return inspection.request;
+  }
+  function unavailable(source) {
+    if (requestedReply(source)) revealReply('Companion unavailable.');
+    else if (!source && inspector.open && inspection.replyTop === undefined) text(reply, 'Companion unavailable.');
+  }
+  function updateInspector(view = last, reveal = false) {
     if (!inspector.open) return;
     const care = find('care-toggle'), snooze = find('snooze');
     attribute(care, 'aria-pressed', String(settings.care));
@@ -100,16 +119,16 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     attribute(care, 'aria-disabled', String(saving));
     attribute(care, 'aria-busy', String(saving));
     if (snooze.hidden !== !settings.care) snooze.hidden = !settings.care;
-    if (!view) {text(find('reply'), 'Waiting for the companion…');return;}
-    text(find('profile'), view.temperament + ' · ' + view.motion + ' motion · ' + view.life);
-    text(find('disposition'), view.label);
-    text(find('description'), view.explanation);
-    const reply = find('reply'), message = notice || view.reply || 'Ask for a story or just say hello.';
-    if (reply.textContent !== message) {
-      text(reply, message);
-      const details = find('details');
-      details.scrollTop = Math.min(reply.offsetTop,
-        Math.max(0, reply.offsetTop + reply.offsetHeight - details.clientHeight));
+    if (view) {
+      text(find('profile'), view.temperament + ' · ' + view.motion + ' motion · ' + view.life);
+      text(find('disposition'), view.label);
+      text(find('description'), view.explanation);
+    }
+    // Observations echo the last reply, even after a failed or dismissed
+    // action. Only opening this inspector or asking again should reveal it.
+    if (reveal || inspection.replyTop === undefined) {
+      if (notice || view) revealReply(notice || view.reply || 'Ask for a story or just say hello.');
+      else text(reply, 'Waiting for the companion…');
     }
   }
   function paint(view, action, source) {
@@ -121,7 +140,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       notice = view.reminder;
       report(notice);
     }
-    updateInspector(view);
+    updateInspector(view, requestedReply(source));
     if (obscured()) {hide();return;}
     if (now() < retreatUntil) return;
     if (view.expanded && (settleMs || awaitingBlocks() || !room())) {
@@ -151,10 +170,11 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
   async function drain() {
     if (running) return;
     running = true;
-    let serial, configuring;
+    let serial, configuring, source;
     try {
       while (configurePending || pending) {
         serial = version;
+        source = null;
         configuring = configurePending;
         stopTimer();
         if (configuring) {
@@ -172,6 +192,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
           break;
         }
         const owner = target, gesture = intent, action = gesture?.action || 'observe';
+        source = gesture?.source;
         intent = null;
         const request = owner ? {owner, action, reduced:reduced(), room:requestRoom(),
           input:inputPending, engaged:now() - lastInput < 60_000,
@@ -179,8 +200,13 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         inputPending = false;
         const view = await invoke('organism_event', {request});
         if (!owner || serial !== version || owner !== active()) continue;
-        if (!view) {hide();schedule(1000);continue;}
-        paint(view, action, gesture?.source);
+        if (!view) {
+          hide();
+          unavailable(source);
+          schedule(1000);
+          continue;
+        }
+        paint(view, action, source);
         const resume = retreatUntil - now();
         schedule(Math.min(view.wake_ms ?? Infinity, resume > 0 ? resume + 20 : Infinity,
           expandAt === null || awaitingBlocks() ? Infinity : expandAt - now()));
@@ -194,7 +220,7 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         return;
       }
       hide();
-      if (inspector.open) text(find('reply'), 'Companion unavailable.');
+      unavailable(source);
       if (settings) schedule(3000);
     } finally { running = false; }
   }
@@ -270,17 +296,17 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
         inspection = {owner:target};
         inspector.showModal();
       }
-      updateInspector();
+      updateInspector(last, true);
       find('hello').focus();
     } else if (action === 'care_toggle') {
       void changeCare();return;
-    } else if (!intent) intent = {action, source:inspector.open ? inspection : null};
+    } else if (!intent) intent = {action, source:beginInteraction()};
     else return;
     refresh();
   }
   async function changeCare() {
     if (saving || !target) return;
-    const owner = target, source = inspector.open ? inspection : null;
+    const owner = target, source = beginInteraction();
     saving = true;updateInspector();
     let result;
     try {
@@ -288,11 +314,12 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       result = enabled ? 'Gentle break reminders on.' : 'Break reminders off.';
     } catch {result = 'Could not save your reminder preference.';}
     saving = false;
-    if (owner === target && owner === active() && currentInteraction(source)) {
+    const current = owner === target && owner === active() && currentInteraction(source);
+    if (current) {
       notice = result;
       if (!inspector.open) report(notice);
     }
-    updateInspector();
+    updateInspector(last, current && requestedReply(source));
   }
 
   function actionKey(event) {
@@ -393,7 +420,18 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
       if (full.hidden && expandAt === null && list.scrollTop) return;
       layout();
     }, {signal:controller.signal, passive:true});
-    const resize = new win.ResizeObserver(layout);
+    const resize = new win.ResizeObserver(entries => {
+      if (entries.some(entry => entry.target !== details)) layout();
+      // Follow a revealed reply through rewrapping, never a reader who
+      // has scrolled away, selected text, or focused the reading region.
+      if (inspector.open && inspection.replyTop !== undefined &&
+          entries.some(entry => entry.target === details) && document.activeElement !== details &&
+          document.getSelection().isCollapsed &&
+          (details.scrollTop === inspection.replyTop || details.scrollHeight === details.clientHeight)) {
+        revealReply();
+      }
+    });
+    resize.observe(details);
     resize.observe(list);resize.observe(panel);
     resize.observe(welcome.querySelector('.welcome-card'));
     const mutation = new win.MutationObserver(changes => {

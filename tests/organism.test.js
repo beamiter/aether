@@ -53,7 +53,11 @@ async function companion(t, expanded = true) {
   const handlers = {};
   const win = {
     addEventListener() {}, getComputedStyle:()=>({fontSize:'18px'}),
-    ResizeObserver:class {observe() {} disconnect() {}},
+    ResizeObserver:class {
+      constructor(callback) {this.callback = callback;}
+      observe(node) {watchers.set(node,()=>this.callback([{target:node}]));}
+      disconnect() {}
+    },
     MutationObserver:class {
       constructor(callback) {this.callback = callback;}
       observe(node,{attributeFilter}) {
@@ -81,6 +85,8 @@ async function companion(t, expanded = true) {
     return nodes.get(selector);
   }
   const list = find('#command-block-list');
+  const details = Object.assign(find('#organism-details'),{clientHeight:90,scrollTop:0});
+  const reply = Object.assign(find('#organism-reply'),{offsetTop:165,offsetHeight:50});
   const state = {calls:[],owner:{epoch:1}, busy:false, selected:false, reports:[], focuses:0, saves:0};
   const document = {
     defaultView:win, querySelector:find, querySelectorAll:()=>[], hasFocus:()=>true,
@@ -104,6 +110,7 @@ async function companion(t, expanded = true) {
       requests.push(request);
       const pose = 'frame '+requests.length;
       await state.hold;
+      if (state.unavailable) return null;
       return {pose, label:'Relaxing', explanation:'Idle', motion:state.motion ?? 'Static',
         reply:request.action === 'story' ? 'A story' : null, expanded:request.room, wake_ms:null};
     },
@@ -118,7 +125,7 @@ async function companion(t, expanded = true) {
     watchers.get(target)([{target,attributeName:'hidden',oldValue:visible ? '' : null}]);
   };
   return {full:find('#organism-full'),compact:find('#organism-compact'),requests,fire,flush,tick,state,list,find,
-    document,organism,watchers,status:organism.status,panelVisible,selectionChanged:organism.selectionChanged};
+    document,organism,watchers,details,reply,status:organism.status,panelVisible,selectionChanged:organism.selectionChanged};
 }
 
 test('an interrupted old observation drains only the final visibility and settings change',async t=>{
@@ -219,6 +226,115 @@ test('a queued hover cannot swallow a click or delay opening the inspector',asyn
   assert.equal(find('#organism-reply').textContent,'A story');
 });
 
+test('repeated inspector requests reveal the answer without rewriting it or moving focus',async t=>{
+  const {full,find,flush,fire,document,details,reply} = await companion(t);
+  const story = find('#organism-story');
+  let message, writes = 0;
+  Object.defineProperty(reply,'textContent',{get:()=>message,set:value=>{message=value;writes++;}});
+  full.click();
+  await flush();
+  story.focus();
+  story.click();
+  await flush();
+  assert.equal(reply.textContent,'A story');
+  assert.equal(details.scrollTop,125);
+  const initialWrites = writes;
+  details.scrollTop = 0;
+  fire('selectionchange');
+  await flush();
+  assert.equal(details.scrollTop,0);
+  story.click();
+  await flush();
+  assert.equal(details.scrollTop,125);
+  assert.equal(document.activeElement,story);
+  assert.equal(writes,initialWrites);
+  details.scrollTop = 0;
+  find('#organism-close').click();
+  full.click();
+  await flush();
+  assert.equal(details.scrollTop,125);
+  assert.equal(writes,initialWrites);
+});
+
+test('inspector errors stay readable until an explicit retry, even on a short screen',async t=>{
+  const {full,find,flush,state,tick,details,reply} = await companion(t);
+  const story = find('#organism-story');
+  details.clientHeight = 64;
+  reply.offsetHeight = 80;
+  full.click();
+  await flush();
+  for (const failure of ['reject','unavailable']) {
+    details.scrollTop = 0;
+    if (failure === 'reject') state.hold = Promise.reject(Error('offline'));
+    else state.unavailable = true;
+    story.click();
+    await flush();
+    assert.equal(reply.textContent,'Companion unavailable.');
+    assert.equal(details.scrollTop,165);
+    details.scrollTop = 12;
+    state.hold = null;
+    state.unavailable = false;
+    await tick(3000);
+    assert.equal(reply.textContent,'Companion unavailable.');
+    assert.equal(details.scrollTop,12);
+  }
+  story.click();
+  await flush();
+  assert.equal(reply.textContent,'A story');
+  assert.equal(details.scrollTop,165);
+});
+
+test('a late answer or error cannot scroll a reopened inspector',async t=>{
+  const {full,find,flush,state,document,details,reply} = await companion(t);
+  full.click();
+  await flush();
+  for (const failed of [false,true]) {
+    const pending = Promise.withResolvers();
+    state.hold = pending.promise;
+    find('#organism-story').click();
+    find('#organism-close').click();
+    full.click();
+    const current = reply.textContent;
+    details.scrollTop = 10;
+    state.hold = null;
+    if (failed) pending.reject(Error('old request'));
+    else pending.resolve();
+    await flush();
+    assert.equal(reply.textContent,current);
+    assert.equal(details.scrollTop,10);
+    assert.equal(document.activeElement,find('#organism-hello'));
+  }
+});
+
+test('a reply follows a smaller inspector without polling or interrupting a reader',async t=>{
+  const {full,find,flush,state,watchers,document,details,reply} = await companion(t);
+  Object.assign(details,{clientHeight:225,scrollHeight:292,scrollTop:0});
+  Object.assign(reply,{offsetTop:136,offsetHeight:98});
+  full.click();
+  await flush();
+  const resize = watchers.get(details), calls = state.calls.length;
+  assert.equal(details.scrollTop,9);
+  Object.assign(details,{clientHeight:154,scrollHeight:356});
+  Object.assign(reply,{offsetTop:165,offsetHeight:128});
+  resize();
+  assert.equal(details.scrollTop,139);
+  details.clientHeight = 80;
+  state.selected = true;
+  resize();
+  assert.equal(details.scrollTop,139);
+  state.selected = false;
+  details.focus();
+  resize();
+  assert.equal(details.scrollTop,139);
+  find('#organism-hello').focus();
+  details.scrollTop = 0;
+  resize();
+  assert.equal(details.scrollTop,0);
+  assert.equal(document.activeElement,find('#organism-hello'));
+  await flush();
+  assert.equal(state.calls.length,calls);
+});
+
 test('inspector navigation wraps and held actions stay away from the next focused control or PTY',async t=>{
   const {fire,document,full,find} = await companion(t);
   const key = (key,target,extra={}) => {
@@ -285,6 +401,24 @@ test('an old reminder completion cannot report to another pane or take its focus
   assert.deepEqual(state.reports,[]);
   assert.equal(find('#organism-inspector').open,false);
   assert.equal(find('#organism-reply').textContent,'');
+});
+
+test('saving reminders cannot replace a later story in the same inspector',async t=>{
+  const {full,find,state,details,reply,flush} = await companion(t);
+  full.click();
+  await flush();
+  const pending = Promise.withResolvers(), button = find('#organism-care-toggle');
+  state.save = pending.promise;
+  const saving = button.click();
+  find('#organism-story').click();
+  await flush();
+  details.scrollTop = 5;
+  pending.resolve();
+  await saving;
+  await flush();
+  assert.equal(button.getAttribute('aria-pressed'),'true');
+  assert.equal(reply.textContent,'A story');
+  assert.equal(details.scrollTop,5);
 });
 
 test('dismissed inspector actions stay quiet but palette stories still report',async t=>{
