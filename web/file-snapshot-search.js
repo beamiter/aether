@@ -49,12 +49,24 @@ export function installSnapshotSearch(document, {
     status.textContent = message;
     reveal();
   }
-  function step(backwards) {
+  // The reader can fit inside a taller, separately scrolling tools panel.
+  // Move that panel only for explicit navigation, never while typing.
+  function revealInPanel() {
+    const panel = section.closest?.('.panel-content');
+    if (!panel) return;
+    const hit = target.getBoundingClientRect();
+    const offset = hit.top - panel.getBoundingClientRect().top - panel.clientTop;
+    const last = Math.max(0, panel.clientHeight - hit.height);
+    if (offset < 0) panel.scrollTop += Math.floor(offset);
+    else if (offset > last) panel.scrollTop += Math.ceil(offset - last);
+  }
+  function step(backwards, {automatic = false} = {}) {
     if (!source || previous.disabled) return;
     const offset = anchor?.column != null ? anchor.range.start : null;
     index = nextSourceMatch(hits, index, anchor?.line ?? null, backwards, offset);
     const hit = hits[index];
     mark(hit, sourceMatchStatus(hits, index, truncated) + ' · Line ' + hit.line);
+    if (!automatic) revealInPanel();
   }
   function search() {
     if (!source || findInput.composing) return;
@@ -66,7 +78,7 @@ export function installSnapshotSearch(document, {
     ({hits, truncated} = source.find(options.term, options.sensitive, options.word));
     index = -1;
     controls();
-    if (hits.length) return step(false);
+    if (hits.length) return step(false, {automatic: true});
     unmark();
     if (query.value) status.textContent = 'No matches';
     else if (anchor) mark(anchor.range, anchor.message);
@@ -90,6 +102,7 @@ export function installSnapshotSearch(document, {
     anchor = {line, column, range, message};
     index = -1;
     mark(range, message);
+    revealInPanel();
   }
   function focus(field) {
     // WebKit can leave half of a focused field behind the title bar.
@@ -130,6 +143,7 @@ export function installSnapshotSearch(document, {
     query.value = '';
     search();
     text.focus({preventScroll: true});
+    text.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
   });
   for (const field of [sensitive, word]) field.addEventListener('change', search);
   previous.addEventListener('click', () => step(true));

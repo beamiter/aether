@@ -93,6 +93,34 @@ test('Find wraps in both directions and clearing a search returns to the explici
   assert.equal(get('find-next').disabled, true);
 });
 
+test('explicit navigation reveals a clipped hit without scrolling the tools panel while typing', () => {
+  const {get, type, key, document} = snapshot('hit\nhit');
+  const panel = {clientTop: 2, clientHeight: 120, scrollTop: 0, getBoundingClientRect: () => ({top: 40})};
+  get('snapshot').closest = selector => selector === '.panel-content' ? panel : null;
+  const text = get('text'), create = document.createElement;
+  Object.assign(text, {clientWidth: 240, clientHeight: 150, scrollTop: 0,
+    getBoundingClientRect: () => ({left: 0, top: 120 - panel.scrollTop})});
+  document.createElement = tag => ({...create(tag),
+    getBoundingClientRect: () => ({left: 4, top: 190 - panel.scrollTop, height: 20, width: 36})});
+  get('find').focus();
+  type('find', 'hit');
+  assert.equal(panel.scrollTop, 0);
+  key('find', 'F3');
+  assert.equal(panel.scrollTop, 48);
+  assert.equal(document.activeElement, get('find'));
+  panel.scrollTop = 90;
+  get('find-previous').fire('click');
+  assert.equal(panel.scrollTop, 90, 'keep a visible hit in place');
+  panel.scrollTop = 175;
+  type('goto-line', '2');
+  key('goto-line', 'Enter');
+  assert.equal(panel.scrollTop, 148);
+  assert.equal(text.scrollTop, 0);
+  key('find', 'Escape');
+  assert.equal(document.activeElement, text);
+  assert.deepEqual(text.reveal, {block: 'nearest', inline: 'nearest'});
+});
+
 test('invalid jumps leave the visible hit intact and no matches leave no actionable result', () => {
   const {get, type, mark, status} = snapshot('file.txt\n');
   type('find', '.');
