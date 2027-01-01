@@ -133,7 +133,15 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   const rect=body.getBoundingClientRect();
   const left=Math.max(rect.left,codeFrame.getBoundingClientRect().left);
   const caret=document.caretRangeFromPoint?.(left+16,Math.max(rect.top,top)+Math.min(16,height/2));
-  return caret&&body.contains(caret.startContainer)?caret:null;
+  if(!caret||!body.contains(caret.startContainer))return null;
+  // A collapsed caret can have zero height or sit at the previous wrap.
+  const {startContainer:node,startOffset:at}=caret;
+  if(node.nodeType===3&&at<node.length){
+   const start=at&&node.substringData(at-1,2).codePointAt(0)>0xffff?at-1:at;
+   if(start!==at)caret.setStart(node,start);
+   caret.setEnd(node,start+(node.substringData(start,2).codePointAt(0)>0xffff?2:1));
+  }
+  return caret;
  }
  // Zoom and wrap leave the source nodes in place. Measure one visible
  // character only for these actions, without scanning text on scroll.
@@ -146,13 +154,6 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
   if(selection&&!selection.isCollapsed&&(body.contains(selection.anchorNode)||body.contains(selection.focusNode)))return change();
   const caret=visibleCaret(scroller.getBoundingClientRect().top,scroller.clientHeight);
   if(!caret)return change();
-  // A collapsed caret can have zero height or sit at the previous wrap.
-  const {startContainer:node,startOffset:at}=caret;
-  if(node.nodeType===3&&at<node.length){
-   const start=at&&node.substringData(at-1,2).codePointAt(0)>0xffff?at-1:at;
-   if(start!==at)caret.setStart(node,start);
-   caret.setEnd(node,start+(node.substringData(start,2).codePointAt(0)>0xffff?2:1));
-  }
   const before=caret.getBoundingClientRect();
   change();
   if(!before.height)return;
@@ -170,36 +171,58 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
  // A drawer resize, font change or wrap toggle in a different file can
  // move the same text by many screens. Save a text offset, never DOM nodes.
  function readingPoint(scroller){
-  if(!source||formatted||(!currentReveal&&!scroller.scrollTop)||!document.createRange||!codeFrame?.clientWidth||!scroller.clientHeight)return;
+  if(!source||formatted||!document.createRange||!codeFrame?.clientWidth||!scroller.clientHeight)return;
+  if(!currentReveal&&!scroller.scrollTop&&!codeFrame.scrollLeft)return;
   const top=scroller.getBoundingClientRect().top;
   const layout={width:codeFrame.clientWidth,height:scroller.clientHeight,font:previewFontSize,wrap:wrapEnabled};
-  if(currentReveal&&currentReveal.top===scroller.scrollTop){
-   const dy=currentReveal.mark.getBoundingClientRect().top-top;
-   if(dy>=0&&dy<layout.height)return {...layout,offset:currentReveal.start,dy};
+  const left=codeFrame.getBoundingClientRect().left+(codeFrame.clientLeft||0);
+  const point=(offset,rect)=>{
+   const dx=rect.left-left;
+   return {...layout,offset,dy:rect.top-top,dx:Number.isFinite(dx)?dx:null};
+  };
+  if(currentReveal&&currentReveal.top===scroller.scrollTop&&currentReveal.left===codeFrame.scrollLeft){
+   const mark=point(currentReveal.start,currentReveal.mark.getBoundingClientRect());
+   const visibleColumn=mark.dx!==null&&mark.dx>=0&&mark.dx<layout.width;
+   if(mark.dy>=0&&mark.dy<layout.height&&(!codeFrame.scrollLeft||visibleColumn))return mark;
   }
   // After a manual scroll the old mark no longer represents the reader's
   // position. Hit-test just inside the text padding, even without a gutter.
-  if(!scroller.scrollTop)return;
+  if(!scroller.scrollTop&&!codeFrame.scrollLeft)return;
   const caret=visibleCaret(top,layout.height);
   if(!caret)return;
-  const dy=caret.getBoundingClientRect().top-top;
   const prefix=document.createRange();
   prefix.selectNodeContents(body);
   prefix.setEnd(caret.startContainer,caret.startOffset);
-  return {...layout,offset:prefix.toString().length,dy};
+  return point(prefix.toString().length,caret.getBoundingClientRect());
  }
- function restoreReadingPoint(point,scroller){
+ function restoreReadingPoint(point,scroller,previousLeft){
   if(!point||!source||formatted||!body.firstChild||point.offset>=source.text.length)return;
-  const {width,height,font,wrap,offset,dy}=point;
+  const {width,height,font,wrap,offset,dy,dx}=point;
   if(width===codeFrame.clientWidth&&height===scroller.clientHeight&&font===previewFontSize&&wrap===wrapEnabled)return;
   // Called while the fresh source still consists of a single text node.
   const range=document.createRange();
-  range.setStart(body.firstChild,offset);
-  range.setEnd(body.firstChild,offset+1);
+  const start=offset&&source.text.codePointAt(offset-1)>0xffff?offset-1:offset;
+  range.setStart(body.firstChild,start);
+  range.setEnd(body.firstChild,start+(source.text.codePointAt(start)>0xffff?2:1));
   const rect=range.getBoundingClientRect();
   if(!rect.height)return;
-  const target=Math.max(0,Math.min(dy,scroller.clientHeight-rect.height));
-  return scroller.scrollTop+rect.top-scroller.getBoundingClientRect().top-target;
+  // Keep the same character in sight even if the other file was resized.
+  function place(start,size,extent,delta){
+   const pos=Math.round(start-delta);
+   return pos+revealDelta(start,start+size,pos,extent);
+  }
+  const y=rect.top-scroller.getBoundingClientRect().top;
+  const top=scroller.scrollTop+place(y,rect.height,scroller.clientHeight,dy);
+  let left=wrapEnabled?0:previousLeft;
+  if(!wrapEnabled&&dx!==null&&source.text[start]!=='\n'){
+   const x=rect.left-codeFrame.getBoundingClientRect().left-(codeFrame.clientLeft||0);
+   if(previousLeft||x+rect.width>codeFrame.clientWidth){
+    // Hit-testing very long lines can yield a glyph outside the frame.
+    // Preserve that signed offset instead of snapping to the wrong glyph.
+    left=codeFrame.scrollLeft+(dx<0||dx>=width?Math.round(x-dx):place(x,rect.width,codeFrame.clientWidth,dx));
+   }
+  }
+  return {top,left};
  }
  function rememberPosition(){
   const entry=historyStack[historyIndex];
@@ -239,11 +262,12 @@ export function installFilePreviewPanel(document,{getFrame=()=>null,getEpoch=()=
    rasterZoom=entry.image.zoom;syncRasterDisplay();
    rasterViewport.scrollLeft=entry.image.x;rasterViewport.scrollTop=entry.image.y;
   }
-  if(entry?.top||entry?.point){
+  if(entry?.top||entry?.point||entry?.left){
    const scroller=activeScroller();
-   scroller.scrollTop=restoreReadingPoint(entry.point,scroller)??entry.top;
+   const {top,left}=restoreReadingPoint(entry.point,scroller,entry.left)??entry;
+   if(top)scroller.scrollTop=top;
+   if(left&&codeFrame)codeFrame.scrollLeft=left;
   }
-  if(entry?.left&&codeFrame)codeFrame.scrollLeft=entry.left;
  }
 
  function clearHistory(){

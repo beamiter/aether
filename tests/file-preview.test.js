@@ -430,6 +430,46 @@ test('source history follows the visible text across reflow and ignores a jump t
   }
  }
 });
+test('source history keeps a visible column across zoom, unwrapping and a narrower drawer',async()=>{
+ for(const mode of ['zoom','unwrap','narrower','manual','deep','in view','top']){
+  const text='a🧪b猫',h=filePanel([file('root/a.txt',text),file('root/b.txt','B')]),{get}=h;
+  const scroll=get('body-scroll'),code=get('code-frame'),body=get('source');
+  Object.assign(scroll,{clientHeight:200,scrollTop:0});
+  Object.assign(code,{clientWidth:240,scrollLeft:0,clientLeft:0});
+  await h.open('a.txt');
+  if(mode!=='unwrap')get('wrap-toggle').handlers.click();
+  if(mode==='zoom'||mode==='narrower')code.scrollLeft=90;
+  body.firstChild={};
+  body.markBounds={left:160,right:173,top:20,bottom:35};
+  if(mode!=='top'){
+   get('goto-line').value='1:2';
+   get('goto-btn').handlers.click();
+  }
+  const measured=[];
+  h.doc.createRange=()=>({
+   selectNodeContents(){},toString:()=>text.slice(0,4),
+   setStart(node,at){assert.equal(node,body.firstChild);this.start=at;},
+   setEnd(node,end){if(this.start!==undefined)measured.push(text.slice(this.start,end));},
+   getBoundingClientRect:()=>({left:mode==='in view'?80:440.25,width:13,top:20,height:15}),
+  });
+  const manual=mode==='manual'||mode==='deep';
+  if(manual){
+   code.scrollLeft=90; // The old jump's scroll event need not have arrived yet.
+   body.contains=node=>node===body.firstChild;
+   h.doc.caretRangeFromPoint=()=>({startContainer:body.firstChild,startOffset:4,
+    getBoundingClientRect:()=>({left:mode==='deep'?-50:15,top:20})});
+  }
+  await h.switchTo('b.txt');
+  if(mode==='unwrap')get('wrap-toggle').handlers.click();
+  else if(mode==='narrower')code.clientWidth=120;
+  else get('font-inc').handlers.click();
+  await get('back').handlers.click();
+  assert.deepEqual(measured,mode==='top'?[]:[manual?'猫':'🧪'],mode);
+  const expected={zoom:280,unwrap:280,narrower:334,manual:425,deep:490,'in view':0,top:0};
+  assert.deepEqual([scroll.scrollTop,code.scrollLeft],[0,expected[mode]],mode);
+ }
+});
+
 test('rapid history moves use the requested position and a late reply never steals focus',async()=>{
  const b=file('root/b.txt','B'),h=filePanel([file('root/a.txt','A'),b,file('root/c.txt','C')]),{get}=h;
  await h.open('a.txt');await h.switchTo('b.txt');await h.switchTo('c.txt');
