@@ -1984,10 +1984,27 @@ select:not([multiple]) {
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
 }
+/* On a short pane the prompt can take the entire transcript. Let the pane
+   scroll while filtering, but give space back when focus returns to the PTY. */
+#active-pane[data-presentation="unified"][data-chat-surface="prompt"]:has(.command-block[data-filtering]) {
+  overflow-y: auto;
+}
+#active-pane[data-presentation="unified"][data-chat-surface="prompt"]:not(:has(> .viewport:focus-within))
+  #terminal-chat-transcript:has(.command-block[data-filtering]) {
+  min-height: max(180px, 10rem);
+}
+#active-pane[data-presentation="unified"] #command-block-list:has(.command-block[data-filtering]) {
+  container-type: size;
+  overscroll-behavior-y: auto;
+}
 #active-pane[data-presentation="unified"] .block-lines-toolbar {
   position: sticky;
   top: 0;
   z-index: 2;
+  /* Wrapped controls share the list height with the highlighted line. */
+  max-height: max(48px, 50cqh);
+  box-sizing: border-box;
+  overflow: auto;
   background: var(--lines-surface, var(--surface-2));
   border-bottom: 1px solid var(--border-subtle);
   padding: 4px 0 5px;

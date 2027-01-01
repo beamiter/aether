@@ -59,6 +59,7 @@ function fixture(text='one\ntwo\nthree',onCopy,win){
   const card=make(),output=make(),pending=[],copies=[];
   output.value=text;
   node('form').contains=target=>[...nodes.values()].includes(target);
+  node('form').querySelector=selector=>selector==='.block-lines-toolbar'?node('toolbar'):node('label');
   card.querySelector=()=>output;
   const filter=installOutputFilter(document,{
     panel:make(),getOwner:()=>owner,cardFor:()=>retained?card:null,copy:text=>{copies.push(text);return onCopy?.();},
@@ -459,7 +460,7 @@ test('a new filter starts at the top and resizing respects manual scrolling afte
   h.node('form').getBoundingClientRect=()=>rect(10,250);
   list.getBoundingClientRect=()=>rect(0,300);
   list.scrollTop=64;list.clientHeight=300;list.scrollHeight=390;
-  h.node('actions').getBoundingClientRect=()=>rect(40,40);
+  h.node('toolbar').getBoundingClientRect=()=>rect(0,80);
   result.getBoundingClientRect=()=>rect(80,150);
   result.clientHeight=150;result.clientWidth=200;result.scrollHeight=3000;
   h.open();h.submit('one');t.mock.timers.tick(0);h.reply([[0,1]]);await flush();
@@ -479,6 +480,52 @@ test('a new filter starts at the top and resizing respects manual scrolling afte
   result.scrollTop=0;
   resize();
   assert.equal(result.scrollTop,0);
+});
+
+test('short Unified panes reveal the focused filter without following scrolled toolbar actions',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let resize;
+  const h=fixture(undefined,undefined,{ResizeObserver:class{
+    constructor(fn){resize=fn;}
+    observe(){}disconnect(){}
+  }});
+  const list=h.node('list'),pane=h.node('pane'),bar=h.node('toolbar'),result=h.node('result');
+  const rect=(top,height)=>({top,bottom:top+height,left:0,width:20,height});
+  h.node('form').closest=()=>list;
+  h.node('form').getBoundingClientRect=()=>rect(6,250);
+  list.closest=selector=>selector==='#active-pane[data-presentation="unified"]'?pane:null;
+  list.getBoundingClientRect=()=>rect(0,120);
+  list.scrollTop=0;
+  const moves=[];
+  list.scrollIntoView=opts=>moves.push(opts.block);
+  pane.clientHeight=pane.scrollHeight=130;
+  bar.getBoundingClientRect=()=>rect(3,48);
+  h.node('actions').getBoundingClientRect=()=>rect(120,60);
+  result.getBoundingClientRect=()=>rect(57,150);
+  result.clientHeight=150;result.clientWidth=200;
+  h.document.createElement=()=>({getBoundingClientRect:()=>rect(70,18)});
+  h.open();
+  assert.deepEqual(moves,[]);
+  pane.scrollHeight=290;bar.scrollTop=85;
+  h.submit('two');t.mock.timers.tick(0);
+  assert.equal(bar.scrollTop,0);
+  bar.scrollTop=100;
+  h.reply();await flush();
+  assert.equal(bar.scrollTop,100);
+  assert.deepEqual(moves,['nearest']);
+  h.key('F3');
+  assert.equal(bar.scrollTop,0);
+  assert.equal(list.scrollTop,0);
+  assert.deepEqual(moves,['nearest','nearest']);
+  bar.scrollTop=85;
+  resize();
+  assert.equal(bar.scrollTop,85);
+  assert.equal(moves.length,2);
+  h.node('next').focus();
+  h.key('F3');
+  assert.equal(bar.scrollTop,85);
+  assert(h.key('f',{ctrlKey:true}));
+  assert.equal(bar.scrollTop,0);
 });
 
 test('inverted navigation skips matching context, keeps blank lines and handles the last unterminated line',async t=>{

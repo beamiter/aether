@@ -99,7 +99,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
   const form=get('form'),query=get('query'),status=get('status'),result=get('result');
   const matchCase=get('case'),regex=get('regex'),word=get('word'),drop=get('drop'),context=get('context');
   const numbers=get('numbers'),copyButton=get('copy'),dismiss=get('close');
-  const bar=get('actions'),navigation=get('navigation'),position=get('position');
+  const bar=form.querySelector('.block-lines-toolbar'),navigation=get('navigation'),position=get('position');
   const previous=get('prev'),next=get('next'),go=get('go');
   const win=document.defaultView,highlight='aether-filter-line';
   const drafts=new WeakMap();
@@ -217,6 +217,14 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     }
     if(index>=0&&value.navigation)selectLine(projection,index);
   }
+  // Only explicit input and navigation should move the outer pane. A scan
+  // or resize can finish while the reader is looking at a different line.
+  function revealFilter(list=form.closest?.('#command-block-list')){
+    const pane=list?.closest?.('#active-pane[data-presentation="unified"]');
+    if(!pane)return;
+    if(document.activeElement===query&&bar.scrollTop)bar.scrollTop=0;
+    if(pane.scrollHeight>pane.clientHeight)list.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
   function scrolled(element,top){
     if(!element||element.scrollTop===top)return false;
     // A wider pane may shorten the log and clamp its old offset to the end.
@@ -232,6 +240,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     // Unified uses the outer transcript scroll. Keep its sticky actions
     // clear of the first visual row, including for a long wrapped line.
     if(list){
+      if(!resizing)revealFilter(list);
       const bounds=list.getBoundingClientRect(),rect=target.getBoundingClientRect();
       const top=Math.max(bounds.top,bar.getBoundingClientRect().bottom);
       if(rect.top<top||rect.bottom>bounds.bottom){
@@ -317,6 +326,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
     // A late input can repeat the committed text even after its scan has
     // finished. Explicit submissions still retry a finished scan.
     if(matches(criteria)&&(delay||applying===criteria||pending))return;
+    if(document.activeElement===query)revealFilter();
     active.committed=query.value;
     invalidate();
     criteria={query:query.value,options:{matchCase:matchCase.checked,regex:regex.checked,wholeWord:word.checked}};
@@ -424,6 +434,7 @@ export function installOutputFilter(document,{panel,getOwner,cardFor,scan,copy,r
       query.focus({preventScroll:true});
       query.select();
       query.scrollIntoView({block:'nearest',inline:'nearest'});
+      revealFilter();
     }else if(event.ctrlKey&&!event.altKey&&!event.shiftKey&&['Home','End'].includes(event.key)&&
         (projection?.nav||scanning())&&focused()){
       event.preventDefault();event.stopPropagation();
