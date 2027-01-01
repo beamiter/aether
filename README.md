@@ -1268,12 +1268,16 @@ is selected by default. Clear it too to disable both companions.
 
 One window-local companion uses spare space beside or below the welcome card,
 then below the transcript. When space is tight or in Shell view, it appears
-as a compact glyph in the status bar. It stays in place when a Git review
-hint appears or **Send line** waits for the shell to accept input.
-Ordinary typing and short clicks on
-terminal output hold the current pose still. Dragging or holding the mouse
-button down moves the companion out of the way. It normally waits 250 ms
-for space to settle before expanding. After a command it waits 700 ms.
+as a compact glyph in the status bar. The glyph stays in place when a Git
+review hint appears or **Send line** waits for the shell to accept input.
+At window widths of 370 px or less, the status bar hides the glyph.
+You can still press `Ctrl+Shift+P` in a local terminal and choose
+**Inspect ASCII companion** from the command palette.
+
+Ordinary typing and short clicks on terminal output hold the current
+pose still. Dragging or holding the mouse button down moves the companion
+out of the way. It normally waits 250 ms for space to settle before
+expanding. After a command it waits 700 ms.
 If another command starts just as the companion returns, it waits up to
 1.8 seconds between commands to avoid flickering. It steps aside for text
 selection, input method composition, full-screen applications, private
@@ -1283,8 +1287,9 @@ If the desktop launcher forces Shared Eva on, run `EVA_COMPANION_MODE=off aether
 to use the local companion for that launch. Reinstalling with
 `scripts/install.sh --no-shared-eva` removes the launcher override.
 
-Hovering changes the glyph color and leaves the background clear. Click the
-companion for a pose explanation, a greeting or a rotating offline story.
+Hovering changes the glyph color and keeps the background transparent.
+With motion enabled, the companion may also change expression. Click it
+for a pose explanation, a greeting or a rotating offline story.
 You can also focus the companion and press Enter. Holding Enter triggers
 one action. Escape closes the inspector and returns focus to the terminal.
 **Automatic** follows the system motion preference. **Full**, **Calm**
