@@ -72,7 +72,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   let destination = 0, pickerDestination = null;
   let history = [], historyIndex = -1, clipboardCount = 0, edit = null, transfer = null, adding = false;
   let followTimer = null, lastOwner = null, syncingDirectory = null, folderAllowed = true;
-  let page = [], ordered = [], order = null, term = '', filterTicket = null;
+  let page = [], ordered = [], order = null, term = '', filterTicket = null, browsing = false;
   const input = bindFilterInput(query, filterEntries, controls);
   const createName = el('name');
   const creationControls = [createName, el('mkdir'), el('new-file')];
@@ -125,7 +125,8 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     el('back').disabled = locked || historyIndex <= 0;
     el('forward').disabled = locked || historyIndex >= history.length - 1;
     el('path').disabled = el('go-button').disabled = locked;
-    query.disabled = hidden.disabled = type.disabled = sort.disabled = browsingLocked;
+    query.disabled = browsingLocked && !browsing;
+    hidden.disabled = type.disabled = sort.disabled = browsingLocked;
     el('enter').disabled = selectionLocked || entry?.kind !== 'directory';
     el('preview').disabled = el('download').disabled = selectionLocked || entry?.kind !== 'file';
     el('download-folder').disabled = selectionLocked || !folder?.directory_transfers || entry?.kind !== 'directory';
@@ -260,17 +261,17 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
   }
   const call = action => invoke('ssh_files', {action});
   const selection = () => ({view: folder.project.view, page_id: folder.page_id});
-  function run(operation, interrupt = false, quiet = false) {
+  function run(operation, {interrupt = false, quiet = false, allowFilter = false} = {}) {
     if (busy && !interrupt) return;
     const ticket = ++intent;
     const opener = document.activeElement;
-    const restore = !syncingDirectory && (opener === entries || opener === query || navigationControls.has(opener));
+    const restore = !syncingDirectory && (opener === entries || (opener === query && !allowFilter) || navigationControls.has(opener));
     // A disabled list or toolbar loses focus. While browsing, its existing
     // heading still owns F5 and Alt+Left, even on a fresh physical press.
     if (restore && tools.dataset?.center === 'ssh-files' && canRestoreFocus(opener)) heading.focus({preventScroll: true});
     const owner = document.activeElement;
     let failed = false;
-    busy = true; closing = interrupt; controls();
+    busy = true; closing = interrupt; browsing = allowFilter; controls();
     if (!quiet) status.textContent = '';
     const current = () => ticket === intent;
     return operation(current).catch(error => {
@@ -279,7 +280,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       if (current() && status.textContent !== message) status.textContent = message;
     }).finally(() => {
       if (!current()) return;
-      busy = closing = false;
+      busy = closing = browsing = false;
       controls();
       if (restore && folder && canRestoreFocus(owner)) {
         if (filterTicket === ticket) {
@@ -344,9 +345,14 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     followControl.checked = false;
     scheduleFollow();
   }
-  function browseManually(current, navigation, targetIndex = null) {
-    if (navigation.kind !== 'refresh') pauseFollow();
-    return browse(current, navigation, targetIndex);
+  function browseManually(readNavigation, targetIndex = null) {
+    // A manual browse stays in the same project. Let Ctrl+F accept input
+    // immediately, keeping the old entries locked until the new page arrives.
+    return run(async current => {
+      const navigation = readNavigation();
+      if (navigation.kind !== 'refresh') pauseFollow();
+      return browse(current, navigation, targetIndex);
+    }, {allowFilter: true});
   }
   function syncTerminalDirectory(force) {
     const terminal = getTerminal();
@@ -372,7 +378,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       } finally {
         syncingDirectory = null;
       }
-    }, false, !force);
+    }, {quiet: !force});
   }
   function updateOwner() {
     const owner = getTerminal()?.owner ?? null;
@@ -536,7 +542,7 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
       if (reply.kind === 'closed') display(null);
       else setFolder(reply, null, reply?.folder?.directory?.path);
       status.textContent = 'File project closed.';
-    }, true).then(() => {
+    }, {interrupt: true}).then(() => {
       if (opener === el('close') && folder?.project.view === view && canRestoreFocus(opener)) opener.focus();
     });
   });
@@ -555,19 +561,19 @@ export function installSshFiles(document, invoke, {getTerminal = () => null, can
     await request.operation;
   }));
   for (const kind of ['refresh', 'parent', 'next', 'enter']) {
-    el(kind).addEventListener('click', () => run(current => browseManually(current,
-      kind === 'enter' ? {kind, name: selected()?.name} : {kind})));
+    el(kind).addEventListener('click', () => browseManually(() =>
+      kind === 'enter' ? {kind, name: selected()?.name} : {kind}));
   }
   for (const [button, step] of [['back', -1], ['forward', 1]]) {
-    el(button).addEventListener('click', () => run(current => {
+    el(button).addEventListener('click', () => {
       const index = historyIndex + step;
-      return browseManually(current, {kind: 'go', path: history[index]}, index);
-    }));
+      return browseManually(() => ({kind: 'go', path: history[index]}), index);
+    });
   }
-  el('home').addEventListener('click', () => run(current => browseManually(current, {kind: 'go', path: ''})));
+  el('home').addEventListener('click', () => browseManually(() => ({kind: 'go', path: ''})));
   el('go').addEventListener('submit', event => {
     event.preventDefault();
-    void run(async current => browseManually(current, {kind: 'go', path: projectRelative(folder.project.root, el('path').value)}));
+    void browseManually(() => ({kind: 'go', path: projectRelative(folder.project.root, el('path').value)}));
   });
   function filterEntries() {
     if (!input.composing) term = query.value;

@@ -586,13 +586,71 @@ test('a pending Files refresh keeps shortcuts in Files and respects a newer focu
     assert.equal(document.activeElement, document.getElementById('center-heading'));
     assert.ok(key('center-heading', 'F5'));
     assert.ok(key('center-heading', 'ArrowLeft', {altKey:true}));
-    if (target !== 'entries') assert.ok(key('center-heading', 'f', {ctrlKey:true}));
+    if (target !== 'entries') {
+      assert.ok(key('center-heading', 'f', {ctrlKey:true}));
+      assert.equal(document.activeElement, get('filter'), 'accept input before the refresh arrives');
+      assert.equal(get('filter').disabled, false);
+      assert.equal(entries.disabled, true);
+    }
     if (target === 'close') get('close').focus();
     finish(page());
     await settle();
     assert.equal(document.activeElement, get(target), target);
     assert.equal(actions.length, 2, 'no second browse while the first is pending');
   }
+});
+
+test('filtering during folder navigation keeps the destination and blocks the old entries', async () => {
+  const pending = Promise.withResolvers();
+  const {get, entries, key, choose, change, actions, document, selected} = await files(page(), pending.promise);
+  document.getElementById('terminal-tools').dataset.center = 'ssh-files';
+  choose('src10');
+  entries.focus();
+  entries.fire('keydown', {key:'Enter', preventDefault() {}});
+  assert.ok(key('center-heading', 'f', {ctrlKey:true}));
+  change('filter', 'file2');
+  assert.equal(get('filter').disabled, false);
+  assert.equal(entries.disabled, true);
+  assert.equal(get('preview').disabled, true);
+  assert.equal(key('filter', 'ArrowDown'), false);
+  assert.deepEqual(actions[1].navigation, {kind:'enter', name:'src10'});
+  pending.resolve(page(local, rows, {path:'src10'}));
+  await settle();
+  assert.equal(document.activeElement, get('filter'));
+  assert.equal(get('path').value, '/work/src10');
+  assert.deepEqual(selected(), ['file2.txt']);
+  assert.equal(actions.length, 2);
+});
+
+test('Files refresh retains filter preedit and an interrupted browse cannot retarget another project', async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const {get, document, entries, key, change, names} = await files(page(), first.promise, second.promise, page(remote));
+  document.getElementById('terminal-tools').dataset.center = 'ssh-files';
+  const filter = get('filter');
+  filter.focus();
+  assert.ok(key('filter', 'F5'));
+  assert.equal(document.activeElement, filter);
+  change('filter', 'file');
+  filter.fire('compositionstart');
+  change('filter', 'file2');
+  first.resolve(page());
+  await settle();
+  assert.equal(entries.disabled, true);
+  assert.deepEqual(names(), ['file10.txt','file2.txt']);
+  filter.fire('compositionend', {data:'2'});
+  assert.deepEqual(names(), ['file2.txt']);
+  assert.ok(key('filter', 'F5'));
+  change('filter','src');
+  get('close').click();
+  assert.equal(filter.disabled, true);
+  await settle();
+  assert.equal(filter.value, '');
+  get('kind').focus();
+  second.resolve(page());
+  await settle();
+  assert.equal(document.activeElement, get('kind'));
+  assert.equal(get('path').value, '/remote');
+  assert.equal(filter.value, '');
 });
 
 test('Files Ctrl+F and arrow keys preserve IME and multiple selection and never activate an entry', async () => {
