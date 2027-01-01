@@ -149,6 +149,10 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, startS
     if (event.key === 'Enter') holdReviewKey(event, held.hold);
   }
   send.addEventListener('keydown', guardActivation);
+  // Capture the IME's Enter before Stop cancels its native activation.
+  for (const id of ['#running-live','#running-stop']) {
+    document.querySelector(id).addEventListener('keydown', guardActivation, true);
+  }
   for (const [value, button] of modes) {
     button.addEventListener('keydown', guardActivation);
     button.addEventListener('click', () => switchMode(mode === value ? 'terminal' : value));
