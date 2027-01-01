@@ -1395,7 +1395,14 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     if(action!=='navigate'&&action!=='reveal')tools.open=true;
     manuallyOpen=true;
     setOpen(true);
-    pendingCommandAction={action,attachment,detail};
+    if(action==='search'&&find){
+      // The first keystrokes belong to the query even while the cards load.
+      // Reopening can join an existing read after Escape retired the search.
+      search.setAvailable(true);
+      if(request||bookmarkOperation)search.invalidateForRefresh();
+      document.querySelector('#command-block-query').focus();
+    }
+    pendingCommandAction={action,attachment,detail,focus:document.activeElement};
     void refreshList();
   }
 
@@ -1404,11 +1411,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     pendingCommandAction=null;
     if(!pending||getOwner()!==pending.attachment||controls.hidden||panel.hidden)return;
     const {action}=pending;
-    if(action==='search'&&!searchForm.hidden){
-      document.querySelector('#command-block-query').focus();
-    }else if(action==='reveal'){
+    if(action==='reveal'){
       const {hit,current}=pending.detail;
-      if(!current())return;
+      // The reader may already be typing in a different search or dialog.
+      if(!current()||document.activeElement!==pending.focus)return;
       const card=searchCard(hit.record);
       if(card){
         if(card.hidden)setFilter('all');

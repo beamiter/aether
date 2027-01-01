@@ -1198,6 +1198,100 @@ test('clear retires the selected cards, undo merges newer rows, and late mutatio
   assert.deepEqual(calls,[[owner,'clear'],[owner,'undo-clear'],[owner,'clear']]);
 });
 
+function loadingCommandSearch(){
+  const {get,document,focused}=commandBlockDom(),reads=[],scans=[];
+  Object.defineProperty(document,'activeElement',{get:focused});
+  const query=get('#command-block-query'),form=get('#command-block-search');
+  const matches=get('#command-block-matches'),terminal=get('#ime-input');
+  form.contains=target=>target===query;
+  matches.contains=()=>false;
+  const hit={record:{sequence:block.sequence,revision:block.revision},surface:'output',
+    start:0,end:1,text:'文',label:'fixture',bookmarked:false};
+  let active=owner;
+  const blocks=installCommandBlocks(document,{
+    getOwner:()=>active,
+    read:()=>new Promise((resolve,reject)=>reads.push({resolve,reject})),
+    find:async(attachment,value)=>{
+      scans.push([attachment,value]);
+      return {hits:[hit],scanIncomplete:false};
+    },
+    returnToTerminal:()=>terminal.focus(),
+  });
+  const press=key=>get('#command-block-panel').events.keydown({key,target:query,preventDefault(){}});
+  terminal.focus();blocks.updateOwner();
+  return {get,focused,blocks,query,form,matches,terminal,hit,press,reads,scans,
+    changeOwner(next){active=next;blocks.updateOwner();}};
+}
+
+test('search owns typing immediately, including Escape and reopening during a single card read',async()=>{
+  const {blocks,focused,terminal,query,form,matches,press,reads,scans}=loadingCommandSearch();
+  blocks.setChatPresentation(true,true,'4','unified');
+  blocks.toggleSearch();
+  assert.equal(focused(),query);
+  assert.equal(form.hidden,false);
+  query.events.compositionstart();
+  query.value='文';await query.events.compositionend({data:'文'});
+  press('F3');await form.events.submit({preventDefault(){}});
+  assert.equal(scans.length,0);
+  reads[0].resolve(snapshot);await new Promise(setImmediate);
+  assert.deepEqual(scans,[[owner,'文']]);
+  const stale=matches.children[0].children[0];
+  press('Escape');assert.equal(focused(),terminal);
+  blocks.toggleSearch();press('Escape');blocks.toggleSearch();
+  assert.equal(focused(),query);
+  assert.equal(query.value,'文');
+  assert.equal(matches.children.length,0);
+  query.value='文2';await query.events.input();
+  stale.click();press('F3');await form.events.submit({preventDefault(){}});
+  assert.equal(reads.length,2);
+  assert.equal(scans.length,1);
+  press('Escape');
+  reads[1].resolve(snapshot);await new Promise(setImmediate);
+  assert.equal(focused(),terminal);
+  assert.equal(form.hidden,true);
+  assert.equal(matches.children.length,0);
+  assert.equal(scans.length,1);
+});
+
+test('failed and replaced card reads cannot capture the next query or terminal',async()=>{
+  const {blocks,focused,terminal,query,reads,scans,changeOwner}=loadingCommandSearch();
+  blocks.setChatPresentation(true,false,null,'block');
+  blocks.toggleSearch();
+  assert.equal(focused(),terminal,'a running command has no visible search');
+  blocks.setChatPresentation(true,true,'4','block');
+  blocks.toggleSearch();
+  query.value='draft';await query.events.input();
+  reads[0].reject(Error('read failed'));await new Promise(setImmediate);
+  assert.equal(focused(),query);
+  assert.equal(query.value,'draft');
+  assert.equal(scans.length,0);
+  blocks.toggleSearch();blocks.toggleSearch();
+  const other={session:'b'.repeat(32),epoch:4,generation:1};
+  changeOwner(other);terminal.focus();
+  reads[1].resolve(snapshot);await new Promise(setImmediate);
+  assert.equal(focused(),terminal);
+  blocks.toggleSearch();
+  assert.equal(query.value,'','the new pane starts with its own draft');
+  terminal.focus();reads[2].resolve({...snapshot,owner:other});await new Promise(setImmediate);
+  assert.equal(focused(),terminal,'finishing a search must not refocus it');
+});
+
+test('workspace jumps reveal the hit unless focus already moved to a different control',async()=>{
+  for(const moved of [false,true]){
+    const {get,blocks,hit,reads,focused}=loadingCommandSearch();
+    blocks.setChatPresentation(true,true,'4','block');
+    reads[0].resolve(snapshot);await new Promise(setImmediate);
+    const output=get('#command-block-list').children[0].querySelector('textarea');
+    output.setSelectionRange=(start,end)=>{output.selection=[start,end];};
+    blocks.openFromCommand('reveal',{hit,current:()=>true});
+    const field=get('#history-find-query');
+    if(moved)field.focus();
+    reads[1].resolve(snapshot);await new Promise(setImmediate);
+    assert.equal(focused(),moved?field:output);
+    assert.deepEqual(output.selection,moved?undefined:[0,1]);
+  }
+});
+
 test('repeated hits keep command controls stable and reset the navigation range at the selected record',async()=>{
   const {get,document}=commandBlockDom();
   const records=[4,3,2].map(sequence=>({...block,sequence:String(sequence),revision:String(sequence).repeat(64),
