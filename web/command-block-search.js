@@ -589,5 +589,5 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
     if(inResults&&index>=0&&index<column.length)column[index].focus();
   });
   enterOwner();
-  return {reset,refresh,invalidateForRefresh,suspend,forget,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};
+  return {reset,refresh,invalidateForRefresh,refreshFailed,suspend,forget,ownsBookmarkShortcut,setAvailable(available){form.hidden=!available;if(available)enterOwner();else suspend();}};
 }

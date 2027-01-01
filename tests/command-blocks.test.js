@@ -1277,6 +1277,40 @@ test('failed and replaced card reads cannot capture the next query or terminal',
   assert.equal(focused(),terminal,'finishing a search must not refocus it');
 });
 
+test('a failed command read offers F5 in the open search and keeps its draft through retry',async()=>{
+  const {get,blocks,focused,query,matches,press,reads,scans}=loadingCommandSearch();
+  const status=get('#command-block-search-status');
+  blocks.setChatPresentation(true,true,'4','unified');
+  blocks.toggleSearch();press('Escape');blocks.toggleSearch();
+  query.value='文';await query.events.input();
+  reads[0].reject(Error('private path'));await new Promise(setImmediate);
+  assert.equal(status.textContent,'Load failed. Press F5 to retry.');
+  assert.equal(focused(),query);
+  assert.equal(query.value,'文');
+  assert.equal(matches.children.length,0);
+  press('F5');await new Promise(setImmediate);
+  assert.match(status.textContent,/Refreshing/);
+  reads[1].resolve(snapshot);await new Promise(setImmediate);
+  assert.equal(focused(),query);
+  assert.deepEqual(scans,[[owner,'文']]);
+  assert.equal(matches.children.length,1);
+  assert.match(status.textContent,/1 match in/);
+});
+
+test('a read failure during preedit neither submits nor erases uncommitted text',async()=>{
+  const {blocks,query,reads,scans,press}=loadingCommandSearch();
+  blocks.setChatPresentation(true,true,'4','unified');
+  blocks.toggleSearch();query.events.compositionstart();
+  query.value='wen';await query.events.input({isComposing:true});
+  reads[0].reject(Error('unavailable'));await new Promise(setImmediate);
+  press('F5');await new Promise(setImmediate);
+  assert.equal(query.value,'wen');
+  assert.equal(reads.length,1);
+  assert.equal(scans.length,0);
+  query.value='文';await query.events.compositionend({data:'文'});
+  assert.deepEqual(scans,[[owner,'文']]);
+});
+
 test('workspace jumps reveal the hit unless focus already moved to a different control',async()=>{
   for(const moved of [false,true]){
     const {get,blocks,hit,reads,focused}=loadingCommandSearch();

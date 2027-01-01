@@ -1411,7 +1411,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       // The first keystrokes belong to the query even while the cards load.
       // Reopening can join an existing read after Escape retired the search.
       search.setAvailable(true);
-      if(request||bookmarkOperation)search.invalidateForRefresh();
+      if(request||bookmarkOperation){
+        const pending=search.invalidateForRefresh();
+        if(request)request.search=pending;
+      }
       document.querySelector('#command-block-query').focus();
     }
     pendingCommandAction={action,attachment,detail,focus:document.activeElement};
@@ -2039,7 +2042,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     refresh.disabled=true;
     let loaded=false;
     updateRecordControls();
-    search.invalidateForRefresh();
+    reading.search=search.invalidateForRefresh();
     try{
       const previous=action?[]:navigationRows.map(row=>row.record);
       const known=previous.length?previous.map(({sequence,revision})=>({sequence,revision})):undefined;
@@ -2134,7 +2137,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
           void search.refresh();
           finishCommandAction();
         }else{
-          search.suspend();
+          // The normal command status is hidden in Search. Keep the draft
+          // and preedit intact, and report only this read's failure.
+          if(commandSearchOpen&&tools.open)search.refreshFailed(reading.search,'Load failed. Press F5 to retry.');
+          else search.suspend();
           pendingCommandAction=null;
         }
         refreshChat();

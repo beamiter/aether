@@ -345,6 +345,19 @@ test('edited, unfocused, invalid and replaced queries cannot apply delayed navig
  }
 });
 
+test('late card failures cannot replace a newer refresh notice or a completed search',async()=>{
+ const f=fixture();
+ const first=f.controller.invalidateForRefresh();
+ const second=f.controller.invalidateForRefresh();
+ f.controller.refreshFailed(first,'old failure');
+ assert.match(f.status.textContent,/Refreshing/);
+ await f.controller.refresh();
+ const current=f.status.textContent;
+ f.controller.refreshFailed(second,'obsolete failure');
+ assert.equal(f.status.textContent,current);
+ assert.equal(f.results.children.length,2);
+});
+
 test('rapid edits after a broad result retire all old actions and only scan the latest query',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  let now=0;
