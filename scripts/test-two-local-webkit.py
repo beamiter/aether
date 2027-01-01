@@ -2773,15 +2773,24 @@ def exercise_command_blocks(driver, owned, output_review=False, *, read_clipboar
     def wait_for_block_split(active, side):
         # The layout changes before the passive stream has painted. Wait for
         # both tabs to be usable and the opposite canvas to be on screen.
+        observed = {}
+
         def ready():
             view = state()
             ordered = (view["peer_x"] < view["active_x"] if side == "right"
                        else view["active_x"] < view["peer_x"])
-            return (view["current_tab"] == active and view["writable"] and view["split_enabled"]
-                    and view["available_tabs"] == [jsh_tab, plain_tab]
-                    and view["split"] == side and ordered and view["peer_geometry"])
+            observed.update(active=view["current_tab"] == active, writable=view["writable"],
+                            enabled=view["split_enabled"], tabs=view["available_tabs"] == [jsh_tab, plain_tab],
+                            layout=view["split"] == side, ordered=ordered, painted=bool(view["peer_geometry"]))
+            return all(observed.values())
 
-        wait_for(ready, f"command blocks did not retain the writable {side} pane and its live peer")
+        try:
+            wait_for(ready, f"command blocks did not retain the writable {side} pane and its live peer")
+        except AssertionError:
+            # Report only the failed preconditions, never a terminal snapshot.
+            missing = [key for key, value in observed.items() if not value]
+            print(json.dumps({"case": "AETHER.COMMAND_BLOCK.SPLIT", "side": side, "missing": missing}), flush=True)
+            raise
 
     driver.click("#split-local", trace_hit=True)
     wait_for_block_split(plain_tab, "right")
