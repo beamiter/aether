@@ -6885,6 +6885,50 @@ async function workspaceNavigation(options={}){
  return {h,press,palette,switches,refuseOnce(){refuse=true;}};
 }
 
+test('toolbar Close and Pin cannot follow a pointer press into a different tab',async()=>{
+ for(const [control,action] of [['#terminal-close-tab','#workspace-group-close'],['#quick-pin','#workspace-group-pin']]){
+  const {h,press}=await workspaceNavigation();
+  await h.click('#new-local-tab');
+  const button=h.el(control);
+  let clicks=0;
+  h.el(action).click=()=>{clicks++;};
+  const down=()=>button.handlers.pointerdown();
+  const release=()=>button.handlers.click({detail:1});
+  down();
+  await press('PageDown','PageDown',{ctrlKey:true});
+  release();
+  assert.equal(clicks,0);
+  const switching=h.click('#new-local-tab');
+  assert.equal(button.disabled,true);
+  down();
+  await switching;
+  assert.equal(button.disabled,false);
+  release();
+  assert.equal(clicks,0);
+  down();release();
+  assert.equal(clicks,1);
+  down();button.handlers.pointercancel();
+  button.handlers.click({detail:0});
+  assert.equal(clicks,2,'keyboard activation still acts on the current tab');
+ }
+});
+
+test('toolbar Close also checks the panes in the active tab before opening a review',async()=>{
+ const {h}=await workspaceNavigation();
+ await h.click('#new-local-tab');
+ const close=h.el('#terminal-close-tab');
+ let closes=0;
+ h.el('#workspace-group-close').click=()=>{closes++;};
+ close.handlers.pointerdown();
+ await h.click('#split-local');
+ assert.equal(h.el('#workspace-group-tab-list').options.length,1);
+ close.handlers.click({detail:1});
+ assert.equal(closes,0);
+ close.handlers.pointerdown();
+ close.handlers.click({detail:1});
+ assert.equal(closes,1);
+});
+
 test('a split receipt preserves a new search target on both success and refusal',async()=>{
  for(const refuse of [false,true]){
   const {h,refuseOnce,switches}=await workspaceNavigation();

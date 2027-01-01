@@ -5279,8 +5279,26 @@ function renderWorkspaceGroupActions(){
   quickCloseTab.disabled=!canCloseWorkspaceGroup('active');
   document.querySelector('#workspace-group-close-marked').disabled=!canCloseWorkspaceGroup('marked');
 }
-quickPin.addEventListener('click',()=>document.querySelector('#workspace-group-pin').click());
-quickCloseTab.addEventListener('click',()=>document.querySelector('#workspace-group-close').click());
+// The same toolbar buttons survive tab switches. A pointerup can activate a
+// re-enabled button even when the press began during a switch.
+for(const [control,action] of [[quickPin,'#workspace-group-pin'],[quickCloseTab,'#workspace-group-close']]){
+  let press=null;
+  control.addEventListener('pointerdown',()=>{
+    press=control.disabled?null:{
+      owner,epoch,viewId:activeSshView,group:displayedPaneGroup,pinned:quickPin.getAttribute('aria-pressed'),
+      workspace:control===quickCloseTab?workspaceCloseSelection('active'):null,
+    };
+  });
+  control.addEventListener('pointercancel',()=>{press=null;});
+  control.addEventListener('click',event=>{
+    if(event?.detail){
+      const target=press;press=null;
+      if(!target||target.group!==displayedPaneGroup||target.pinned!==quickPin.getAttribute('aria-pressed')||
+          control===quickCloseTab&&!target.workspace||!closeReviewCurrent(target))return;
+    }
+    if(!control.disabled)document.querySelector(action).click();
+  });
+}
 let startupSettings;
 let tabPreference=readPreference('aether.new-tab-view');
 function changeDefault(value,tabMode=tabPreference) {
