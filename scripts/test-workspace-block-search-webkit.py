@@ -89,6 +89,14 @@ def exercise(driver, owned, args):
         driver.execute("document.getElementById('ime-input').focus()")
         chord("f")
         wait(lambda: (s := state())["open"] and s["rows"] == 10 and not s["busy"], "cross-pane results")
+        # WebDriver can pause longer than the debounce between letters.
+        # Count reads for one final edit and its three navigation keys.
+        driver.type(query, "crossneedle")
+        wait(lambda: driver.execute("""
+            const list = document.getElementById('workspace-block-results');
+            return list.getAttribute('aria-busy') === 'false' && list.childElementCount === 10 &&
+                list.querySelector('mark')?.textContent === 'crossneedle';
+        """), "settled workspace search prefix")
         driver.execute("""
             const raw = window.fetch, list = document.getElementById('workspace-block-results');
             window.probe = {hold:false, reads:0, steps:[]};
@@ -108,7 +116,7 @@ def exercise(driver, owned, args):
                 p.steps.push((event.ctrlKey ? 'Ctrl+' : '') + event.key);
             }, true);
         """)
-        driver.type(query, "crossneedle-\ue015\ue015\ue015")
+        driver.type(query, "-\ue015\ue015\ue015")
         check("typed", ["ArrowDown"] * 3, 10, 4, "1 / 2", pending=False)
         refresh()
         chord("Down")
