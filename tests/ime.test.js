@@ -313,3 +313,43 @@ test('Vim queues a confirmed candidate or literal pinyin before focus changes an
  while(frames.length)frames.shift()();
  assert.deepEqual(sent,['你','ni','ni','ni'],'a matching spelling with uninterrupted focus is still accepted');
 });
+
+test('browser pastes wait for the same composition as the next key or IME session',()=>{
+ const field={value:'',addEventListener(name,fn){this[name]=fn;}};
+ const callbacks=[],writes=[];
+ let owner=1,focused=true;
+ const ime=installIme(field,{getEpoch:()=>owner,compositionFocused:()=>focused,
+   commit:value=>writes.push(value),afterEnd:fn=>callbacks.push(fn)});
+ const turn=()=>callbacks.splice(0).forEach(fn=>fn());
+ function pending(){
+   field.compositionstart();
+   field.compositionupdate({data:'你'});
+   field.compositionend({data:'你'});
+   ime.afterPendingCommit(()=>writes.push('貼'));
+   ime.afterPendingCommit(()=>writes.push('📎'));
+   field.input({inputType:'insertText',data:'你'});
+   turn();
+   assert.deepEqual(writes,[]);
+ }
+ for(const action of ['frame','key','composition']){
+   pending();
+   if(action==='frame')turn();
+   if(action==='key')field.keydown({key:'a'});
+   if(action==='composition'){field.compositionstart();field.compositionend({data:''});}
+   assert.deepEqual(writes,['你','貼','📎']);
+   turn();
+   writes.length=0;
+ }
+ for(const cancel of [field.blur,ime.cancelPreedit,()=>{owner++;},()=>{focused=false;}]){
+   pending();
+   cancel();
+   turn();
+   focused=true;
+   field.compositionstart();
+   field.compositionend({data:'下'});
+   ime.afterPendingCommit(()=>writes.push('次'));
+   turn();
+   assert.deepEqual(writes,['下','次']);
+   writes.length=0;
+ }
+});

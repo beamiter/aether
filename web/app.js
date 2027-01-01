@@ -1796,7 +1796,7 @@ const pasteReview=installPasteReview({
   summary:document.querySelector('#paste-summary'),warning:document.querySelector('#paste-warning'),
   lineOnly:document.querySelector('#paste-line-only'),confirm:document.querySelector('#paste-confirm'),
   cancel:document.querySelector('#paste-cancel'),getEpoch:inputOwner,holdKey,
-  send:(text,attachment)=>{if(attachment===owner)enqueueLogical('paste_shell',{text});},
+  send:(text,attachment)=>ime.afterPendingCommit(()=>{if(attachment===owner)enqueueLogical('paste_shell',{text});}),
   onError:message=>{status.textContent=message;},
 });
 const historyProjection=attachment=>attachment.session===sshSession?attachment===sshHistoryOwner:typeof Channel==='function';
@@ -4488,7 +4488,7 @@ function paste(event){
   event.preventDefault();const text=event.clipboardData?.getData('text/plain')||'';
   if(!text&&clipboardHasImage(event.clipboardData)){
     pasteReview.reset();
-    enqueuePasteShortcut();
+    ime.afterPendingCommit(enqueuePasteShortcut);
     return;
   }
   pasteReview.offer(text,event.currentTarget);

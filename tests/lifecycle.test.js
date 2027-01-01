@@ -9055,3 +9055,59 @@ test('activating or dismissing the Paste menu never replays its held key into th
   assert.deepEqual(sent,[...expected,key],'a fresh key after release belongs to the terminal');
  }
 });
+
+test('DOM paste after compositionend preserves order, validation and focus cancellation',async()=>{
+ const seen=[],frames=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='text_shell'||name==='paste_shell')seen.push([name,args.text]);
+  if(name==='key_event_shell'){seen.push([name,args.event.name]);return false;}
+ },undefined,undefined,undefined,{},undefined,{requestAnimationFrame:fn=>frames.push(fn)});
+ await h.click('#open');
+ h.focus('#ime-input');
+ const field=h.el('#ime-input'),review=h.el('#paste-review');
+ const turn=async()=>{frames.splice(0).forEach(fn=>fn());await tick();};
+ const compose=(value='ni')=>{
+  field.handlers.compositionstart();
+  field.handlers.compositionupdate({data:value});
+  field.handlers.compositionend({data:'你'});
+  field.handlers.input({inputType:'insertText',data:'你'});
+ };
+ const paste=(text,image=false)=>field.handlers.paste({currentTarget:field,preventDefault(){},
+  clipboardData:{getData:()=>text,types:image?['image/png']:[]}});
+ compose();
+ paste('好');paste('🌙');
+ await tick();
+ assert.deepEqual(seen,[]);
+ field.handlers.input({inputType:'insertText',data:'!'});
+ await turn();
+ assert.deepEqual(seen.splice(0),[['text_shell','你'],['paste_shell','好'],['paste_shell','🌙'],['text_shell','!']]);
+ compose('你');
+ paste('',true);
+ await turn();
+ assert.deepEqual(seen,[]);
+ await turn();
+ assert.deepEqual(seen.splice(0),[['text_shell','你'],['key_event_shell','v']]);
+ compose();
+ paste('撤销');
+ h.windowFocus(false);h.windowFocus(true);
+ await turn();
+ assert.deepEqual(seen,[]);
+ compose();
+ paste('第一行\n第二行');
+ assert.equal(review.hidden,false);
+ await turn();
+ assert.deepEqual(seen.splice(0),[['text_shell','你']]);
+ h.el('#paste-cancel').handlers.click();
+ compose();
+ paste('一\n二');
+ await turn();
+ h.el('#paste-confirm').handlers.click();
+ await tick();
+ assert.deepEqual(seen.splice(0),[['text_shell','你'],['paste_shell','一\n二']]);
+ compose();
+ paste('\x1b');
+ assert.match(h.el('#status').textContent,/unsupported control/);
+ await turn();
+ assert.deepEqual(seen,[['text_shell','你']]);
+});

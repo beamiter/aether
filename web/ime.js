@@ -6,11 +6,20 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
  let unconfirmed='';
  const showPreedit=text=>{unconfirmed=text;preedit(text);};
  const clear=()=>{if(element.value)element.value='';};
- const flush=()=>{
-   const completed=pending;pending=null;
-   if(completed&&completed.epoch===getEpoch()&&canCommit()&&compositionFocused())commit(completed.text,completed.epoch);
+ // A browser paste without keydown can follow compositionend before its
+ // focus check. Keep already validated deliveries behind that same commit.
+ let pastes=null;
+ const afterPendingCommit=deliver=>{
+   if(!pending)return deliver();
+   (pastes??=[]).push(deliver);
  };
- const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=null;composeKey=plainKey=null;clear();showPreedit('');};
+ const flush=()=>{
+   const completed=pending,queued=pastes;pending=pastes=null;
+   if(!completed||completed.epoch!==getEpoch()||!canCommit()||!compositionFocused())return;
+   commit(completed.text,completed.epoch);
+   queued?.forEach(deliver=>deliver());
+ };
+ const reset=()=>{retiredComposition=retiredComposition||active||pending!==null||duplicate!==null;active=false;owner=null;duplicate=null;discard=true;pending=pastes=null;composeKey=plainKey=null;clear();showPreedit('');};
  // A browser may restore focus to the same acknowledged lease after using a
  // control outside the typing channel. Preserve any retired composition guard.
  const armLease=epoch=>{
@@ -115,6 +124,6 @@ export function installIme(element,{getEpoch,commit,typed=commit,onCompose=()=>{
  });
  element.addEventListener('blur',reset);
  const cancelPreedit=()=>{if(active||pending?.echoed)reset();};
- return {reset,cancelPreedit,beginLease,resumeLeaseFocus,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
+ return {reset,cancelPreedit,afterPendingCommit,beginLease,resumeLeaseFocus,isComposing:()=>active,compositionOwner:()=>active?owner:null,isSettled:()=>!active&&pending===null};
 }
 
