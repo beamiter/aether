@@ -1261,6 +1261,7 @@ impl LocalSessions {
                 continue;
             };
             let history_cursor = job.history_cursor();
+            let wants_codex = job.wants_codex();
             let bridge = &mut owned.bridge;
             let Ok(owner) = bridge.attachment(owned.target.epoch) else {
                 job.reject(Reply::Gone);
@@ -1283,7 +1284,15 @@ impl LocalSessions {
                             if history.is_none() {
                                 return Reply::Busy;
                             }
-                            Reply::hosted_with_history(frame, history)
+                            let reply = Reply::hosted_with_history(frame, history);
+                            match history {
+                                Some(t) if wants_codex => reply.for_hosted_codex(t, || {
+                                    bridge.matches_live_child(|pid| {
+                                        crate::codex_preview::foreground_codex(pid).is_some()
+                                    })
+                                }),
+                                _ => reply,
+                            }
                         })
                         .unwrap_or(Reply::Busy);
                 };
@@ -1298,7 +1307,7 @@ impl LocalSessions {
                 if alternate != write.alternate {
                     return Reply::Gone;
                 }
-                let codex = write.input.is_submission()
+                let codex = (write.input.is_submission() || write.input.is_codex_action())
                     && bridge.matches_live_child(|pid| {
                         crate::codex_preview::foreground_codex(pid).is_some()
                     });
