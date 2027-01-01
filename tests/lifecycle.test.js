@@ -5330,13 +5330,17 @@ test('a Send line receipt restores an idle form but keeps later focus and panel 
   input.focus=()=>focused.push('form');
   h.el('#ime-input').focus=()=>focused.push('terminal');
   h.focus('#input');input.value='echo test';
+  const closeTab=h.el('#terminal-close-tab');
+  assert.equal(closeTab.disabled,false);
   const submitting=h.submit();await tick();
   assert.equal(input.disabled,true);
+  assert.equal(closeTab.disabled,true,'the line belongs to this tab until its receipt');
   h.focus(target[0]==='#'?target:'body');
   if(target==='blur')h.windowFocus(false);
   if(target==='closed')panel.open=false;
   receipt.resolve(written[0].length);await submitting;
   assert.deepEqual(focused,['body','#input','#send'].includes(target)?['form']:[],target);
+  assert.equal(closeTab.disabled,false);
   assert.equal(input.value,'');
   assert.equal(input.disabled,false);
   assert.equal(panel.open,target!=='closed');

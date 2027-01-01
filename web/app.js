@@ -3674,7 +3674,8 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   const enter=localShellKinds.get(owner?.session)==='jsh'?'\r':'\n';
   const bytes=new TextEncoder().encode(input.value+enter);if(bytes.length>4096){status.textContent='Input exceeds 4096-byte bound';return;}
   paneIntent.cancel();
-  send.disabled=true;input.disabled=true;const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
+  send.disabled=input.disabled=quickCloseTab.disabled=true;
+  const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
   const clipboardSubmission={attachment,queue};clipboardCommand=clipboardSubmission;
   try{await queue.chain;if(!ownsInput(attachment,queue))return;if(queue.locked)throw new Error('input unavailable');for(let attempts=0;at<bytes.length&&attempts<128;attempts++){
     if(!ownsInput(attachment,queue))return;
