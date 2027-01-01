@@ -33,6 +33,7 @@ import {dividerOffsetCss,dividerShare,splitShareAriaText} from '../web/split-div
 import {decodeWorkspaceTree,encodeWorkspaceTree} from '../web/workspace-persistence.js';
 import {installPasteReview} from '../web/paste.js';
 import {installTerminalFocus} from '../web/terminal-focus.js';
+import {installOrganism} from '../web/organism.js';
 import {installToolPanelFocus} from '../web/tool-panel-focus.js';
 import {installTerminalMouse} from '../web/terminal-mouse.js';
 import {installTerminalSelection,visibleCellText,wrappedCopyEnd} from '../web/terminal-selection.js';
@@ -8020,6 +8021,71 @@ test('an authorized native close receipt retires its exact view even after visib
   assert.equal(readLocalShellLayout(storage),null);
   assert.equal(readMixedWorkspaceLayout(storage),null);
  }
+});
+
+test('Send line output before acknowledgment keeps the ASCII companion until the actual owner becomes unavailable',async()=>{
+ const owner={session:'a'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const observations=[],close=deferred();
+ let receive,companion,focused=true,write=deferred(),sequence=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+  if(name==='write_shell')return write.promise;
+  if(name==='close_shell')return close.promise;
+  if(name==='organism_event'&&args.request.action==='observe'){
+   observations.push(args.request.owner);
+   return args.request.owner?{motion:'Static',expanded:false,pose:'(o.o)',label:'Idle',explanation:'Ready'}:null;
+  }
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{
+  installOrganism(document,options){
+   const surface=Object.assign(Object.create(document),{
+    querySelector:selector=>selector.startsWith('dialog[')?null:document.querySelector(selector),
+    hasFocus:()=>focused,getSelection:()=>({isCollapsed:true}),
+   });
+   return companion=installOrganism(surface,options);
+  },
+ });
+ const deliver=async(extra={})=>{
+  const revision=String(++sequence);
+  await receive({owner,kind:'update',sequence:revision,frame:channelSnapshot({...raw,session:owner.session,revision}),
+   status:{...channelHealth(1),...extra}});
+  await tick();
+ };
+ await h.click('#open');
+ await deliver();
+ const compact=h.el('#organism-compact'),input=h.el('#input');
+ compact.hidden=h.el('#organism-full').hidden=h.el('#block-region-controls').hidden=h.el('#paste-review').hidden=true;
+ companion.configure({enabled:true,expanded:false,care:false});await tick();
+ assert.equal(compact.hidden,false);
+ input.value='x';const submit=h.submit();await tick();
+ assert.equal(input.disabled,true);
+ await deliver();
+ assert.equal(compact.hidden,false);
+ write.resolve(2);await submit;await tick();
+ assert.equal(compact.hidden,false);
+ assert.ok(!observations.includes(null));
+
+ write=deferred();input.value='y';const next=h.submit();await tick();
+ focused=false;h.windowFocus(false);await tick();
+ assert.equal(compact.hidden,true);
+ focused=true;h.windowFocus(true);await tick();
+ assert.equal(compact.hidden,false);
+ h.visibility(true);await tick();assert.equal(compact.hidden,true);
+ h.visibility(false);await tick();assert.equal(compact.hidden,false);
+ await h.click('#workspace-group-private-title');await deliver();
+ assert.equal(compact.hidden,true);
+ await h.click('#workspace-group-private-title');await deliver();
+ assert.equal(compact.hidden,false);
+ const closing=h.click('#close');await deliver();
+ assert.equal(compact.hidden,true);
+ close.reject(Error('close failed'));await closing;await deliver();
+ assert.equal(compact.hidden,false);
+ write.reject(Error('input failed'));await next;await tick();
+ assert.equal(input.disabled,true);
+ assert.equal(compact.hidden,true);
+ assert.equal(observations.at(-1),null);
 });
 
 test('clipboard consent survives a pending line acknowledgment and revokes on writer failure',async()=>{

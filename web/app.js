@@ -3690,9 +3690,9 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   const bytes=new TextEncoder().encode(input.value+enter);if(bytes.length>4096){status.textContent='Input exceeds 4096-byte bound';return;}
   noteInputDuringClose();
   paneIntent.cancel();
-  send.disabled=input.disabled=quickCloseTab.disabled=true;
   const current=epoch,attachment=owner,queue=keyQueue;let at=0;let failed=false;
-  const clipboardSubmission={attachment,queue};clipboardCommand=clipboardSubmission;
+  const submission={attachment,queue};lineSubmission=submission;
+  send.disabled=input.disabled=quickCloseTab.disabled=true;
   try{await queue.chain;if(!ownsInput(attachment,queue))return;if(queue.locked)throw new Error('input unavailable');for(let attempts=0;at<bytes.length&&attempts<128;attempts++){
     if(!ownsInput(attachment,queue))return;
     if(queue.locked)throw new Error('input became unavailable');
@@ -3705,7 +3705,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
     if(n===0)await new Promise(resolve=>setTimeout(resolve,10));
   }if(at!==bytes.length)throw new Error('write blocked; do not resend automatically');restoreCommandDraft(null);if(attachment.session!==sshSession)localDrafts.delete(attachment.session);}
   catch(e){failed=true;if(ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;status.textContent=`${at} bytes accepted: ${String(e?.message??e)}. Input locked; close/reopen before retrying.`;}}
- finally{if(clipboardCommand===clipboardSubmission)clipboardCommand=null;if(ownsInput(attachment,queue)){
+ finally{if(lineSubmission===submission)lineSubmission=null;if(ownsInput(attachment,queue)){
    if(!failed&&!queue.locked){
      send.disabled=false;input.disabled=false;
      // WebKit can move focus to body while the form is disabled. A later
@@ -3718,6 +3718,7 @@ document.querySelector('#command').addEventListener('submit',async event=>{
      }
      terminalFocus.refresh();
    }
+   organism?.updateOwner();
    renderSshTabs();
    renderWorkspaceGroupActions();
    updateShellAgent();
@@ -4171,7 +4172,13 @@ document.querySelector('#reveal-cursor').addEventListener('click',()=>{
 
 
 // Browser supplies logical events only; Rust chooses all terminal wire sequences.
-let clipboardCommand=null;
+let lineSubmission=null;
+function writableOrSending(){
+  // Output can precede the Send line receipt. The disabled form prevents
+  // a second submit while this exact writer still owns the terminal.
+  return !keyQueue.locked&&(!input.disabled||
+    (!!lineSubmission&&ownsInput(lineSubmission.attachment,lineSubmission.queue)));
+}
 const terminalFocus = installTerminalFocus({
   document, window: globalThis,
   getOwner: focusOwner,
@@ -5820,7 +5827,7 @@ async function activateEvaConversationPane({session,epoch}) {
 }
 function companionOwner(){
   const active=localView();
-  return active&&!startupSettings?.safeMode&&!terminalPanel.hidden&&!pendingTerminalClose&&!input.disabled&&
+  return active&&!startupSettings?.safeMode&&!terminalPanel.hidden&&!pendingTerminalClose&&writableOrSending()&&
     !remoteShellTabs.has(active.epoch)&&!privatePane(active.epoch)&&mouseView?.owner!==active&&
     visibleLiveFrame()?.screen==='primary'&&terminalChat.currentSurface()!=='fullscreen'?active:null;
 }
@@ -5830,7 +5837,7 @@ const eva=installEvaWorkCard(document,{
   invoke,Channel,getSelection:evaSelection,openTaskDraft:openEvaTaskComposer,openTaskAttention:openEvaTaskAttention,
   activateConversationPane:activateEvaConversationPane,
   terminalPaper:()=>workbench.setWallpaperPalette?.terminalPaper?.(),
-  terminalFrame:()=>companionOwner()&&!changingTab&&!inlineHistory.active()&&!companionInputBusy()&&
+  terminalFrame:()=>!input.disabled&&companionOwner()&&!changingTab&&!inlineHistory.active()&&!companionInputBusy()&&
     document.querySelector('#terminal-paste-menu').hidden?visibleLiveFrame():null,
   onReviewAvailability:()=>blocks.refreshFailureControls(),
   readSendMode:()=>readPreference('aether.eva-send-mode'),
@@ -6620,9 +6627,7 @@ installTerminalNotifications(document, invoke);
 const sshClipboardView=()=>owner&&owner.session===sshSession?activeSshView:null;
 terminalClipboard=installTerminalClipboard(document,{invoke,
   getOwner:()=>sshClipboardView()?owner:remoteShellTabs.has(epoch)?null:localView(),getSshView:sshClipboardView,
-  canWrite:()=>!terminalPanel.hidden&&!changingTab&&!recovery&&!switchingSshView&&
-    !keyQueue.locked&&(!input.disabled||
-      (clipboardCommand?.attachment===owner&&clipboardCommand.queue===keyQueue)),
+  canWrite:()=>!terminalPanel.hidden&&!changingTab&&!recovery&&!switchingSshView&&writableOrSending(),
 });
 if(invoke)terminalFiles=installSshFiles(document,invoke,{canLaunchFolder:()=>sshSession===null&&!remoteShellTabs.has(epoch),getTerminal:()=>{
   if(terminalPanel.hidden||switchingSshView||changingTab||recovery||restoringLocalLayout)return null;
