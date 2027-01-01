@@ -1198,7 +1198,7 @@ test('clear retires the selected cards, undo merges newer rows, and late mutatio
   assert.deepEqual(calls,[[owner,'clear'],[owner,'undo-clear'],[owner,'clear']]);
 });
 
-function loadingCommandSearch(){
+function loadingCommandSearch(options={}){
   const {get,document,focused}=commandBlockDom(),reads=[],scans=[];
   Object.defineProperty(document,'activeElement',{get:focused});
   const query=get('#command-block-query'),form=get('#command-block-search');
@@ -1216,10 +1216,11 @@ function loadingCommandSearch(){
       return {hits:[hit],scanIncomplete:false};
     },
     returnToTerminal:()=>terminal.focus(),
+    ...options,
   });
   const press=key=>get('#command-block-panel').events.keydown({key,target:query,preventDefault(){}});
   terminal.focus();blocks.updateOwner();
-  return {get,focused,blocks,query,form,matches,terminal,hit,press,reads,scans,
+  return {get,document,focused,blocks,query,form,matches,terminal,hit,press,reads,scans,
     changeOwner(next){active=next;blocks.updateOwner();}};
 }
 
@@ -1289,6 +1290,65 @@ test('workspace jumps reveal the hit unless focus already moved to a different c
     reads[1].resolve(snapshot);await new Promise(setImmediate);
     assert.equal(focused(),moved?field:output);
     assert.deepEqual(output.selection,moved?undefined:[0,1]);
+  }
+});
+
+test('delayed navigation respects Find, Escape and a newer click but survives a rebuilt card',async()=>{
+  for(const target of ['same','rebuilt','history-find-query','ime-input','other-card']){
+    const {get,document,focused,blocks,reads}=loadingCommandSearch();
+    document.body=get('body');
+    blocks.setChatPresentation(true,true,'4','block');
+    const initial=get('#prior-card');initial.focus();
+    blocks.navigateCommandBlocks('previous');
+    if(target==='rebuilt'){initial.isConnected=false;document.body.focus();}
+    else if(target!=='same')get('#'+target).focus();
+    reads[0].resolve(snapshot);await new Promise(setImmediate);
+    const summary=get('#command-block-list').children[0].querySelector('summary');
+    assert.equal(focused(),target==='same'||target==='rebuilt'?summary:get('#'+target),target);
+  }
+});
+
+test('late comparison and record pickers leave focus in Find without cancelling a selected export',async()=>{
+  const rows=[7,6].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64)}));
+  for(const action of ['compare','markdown','json','expand','collapse','export']){
+    const exports=[];
+    const {get,focused,blocks,reads}=loadingCommandSearch({
+      compare:async()=>assert.fail('no comparison was selected'),
+      exportRecords:async(target,records,format)=>{
+        exports.push([target,records.length,format]);return {count:records.length,path:'output.md'};
+      },
+    });
+    blocks.setChatPresentation(true,true,'7','block');
+    reads[0].resolve({...snapshot,blocks:rows});await new Promise(setImmediate);
+    if(action==='export'){
+      const box=get('#command-record-export-options').children[0].children[0];
+      box.checked=true;box.events.change();
+    }
+    blocks.openFromCommand(action==='export'?'markdown':action);
+    const field=get('#history-find-query');field.focus();
+    reads[1].resolve({...snapshot,blocks:rows});await new Promise(setImmediate);
+    assert.equal(focused(),field,action);
+    assert.deepEqual(exports,action==='export'?[[owner,1,'markdown']]:[],action);
+  }
+});
+
+test('a finished comparison is retained but only focuses its diff if the reader stayed',async()=>{
+  const rows=[7,6].map(n=>({...block,sequence:String(n),revision:String(n).repeat(64)}));
+  for(const moved of [false,true]){
+    let finish;
+    const {get,focused,blocks,reads}=loadingCommandSearch({compare:()=>new Promise(resolve=>{finish=resolve;})});
+    blocks.setChatPresentation(true,true,'7','unified');
+    reads[0].resolve({...snapshot,blocks:rows});await new Promise(setImmediate);
+    get('#command-block-previous').click();
+    const comparing=blocks.openFromCommand('compare');
+    const field=get('#history-find-query');
+    if(moved)field.focus();
+    const reviewId='87dea754-7433-48a5-9c44-bcaf5137a207';
+    finish({owner,reviewId,complete:true,summary:'identical',comparison:'文'});
+    await comparing;
+    assert.equal(get('#command-review').dataset.reviewId,reviewId);
+    assert.equal(focused(),moved?field:get('#command-review-diff'));
+    assert.equal(get('#command-block-tools').dataset.comparison,moved?undefined:'true');
   }
 });
 

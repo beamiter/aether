@@ -448,17 +448,29 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     return next.previous===target.previous&&next.records?.every((record,i)=>sameRecord(record,target.records[i]));
   }
 
-  async function comparePair(){
+  function mayFocusAfterRead(focus){
+    // Refreshing the list can remove a focused card and leave focus on the
+    // body. Moving to another control, e.g. Find, abandons the pending jump.
+    const active=document.activeElement;
+    return document.hasFocus?.()!==false&&
+      (active===focus||active===document.body&&focus?.isConnected===false);
+  }
+
+  async function comparePair(activate=true){
     if(!compare||!canBrowseBlocks()||reviewOperation)return;
     const target=resolveComparison();
     if(!target.records){feedback(target.reason);return;}
     const [before,after]=target.records;
-    commandSearchOpen=false;delete tools.dataset.search;
-    tools.open=true;
+    if(activate){
+      commandSearchOpen=false;delete tools.dataset.search;
+      tools.open=true;
+    }
     beforeSelect.value=before.revision;afterSelect.value=after.revision;
     reviewControls();
-    const review=await freezeSelection(null,target);
-    if(review&&review===frozen&&tools.open){
+    // Starting the request disables the Compare button and may blur it.
+    const pending=freezeSelection(null,target),focus=document.activeElement;
+    const review=await pending;
+    if(review&&review===frozen&&tools.open&&activate&&mayFocusAfterRead(focus)){
       tools.dataset.comparison='true';
       tools.scrollTop=0;reviewDiff.focus({preventScroll:true});
     }
@@ -1411,10 +1423,10 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     pendingCommandAction=null;
     if(!pending||getOwner()!==pending.attachment||controls.hidden||panel.hidden)return;
     const {action}=pending;
+    const activate=mayFocusAfterRead(pending.focus);
     if(action==='reveal'){
       const {hit,current}=pending.detail;
-      // The reader may already be typing in a different search or dialog.
-      if(!current()||document.activeElement!==pending.focus)return;
+      if(!current()||!activate)return;
       const card=searchCard(hit.record);
       if(card){
         if(card.hidden)setFilter('all');
@@ -1423,26 +1435,26 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
       }
       feedback('This match is no longer retained. Search the workspace again.');
     }else if(action==='navigate'){
-      runNavigation(pending.detail);
+      if(activate)runNavigation(pending.detail);
     }else if(action==='clear'||action==='undo-clear'){
       const control=action==='clear'?clearBlocks:undoClear;
       if(!control.disabled)return refreshList(action);
       status.textContent=action==='clear'?'There are no completed blocks to clear.':'There is no previous clear to undo.';
     }else if(action==='compare'){
-      if(selectedRecords.size||currentCommandBlock())return comparePair();
-      if(!reviewForm.hidden)beforeSelect.focus();
-      else feedback('At least two commands with retained text are needed for comparison.');
+      if(selectedRecords.size||currentCommandBlock())return comparePair(activate);
+      if(reviewForm.hidden)feedback('At least two commands with retained text are needed for comparison.');
+      else if(activate)beforeSelect.focus();
     }else if(action==='collapse'||action==='expand'){
       if(recordsPanel.hidden)return;
       recordsPanel.open=true;
       if(selectedRecords.size)return foldSelected(action==='expand');
       recordsStatus.textContent='Select retained command records before changing output.';
-      recordFilter.focusResult();
+      if(activate)recordFilter.focusResult();
     }else if(action==='markdown'||action==='json'){
       if(recordsPanel.hidden)return;
       recordsPanel.open=true;
       if(!recordsMarkdown.disabled)return saveRecords(action);
-      recordFilter.focusResult();
+      if(activate)recordFilter.focusResult();
     }
   }
 
@@ -2234,7 +2246,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     event.preventDefault();
     if(!event.repeat)askClear(true);
   });
-  quickCompare.addEventListener('click',comparePair);
+  quickCompare.addEventListener('click',()=>comparePair());
   options.addEventListener('click',()=>{
     tools.open=!!tools.dataset.search||!tools.open;
     delete tools.dataset.search;
