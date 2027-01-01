@@ -70,11 +70,9 @@ export function installPaneGit(document, {invoke, getOwner, getPanes, onActive=(
         if (entry) display(entry, row);
       }
     } catch {
-      // A tab may disappear while its metadata is being probed.
-      if (!disposed && requestVersion === viewVersion && owner === getOwner()) {
-        onActive(owner,null);
-        for (const entry of labels.values()) display(entry, null);
-      }
+      // A failed probe gives no new directory. Clearing a still-current
+      // row can close the Git dialog and route the next key to the shell.
+      if (!disposed && requestVersion === viewVersion) retire(getOwner(), getPanes());
     } finally {
       busy = false;
       if (again) void refresh();

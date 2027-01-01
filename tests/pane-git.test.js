@@ -7,7 +7,7 @@ function harness() {
   let current = owner;
   let panes = [{id: 'active-pane', epoch: 1}, {id: 'peer-pane', epoch: 2}];
   let poll;
-  const events = new Map(), labels = new Map(), parents = new Map(), requests = [], writes = [];
+  const events = new Map(), labels = new Map(), parents = new Map(), requests = [], writes = [], updates = [];
   const document = {
     hidden: false,
     getElementById(id) {
@@ -29,14 +29,15 @@ function harness() {
     removeEventListener: name => events.delete(name),
   };
   const stop = installPaneGit(document, {
-    invoke: (name, args) => new Promise(resolve => requests.push({name, args, resolve})),
+    invoke: (name, args) => new Promise((resolve, reject) => requests.push({name, args, resolve, reject})),
+    onActive: (owner, row) => updates.push({owner, row}),
     getOwner: () => current,
     getPanes: () => panes,
     interval: callback => { poll = callback; return 7; },
     cancelInterval: value => assert.equal(value, 7),
   });
   return {
-    owner, writes, labels, requests, stop, poll, setOwner: value => { current = value; },
+    owner, writes, labels, requests, updates, stop, poll, setOwner: value => { current = value; },
     setPanes: value => { panes = value; },
     privacyChanged: () => events.get('aether-tab-privacy-changed')(),
     async answer(rows) {
@@ -72,6 +73,44 @@ test('pane directories poll visible epochs and paint only changed values', async
   assert.deepEqual(h.requests.at(-1).args.epochs, [1]);
   assert.equal(h.labels.get('peer-pane').title, '');
   await h.answer([{...active, dirty: true}]);
+  h.stop();
+});
+
+test('a failed poll keeps the active Git review and labels until a verified update', async () => {
+  const h = harness();
+  await h.answer([active, peer]);
+  h.writes.length = 0;
+  const failed = h.poll();
+  h.requests.at(-1).reject(new Error('interrupted'));
+  await failed;
+  assert.deepEqual(h.updates, [{owner: h.owner, row: active}]);
+  assert.deepEqual(h.writes, []);
+
+  void h.poll();
+  await h.answer([peer]);
+  assert.deepEqual(h.updates.at(-1), {owner: h.owner, row: null});
+  assert.equal(h.labels.get('active-pane').hidden, true);
+  assert.equal(h.labels.get('peer-pane').textContent, '/other');
+  h.stop();
+});
+
+test('a failed poll still retires changed panes and cannot restore private details', async () => {
+  const h = harness();
+  await h.answer([active, peer]);
+  const changed = h.poll();
+  h.setPanes([{id: 'active-pane', epoch: 1}, {id: 'peer-pane', epoch: 3}]);
+  h.requests.at(-1).reject(new Error('pane closed'));
+  await changed;
+  assert.equal(h.labels.get('peer-pane').textContent, '');
+  assert.equal(h.labels.get('active-pane').textContent, '/project  ·  master');
+
+  const stale = h.poll();
+  h.setOwner(null);
+  h.privacyChanged();
+  h.requests.at(-1).reject(new Error('stale'));
+  await stale;
+  assert.equal(h.labels.get('active-pane').title, '');
+  assert.deepEqual(h.updates, [{owner: h.owner, row: active}]);
   h.stop();
 });
 
