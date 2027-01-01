@@ -353,16 +353,24 @@ export function installWorkspaceChat(document,invoke){
         thread.scrollTop+=mark.top-box.top-Math.max(0,(thread.clientHeight-mark.height)/2);
       }
     }
+    updateFindCount();
+  }
+
+  function updateFindCount(){
     findControls();
     findCount.textContent=matches.length?(matchIndex+1)+' / '+matches.length+(limited?'+':''):
       term?'No matches':'';
   }
 
-  function searchPage(selected=0){
-    matches=[];
-    limited=false;
-    matchIndex=0;
-    for(const message of messages){
+  function searchPage(start=0){
+    if(!start){
+      matches=[];
+      limited=false;
+      matchIndex=0;
+    }
+    const keepMatch=matches.length>0;
+    for(let i=start;i<messages.length;i++){
+      const message=messages[i];
       if(message.hit)message.article.classList.remove('chat-match-current');
       const first=matches.length;
       if(term&&!limited){
@@ -373,7 +381,9 @@ export function installWorkspaceChat(document,invoke){
       }
       paint(message,matches[first]??null);
     }
-    showMatch(selected);
+    // Appending results must not scroll the reader back to a previous hit.
+    if(keepMatch)updateFindCount();
+    else showMatch(0);
   }
 
   function commitFind(){
@@ -384,8 +394,9 @@ export function installWorkspaceChat(document,invoke){
     searchPage();
   }
 
-  function renderTurns(turns,selected=0){
-    messages=turns.map(turn=>{
+  function renderTurns(turns,append=false){
+    const start=append?messages.length:0;
+    const added=turns.slice(start).map(turn=>{
       const article=node('article'),heading=node('div'),body=node('pre');
       const message={article,body,text:turn.text,ranges:codeRanges(turn.text)};
       article.className=turn.role==='user'?'chat-user':'chat-assistant';
@@ -399,8 +410,15 @@ export function installWorkspaceChat(document,invoke){
       article.append(heading,body);
       return message;
     });
-    history.replaceChildren(...messages.map(message=>message.article));
-    searchPage(selected);
+    const articles=added.map(message=>message.article);
+    if(start){
+      messages.push(...added);
+      history.append(...articles);
+    }else{
+      messages=added;
+      history.replaceChildren(...articles);
+    }
+    searchPage(start);
   }
 
   async function historyPage(view,before){
@@ -481,7 +499,13 @@ export function installWorkspaceChat(document,invoke){
     if(jobStatus.textContent!==label)jobStatus.textContent=label;
     const userText=live(job)?job.user_text:'',previewText=live(job)?job.preview:'';
     if(prompt.textContent!==userText)prompt.textContent=userText;
-    if(preview.textContent!==previewText)preview.textContent=previewText;
+    const text=preview.firstChild;
+    if(preview.textContent!==previewText){
+      // Appending to the text node leaves an in-progress selection intact.
+      if(text?.nodeType===3 && text===preview.lastChild && previewText.startsWith(text.data)){
+        text.appendData(previewText.slice(text.length));
+      }else preview.textContent=previewText;
+    }
     followTail();
   }
 
@@ -522,10 +546,10 @@ export function installWorkspaceChat(document,invoke){
     view.job=chat.job;
     if(changed&&!view.pages.length){
       view.next=undefined;
-      // A streaming answer can finish while an earlier match is in view.
-      // Keep its ordinal only when the preceding transcript is intact.
-      const appended=matchIndex&&previous&&equalTurns(previous.turns,chat.turns.slice(0,previous.turns.length));
-      renderTurns(chat.turns,appended?matchIndex:0);
+      // A reply can finish while the reader is selecting text or copying
+      // code. Preserve those nodes only for an unchanged conversation prefix.
+      const appended=previous&&equalTurns(previous.turns,chat.turns.slice(0,previous.turns.length));
+      renderTurns(chat.turns,appended);
     }
     if(replaceDraft&&draft.value!==chat.draft)draft.value=chat.draft;
     renderJob(view);

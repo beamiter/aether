@@ -405,6 +405,29 @@ test('Send pauses if a concurrent host update replaces terminal context during a
 const previousJob={epoch:'4',sequence:'2',state:'Failed',user_text:'Original\nquestion',
   preview:'Partial <answer>',can_cancel:false};
 
+test('growing a live response appends to the selected text, while a revision replaces it',async t=>{
+  const job={...previousJob,state:'Running',can_cancel:true};
+  const chunks=['Partial <answer> 中文','revised'];
+  let sequence=Number(job.sequence);
+  const h=await fixture(t,()=>({kind:'job',identity,
+    job:{...job,sequence:String(++sequence),preview:chunks.shift()}}),{job});
+  const preview=h.get('chat-preview'),node={
+    nodeType:3,data:job.preview,get length(){return this.data.length;},
+    appendData(value){this.data+=value;},
+  };
+  preview.firstChild=preview.lastChild=node;
+  Object.defineProperty(preview,'textContent',{
+    get(){return node.data;},
+    set(value){this.firstChild=this.lastChild=null;node.data=value;},
+  });
+  await h.poll();
+  assert.equal(preview.firstChild,node);
+  assert.equal(node.data,job.preview+' 中文');
+  await h.poll();
+  assert.equal(preview.firstChild,null);
+  assert.equal(preview.textContent,'revised');
+});
+
 test('a direct cancellation receipt updates the sidebar after the final snapshot',async t=>{
   const job={...previousJob,state:'Cancelled'};
   const h=await fixture(t,action=>{
@@ -802,8 +825,52 @@ test('find retains the occurrence across cancelled preedit and appended turns, b
   query.fire('keyup');
   assert.equal(count.textContent,'2 / 2');
   assert.equal(h.get('chat-find-next').disabled,false);
+  const history=h.get('chat-history'),article=history.children[1];
+  const mark=article.children[1].children.find(item=>item.tag==='mark');
+  assert.ok(mark);
   await h.get('chat-reload').click();
   assert.equal(count.textContent,'2 / 4');
+  assert.equal(history.children[1],article);
+  assert.ok(article.children[1].children.includes(mark),'the selected mark stays in place');
+  h.get('chat-find-next').click();
+  assert.ok(history.children[2].classList.contains('chat-match-current'));
   await h.get('chat-reload').click();
   assert.equal(count.textContent,'1 / 2');
+  assert.notEqual(history.children[1],article);
+});
+
+test('finishing a streamed reply preserves earlier code and its focused copy action',async t=>{
+  const initial=turns('~~~js\nconst n=1;\n~~~');
+  const job={...previousJob,state:'Completed'};
+  const completed=[...initial,...turns(job.user_text)];
+  const h=await fixture(t,action=>{
+    if(action.operation==='observe')return {kind:'job',identity,job};
+    if(action.operation==='reload')return reply({job,turns:completed,revision:'2'});
+    assert.fail(action.operation);
+  },{turns:initial,job:{...job,state:'Running',sequence:'1',can_cancel:true}});
+  const history=h.get('chat-history'),article=history.children[0];
+  const copy=article.children[0].children[2],code=article.children[1].children.find(item=>item.tag==='code');
+  assert.ok(code);
+  copy.focus();
+  await h.poll();
+  assert.equal(h.pollers.size,0);
+  assert.deepEqual(h.history(),completed.map(turn=>turn.text));
+  assert.ok(history.children[0].children[1].children.includes(code),'keep the original text selection');
+  assert.equal(history.children[0].children[0].children[2],h.document.activeElement);
+  await copy.click();
+  assert.deepEqual(h.copies,['const n=1;\n']);
+});
+
+test('an appended turn can supply the first search hit and reach the page limit',async t=>{
+  const initial=turns('unrelated');
+  const h=await fixture(t,()=>reply({turns:[...initial,...turns('x'.repeat(2050))]}),{turns:initial});
+  h.get('chat-find').click();
+  const query=h.get('chat-find-query'),count=h.get('chat-find-count');
+  query.value='x';query.fire('input');
+  assert.equal(count.textContent,'No matches');
+  await h.get('chat-reload').click();
+  assert.equal(count.textContent,'1 / 4096+');
+  assert.ok(h.get('chat-history').children[2].classList.contains('chat-match-current'));
+  h.get('chat-find-prev').click();
+  assert.equal(count.textContent,'4096 / 4096+');
 });
