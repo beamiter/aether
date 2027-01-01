@@ -7767,6 +7767,16 @@ test('startup welcome shows only on app launch, syncs its default toggle, and st
  assert.equal(first.h.el('#startup-welcome').hidden,true,'new tab dismisses startup welcome and never replays it');
  assert.equal(first.h.el('#terminal-empty').dataset.sessionClosed,'true');
 
+ const keyboard=await launch();
+ const field=keyboard.h.el('#ime-input');
+ keyboard.h.focus('#ime-input');
+ const shift={key:'Shift',code:'ShiftLeft',shiftKey:true,currentTarget:field,preventDefault(){}};
+ field.handlers.keydown(shift);await tick();
+ assert.equal(keyboard.h.el('#startup-welcome').hidden,false,'a modifier leaves the wallpaper menu available');
+ field.handlers.keyup({...shift,shiftKey:false});await tick();
+ assert.equal(keyboard.h.el('#startup-welcome').hidden,false);
+ field.handlers.keydown({key:'ArrowUp',code:'ArrowUp',currentTarget:field,preventDefault(){}});await tick();
+ assert.equal(keyboard.h.el('#startup-welcome').hidden,true,'the first actual PTY input dismisses welcome');
  const disabled=await launch([['aether.welcome-on-startup','0']]);
  assert.equal(disabled.h.el('#startup-welcome').hidden,true,'disabled preference skips startup welcome on launch');
  assert.equal(disabled.h.el('#welcome-on-startup').checked,false);

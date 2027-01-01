@@ -3,7 +3,7 @@ import {installWorkspaceNavigation} from './workspace-navigation.js';
 import {installChatDock} from './chat-dock.js';
 import {installWallpapers} from './wallpaper.js';
 import {installTerminalFilter} from './terminal-filter.js';
-import {holdReviewKey} from './shortcut-settings.js';
+import {createHeldKeys, holdReviewKey} from './shortcut-settings.js';
 import {setTerminalPaper} from './frames.js';
 
 const tools = {
@@ -87,66 +87,79 @@ export function installWelcomeThemes(document, {read, write}) {
     paint(selected);
     if (save) write(key, selected);
   }
-  // Keep a held confirmation out of a live prompt after the popup closes.
-  let confirmed = false;
-  document.addEventListener('keyup', event => {
-    if (event.key === 'Enter') confirmed = false;
-  }, true);
-  for (const picker of pickers) {
+  const held = createHeldKeys();
+  const menus = [...pickers].map(picker => {
     const summary = picker.querySelector('summary');
     const choices = [...picker.querySelectorAll('button')];
     summary.addEventListener('mousedown', event => event.preventDefault());
     picker.addEventListener('toggle', () => { if (!picker.open) restore(); });
-    picker.addEventListener('pointerleave', restore);
-    document.addEventListener('pointerdown', event => {
-      if (picker.open && !picker.contains(event.target)) { picker.open = false; restore(); }
-    }, {passive:true, capture:true});
-    document.addEventListener('keydown', event => {
-      const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
-      if (event.key === 'Enter' && confirmed && event.repeat) {
-        consume();
-        return;
-      }
-      if (!picker.open || composing || event.isComposing || event.keyCode === 229 ||
-          event.ctrlKey || event.altKey || event.metaKey || document.querySelector?.('dialog:modal')) return;
-      // The welcome surface can disappear while a PTY starts or a tab changes.
-      // A hidden details element keeps its open attribute but no longer owns input.
+    picker.addEventListener('pointerleave', () => {
+      // A keyboard choice still owns the preview after the mouse leaves.
+      const focused = document.activeElement;
+      if (picker.open && choices.includes(focused)) preview(focused.dataset.theme);
+      else restore();
+    });
+    function dismiss() {
+      picker.open = false;
+      restore();
+    }
+    function outside(event) {
+      if (picker.open && !picker.contains(event.target)) dismiss();
+    }
+    document.addEventListener('pointerdown', outside, {passive:true, capture:true});
+    document.addEventListener('focusin', outside, true);
+    return {picker,summary,choices,dismiss};
+  });
+  document.addEventListener('keyup', held.release, true);
+  document.defaultView?.addEventListener('blur', held.clear);
+  document.addEventListener('keydown', event => {
+    const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+    const menu = menus.find(({picker,dismiss}) => {
+      if (!picker.open) return false;
+      // Starting a PTY can hide an open details element without closing it.
       if (picker.getClientRects?.().length === 0 || picker.closest?.('[inert]')) {
-        picker.open = false;
-        restore();
-        return;
+        dismiss();
+        return false;
       }
-      if (event.key === 'Escape') {
-        consume();
-        picker.open = false;
-        restore();
-        if (picker.contains(document.activeElement)) summary.focus({preventScroll:true});
-        return;
-      }
-      if (event.key === 'Enter') {
-        consume();
-        if (!event.repeat) {
-          confirmed = true;
-          select(candidate, true);
-        }
-        return;
-      }
-      const index = Math.max(0, choices.findIndex(button => button.dataset.theme === candidate));
-      // The computed grid also accounts for the compact three-column layout.
-      const columns = document.defaultView?.getComputedStyle
-        ? document.defaultView.getComputedStyle(picker.querySelector('.theme-menu')).gridTemplateColumns.split(' ').length : 4;
-      const delta = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
-      let next;
-      if (delta !== undefined) next = (index + delta + choices.length) % choices.length;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = choices.length - 1;
-      else return;
+      return true;
+    });
+    // Pointer activation leaves focus in the shell. Allow repeated arrows
+    // only while the menu can still receive them.
+    if (held.blocks(event, event.repeat && !menu)) return consume();
+    if (!menu || event.defaultPrevented || document.querySelector?.('dialog:modal')) return;
+    if (composing || event.isComposing || event.keyCode === 229 || event.key === 'Process') {
+      held.holdComposition(event);
+      return;
+    }
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const {picker,summary,choices,dismiss} = menu;
+    if (event.key === 'Escape' || event.key === 'Enter') {
       consume();
-      preview(choices[next].dataset.theme);
-      if (picker.contains(document.activeElement)) choices[next].focus({preventScroll:true});
-      choices[next].scrollIntoView?.({block:'nearest'});
-    }, true);
-  }
+      if (event.repeat) return;
+      held.hold(event);
+      if (event.key === 'Enter') select(candidate, true);
+      else {
+        if (picker.contains(document.activeElement)) summary.focus({preventScroll:true});
+        dismiss();
+      }
+      return;
+    }
+    const index = Math.max(0, choices.findIndex(button => button.dataset.theme === candidate));
+    // The computed grid also accounts for the compact three-column layout.
+    const columns = document.defaultView?.getComputedStyle
+      ? document.defaultView.getComputedStyle(picker.querySelector('.theme-menu')).gridTemplateColumns.split(' ').length : 4;
+    const delta = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+    let next;
+    if (delta !== undefined) next = (index + delta + choices.length) % choices.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = choices.length - 1;
+    else return;
+    consume();
+    if (!event.repeat) held.hold(event, {allowRepeat:true});
+    preview(choices[next].dataset.theme);
+    if (picker.contains(document.activeElement)) choices[next].focus({preventScroll:true});
+    choices[next].scrollIntoView?.({block:'nearest'});
+  }, true);
   function keep(enabled) {
     wallpaper.hidden = !enabled;
     for (const toggle of toggles) toggle.checked = enabled;

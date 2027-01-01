@@ -1758,9 +1758,14 @@ showLocal.addEventListener('click',async()=>{
 });
 localSelection.addEventListener('change',updateLocalSelection);
 
+function advisoryTerminalKey(event) {
+  return event.phase==='release'||modifierKey(event.name)||
+    event.name==='Unidentified'&&!event.code.startsWith('Numpad');
+}
 function invokeAttached(command,{epoch:target,...args},attachment=owner) {
   if(!attachment||attachment.epoch!==target) return Promise.reject(new Error('terminal session changed'));
-  if(['write_shell','key_shell','key_event_shell','text_strokes_shell','text_shell','paste_shell'].includes(command)){
+  if(command==='key_event_shell'&&!advisoryTerminalKey(args.event)||
+      ['write_shell','key_shell','text_strokes_shell','text_shell','paste_shell'].includes(command)){
     dismissStartupWelcome();
   }
   if(attachment.session===sshSession){
@@ -4237,9 +4242,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
   // WebKit can deliver a nameless reset between a shortcut and the
   // modifier keyups. It still goes through native function-key resolution
   // in order, but must not cancel the pending switch as if it were text.
-  const advisoryKey=command==='key_event_shell' &&
-    (payload.event.phase==='release'||modifierKey(payload.event.name)||
-      payload.event.name==='Unidentified'&&!payload.event.code.startsWith('Numpad'));
+  const advisoryKey=command==='key_event_shell'&&advisoryTerminalKey(payload.event);
   if(!advisoryKey)paneIntent.cancel();
   if(!mouse&&!advisoryKey)inlineHistory.reset();
   if (mouse && (!canReportMouse(owner) || queue.pending >= (payload.report.kind === 'release' ? 128 : 126))) return;
