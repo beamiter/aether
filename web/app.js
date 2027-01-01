@@ -3655,10 +3655,18 @@ document.querySelector('#command').addEventListener('submit',async event=>{
   }if(at!==bytes.length)throw new Error('write blocked; do not resend automatically');restoreCommandDraft(null);if(attachment.session!==sshSession)localDrafts.delete(attachment.session);}
   catch(e){failed=true;if(ownsInput(attachment,queue)){pasteReview.reset();queue.locked=true;status.textContent=`${at} bytes accepted: ${String(e?.message??e)}. Input locked; close/reopen before retrying.`;}}
  finally{if(clipboardCommand===clipboardSubmission)clipboardCommand=null;if(ownsInput(attachment,queue)){
-   if(!failed&&!queue.locked){send.disabled=false;input.disabled=false;if(!commandPalette.isOpen()){
-     workbench.hideOverlay();
-     if(sessionTools.open)input.focus();else focusTerminal();
-   }terminalFocus.refresh();}
+   if(!failed&&!queue.locked){
+     send.disabled=false;input.disabled=false;
+     // WebKit can move focus to body while the form is disabled. A later
+     // receipt must leave a new edit or a dismissed inspector alone.
+     const active=document.activeElement;
+     if(sessionTools.open&&!terminalPanel.hidden&&terminalWindowFocused()&&!commandPalette.isOpen()&&
+        (active===document.body||active===input||active===send)){
+       workbench.hideOverlay();
+       if(sessionTools.open)input.focus();else focusTerminal();
+     }
+     terminalFocus.refresh();
+   }
    renderSshTabs();
    renderWorkspaceGroupActions();
    updateShellAgent();

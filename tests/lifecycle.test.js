@@ -5169,6 +5169,33 @@ function sameEpochInputHarness(onInput) {
  return {...h,open,reattach,commands};
 }
 
+test('a Send line receipt restores an idle form but keeps later focus and panel choices',async()=>{
+ for(const target of ['body','#input','#send','#cols','#terminal-filter','#ime-input','blur','closed']){
+  const receipt=deferred(),written=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='write_shell'){written.push(args.bytes);return receipt.promise;}
+  });
+  await h.click('#open');
+  const input=h.el('#input'),panel=h.el('#session-tools'),focused=[];
+  panel.open=true;
+  input.focus=()=>focused.push('form');
+  h.el('#ime-input').focus=()=>focused.push('terminal');
+  h.focus('#input');input.value='echo test';
+  const submitting=h.submit();await tick();
+  assert.equal(input.disabled,true);
+  h.focus(target[0]==='#'?target:'body');
+  if(target==='blur')h.windowFocus(false);
+  if(target==='closed')panel.open=false;
+  receipt.resolve(written[0].length);await submitting;
+  assert.deepEqual(focused,['body','#input','#send'].includes(target)?['form']:[],target);
+  assert.equal(input.value,'');
+  assert.equal(input.disabled,false);
+  assert.equal(panel.open,target!=='closed');
+  assert.equal(written.length,1);
+ }
+});
+
 test('late command ACK cannot clear or refocus the same-epoch read-only reattachment',async()=>{
  const old=deferred();
  const h=sameEpochInputHarness(command=>{assert.equal(command.owner.generation,1);return old.promise;});
