@@ -41,7 +41,8 @@ def prepare_work_card_fixture(binaries):
     failure_fixture.chmod(0o700)
 
 
-def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proactivity=False, layout_keyboard=None):
+def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proactivity=False,
+                       layout_keyboard=None, body_ready=None):
     wait_for = fixtures["wait_for"]
 
     def text(selector):
@@ -61,6 +62,10 @@ def exercise_work_card(driver, fixtures, resize_window, keyboard=None, *, proact
                  "installing the native expression stage removed initial WebKit keyboard focus")
     driver.click("#open-integrated")
     wait_for(lambda: driver.execute(fixtures["READ"])["writable"], "the integrated shell did not activate")
+    if body_ready:
+        # Output migration needs a resident body. Typing and selecting text
+        # can make it retreat, and a narrow card then covers the whole pane.
+        wait_for(body_ready, "Eva did not present in the uncovered terminal")
     marker = WORK_CARD_MARKER
     driver.type("#ime-input", "evatest\ue007")
     wait_for(lambda: f"cursor row 1, column {len(marker) + 1}" in driver.execute(fixtures["READ"])["cursor"],

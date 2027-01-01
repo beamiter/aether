@@ -92,13 +92,19 @@ def native_surface_presentations(trace):
     return max(presented.values(), default=0)
 
 
+def eva_residence(profile):
+    return json.loads((profile / "residence.json").read_text())
+
+
+def active_eva_body(profile):
+    state = eva_residence(profile)
+    return state["possible_body"] if state["phase"] == "active" else None
+
+
 def exercise_eva_outputs(driver, fixtures, compositor, root, scale):
     """Move the same native window between distinct Sway outputs."""
     wait_for = fixtures["wait_for"]
-    profile = root / "eva-profile" / "residence.json"
-
-    def residence():
-        return json.loads(profile.read_text())
+    profile = root / "eva-profile"
 
     def output_has_window(name):
         def walk(node):
@@ -114,8 +120,7 @@ def exercise_eva_outputs(driver, fixtures, compositor, root, scale):
         wait_for(lambda: output_has_window(name), f"the native Aether window did not move to {name}")
 
     def active_body():
-        value = residence()
-        return value["possible_body"] if value["phase"] == "active" else None
+        return active_eva_body(profile)
 
     first_ratio = driver.execute("return devicePixelRatio")
     assert first_ratio == 1 and output_has_window("X11-1"), "Aether did not start on the 100% output"
@@ -136,7 +141,8 @@ def exercise_eva_outputs(driver, fixtures, compositor, root, scale):
     assert driver.execute("return document.querySelector('#eva-message').value") == draft
     closer = compositor('[title="^Aether$"] kill')
     assert closer and all(item["success"] for item in closer), closer
-    wait_for(lambda: final in residence()["retired_tokens"], "the final output did not acknowledge native retirement")
+    wait_for(lambda: final in eva_residence(profile)["retired_tokens"],
+             "the final output did not acknowledge native retirement")
     return {"two_native_wayland_outputs": True, "output_scales": [1, scale],
             "backing_ratios": [first_ratio, second_ratio, first_ratio],
             "draft_retained_across_outputs": True, "final_output_exact_retirement": True,
@@ -189,17 +195,11 @@ def exercise_companion(driver, fixtures, profile, close_window, handoff=None, co
         area = resident(process)
         return area and area.get_description() == text
 
-    def residence():
-        return json.loads((profile / "residence.json").read_text())
-
     def active_body():
-        current = residence()
-        if current["phase"] == "active":
-            return current["possible_body"]
-        return None
+        return active_eva_body(profile)
 
     def retired(token):
-        current = residence()
+        current = eva_residence(profile)
         expected_owner = current["possible_body"] is None or (handoff and current["possible_body"] != token)
         return expected_owner and token in current["retired_tokens"]
 
@@ -830,7 +830,9 @@ def run(args):
 
             output_scales = [output["scale"] for output in compositor("-t", "get_outputs") if output["active"]]
             assert args.scale in output_scales, output_scales
-            result = card_fixture["exercise_work_card"](driver, fixtures, resize_window)
+            result = card_fixture["exercise_work_card"](
+                driver, fixtures, resize_window,
+                body_ready=(lambda: active_eva_body(profile)) if args.eva_two_outputs else None)
             if args.eva_two_outputs:
                 result.update(exercise_eva_outputs(driver, fixtures, compositor, root, args.scale))
             native_presentations = native_surface_presentations(root / "sway.log")
