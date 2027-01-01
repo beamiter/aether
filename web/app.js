@@ -2074,7 +2074,7 @@ function validateShellStatus(info,expectedEpoch){
     if (info.alternate_scroll !== undefined) validateStampedMouseView(info.alternate_scroll);
   }
 }
-function showShellStatus(info,mode){
+function showShellStatus(info,mode,paintedFrame){
   if(health.dataset.transport!==mode)health.dataset.transport=mode;
   if(owner&&owner.session!==sshSession&&typeof info.command_blocks_enabled==='boolean'){
     const shell=info.command_blocks_enabled?'jsh':'plain';
@@ -2150,7 +2150,7 @@ function showShellStatus(info,mode){
   }
   fullscreenCodexOwner=info.fullscreen_codex===true&&owner?.session!==sshSession?owner:null;
   if(!fullscreenCodexOwner)codexScroll.stop();
-  codexHintOverlay.refresh();
+  codexHintOverlay.refresh(paintedFrame);
   const mouse = info.mouse ?? (info.alternate_scroll
     ? {...info.alternate_scroll, tracking: 'alternate_scroll'} : null);
   if (mouse || !owner || fullscreenCodexOwner !== owner) pendingWheelView = null;
@@ -2295,7 +2295,7 @@ async function receiveLocalStream(stream,event){
     // The envelope is validated and both active/passive surfaces are painted.
     // Release backend backpressure before status/toolbar DOM work so PTY
     // drainage and the next frame can progress concurrently with that work.
-    showShellStatus(event.status,'channel');
+    showShellStatus(event.status,'channel',delivered);
     // Retry a failed size correction once, after sending the next active ACK.
     // A new owner gets a new stream. Any newer geometry supersedes the retry.
     if(retry&&stream.retryOpeningGrid===retry&&stream===localStream&&owner===stream.owner){

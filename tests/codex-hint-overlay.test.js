@@ -100,7 +100,7 @@ test('real footer layout appears on first confirmed status and follows the curre
   h.enable(false);
   h.overlay.paint(h.frame);assert.equal(h.layer.hidden,true);
   h.enable(true);
-  h.overlay.refresh();assert.equal(h.layer.hidden,false);
+  h.overlay.refresh(h.frame);assert.equal(h.layer.hidden,false);
   assert.ok(h.marks.some(mark=>mark[0]==='text'&&mark[1].startsWith('o open · h help')));
   assert.equal(h.layer.style.top,`${11+5*CELL_HEIGHT}px`);
   assert.ok(h.marks.filter(mark=>mark[0]==='text').every(mark=>mark[2]>=22*CELL_WIDTH));
@@ -111,4 +111,52 @@ test('real footer layout appears on first confirmed status and follows the curre
   h.overlay.paint({...h.frame,revision:3});assert.equal(h.layer.hidden,false);
   write(7,prefix+' focus sidebar');
   h.overlay.paint({...h.frame,revision:4});assert.equal(h.layer.hidden,true);
+});
+
+test('the status accompanying a paint reuses only that frame and follows its viewport',()=>{
+  let layouts=0;
+  const h=fixture({layout:()=>{layouts++;return [{row:6,col:16,text:'o open'}];}});
+  const draws=()=>h.marks.filter(([name])=>name==='clear').length;
+  h.overlay.paint(h.frame);
+  assert.equal(draws(),1,'the frame is painted before its acknowledgement');
+  h.canvas.offsetLeft=17;h.canvas.offsetTop=30;
+  h.overlay.refresh(h.frame);
+  assert.deepEqual([layouts,draws()],[1,1]);
+  assert.equal(h.layer.style.left,'17px');
+  assert.equal(h.layer.style.top,`${30+6*CELL_HEIGHT}px`);
+  h.overlay.refresh();
+  h.overlay.refresh({...h.frame});
+  assert.deepEqual([layouts,draws()],[3,3],'status-only and other frames refresh the visible frame');
+  h.layer.width--;
+  h.overlay.refresh(h.frame);
+  assert.equal(draws(),4,'a resized overlay lost its backing');
+  h.canvas.width++;
+  h.overlay.refresh(h.frame);
+  assert.equal(h.layer.hidden,true);
+  h.canvas.width--;
+  h.overlay.refresh(h.frame);
+  assert.equal(draws(),5);
+  h.enable(false);h.overlay.refresh(h.frame);
+  assert.equal(h.layer.hidden,true);
+  h.enable(true);h.overlay.refresh(h.frame);
+  assert.equal(draws(),6);
+  h.owner({session:'other'});h.overlay.refresh(h.frame);
+  assert.equal(h.layer.hidden,true);
+  const next={...h.frame,revision:2};
+  h.overlay.paint(next);h.overlay.refresh(next);
+  assert.equal(h.layer.hidden,false);
+  assert.equal(draws(),7,'the new owner paints its own frame once');
+});
+
+test('channel status can confirm a first paint and skip a second empty footer scan',()=>{
+  let layouts=0;
+  const h=fixture({layout:()=>{layouts++;return [];}});
+  h.enable(false);h.overlay.paint(h.frame);
+  assert.equal(layouts,0);
+  h.enable(true);h.overlay.refresh(h.frame);
+  assert.equal(layouts,1);
+  const next={...h.frame,revision:2};
+  h.overlay.paint(next);h.overlay.refresh(next);
+  assert.equal(layouts,2);
+  assert.equal(h.layer.hidden,true);
 });

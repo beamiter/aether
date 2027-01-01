@@ -10,12 +10,15 @@ export function installCodexHintOverlay({canvas,layer,eligible,getOwner,layout=c
   let last=null;
   function hide(){if(layer && !layer.hidden)layer.hidden=true;}
   function clear(){last=null;hide();}
-  function refresh(){
+  function refresh(paintedFrame){
     if(!layer || !last || !eligible() || last.owner!==getOwner() ||
         last.frame.screen!=='alternate' || canvas.ownerDocument?.hidden){hide();return;}
     const {frame,scale}=last;
     const rows=admittedRows(frame.rows);
-    const hints=layout(frame.cols,rows.length,index=>{
+    // A Channel update paints before ACK, then reports status in the same
+    // turn. Reuse only that exact frame's work, never a standalone refresh.
+    const reuse=frame===paintedFrame && last.hints!==undefined;
+    const hints=reuse ? last.hints : layout(frame.cols,rows.length,index=>{
       let text='';
       const row=rows[index];
       for(let col=0;col<frame.cols;col++){
@@ -26,6 +29,7 @@ export function installCodexHintOverlay({canvas,layer,eligible,getOwner,layout=c
       }
       return text;
     });
+    last.hints=hints;
     if(!hints.length){hide();return;}
     const geometry=backingGeometry(rows.length,frame.cols,scale);
     // A cached frame cannot supply geometry for a resized or cleared surface.
@@ -35,6 +39,7 @@ export function installCodexHintOverlay({canvas,layer,eligible,getOwner,layout=c
     const height=(end-first)*CELL_HEIGHT;
     const width=geometry.cssWidth;
     const backingHeight=Math.max(1,Math.ceil(height*geometry.scale));
+    const drawn=reuse && !layer.hidden && layer.width===canvas.width && layer.height===backingHeight;
     if(layer.width!==canvas.width)layer.width=canvas.width;
     if(layer.height!==backingHeight)layer.height=backingHeight;
     layer.style.left=`${canvas.offsetLeft||0}px`;
@@ -43,6 +48,7 @@ export function installCodexHintOverlay({canvas,layer,eligible,getOwner,layout=c
     layer.style.height=`${height}px`;
     const context=layer.getContext('2d');
     if(!context || context.isContextLost?.()){hide();return;}
+    if(drawn)return;
     context.setTransform(geometry.scale,0,0,geometry.scale,0,0);
     context.clearRect(0,0,width,height);
     context.font=TERMINAL_FONT;
