@@ -24,7 +24,7 @@ test('the patch limit counts rendered rows and preserves non-text Git metadata',
 });
 
 function harness(defaultView){
-  const pending=[];
+  const pending=[],held=[];
   const elements=new Map();
   function create(tag){
     return {tag,value:'',hidden:true,open:false,handlers:{},style:{},dataset:{},children:[],textContent:'',attrs:{},
@@ -46,7 +46,7 @@ function harness(defaultView){
   get('git-hunks').append(get('git-previous'),get('git-next'));
   get('git-find').append(get('git-find-query'),get('git-find-case'),get('git-find-scope'));
   let active={session:'a',epoch:3},focused=0;
-  const review=installGitReview(document,{getOwner:()=>active,
+  const review=installGitReview(document,{getOwner:()=>active,holdKey:event=>held.push(event.code??event.key),
     invoke:(name,args)=>new Promise((resolve,reject)=>pending.push({name,args,resolve,reject})),
     focusTerminal:()=>{focused++;}});
   function key(key,options={}){
@@ -60,7 +60,7 @@ function harness(defaultView){
     field.handlers.input({});
   }
   const buttons=()=>get('git-files').children.filter(node=>node.tag==='button');
-  return {review,get,pending,active,document,key,input,buttons,focused:()=>focused,change(owner){active=owner;review.sync();}};
+  return {review,get,pending,active,document,key,held,input,buttons,focused:()=>focused,change(owner){active=owner;review.sync();}};
 }
 const snapshot={branch:'topic',selected:'token',has_main:true,limited:false,message:'',
   files:[{id:'token',kind:'untracked',status:'?',path:'<img>'}],patch:'@@ -0,0 +1 @@\n+<b>\n'};
@@ -420,15 +420,37 @@ test('a pending blur recovery cannot finish preedit in a reopened Git review',as
   assert.equal(h.pending[2].args.fileId,'both');
 });
 
+test('closing Git changes keeps the dismissal key out of the terminal without reserving other Enter actions',async()=>{
+  const h=await opened();
+  const dismiss=h.get('git-dismiss');
+  h.get('git-filter').focus();
+  assert.ok(h.key('Enter'));
+  assert.equal(h.key('Enter',{target:h.get('git-refresh')}),false);
+  dismiss.focus();
+  assert.equal(h.key(' '),false);
+  for(const key of ['Enter','Escape']){
+    for(const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}])h.key(key,guard);
+    assert.ok(h.key(key,{repeat:true}));
+  }
+  assert.deepEqual(h.held,[]);
+  for(const code of ['Enter','NumpadEnter','Escape']){
+    const key=code==='Escape'?'Escape':'Enter';
+    assert.equal(h.key(key,{code,shiftKey:true}),false);
+    assert.deepEqual(h.held.splice(0),[code]);
+  }
+});
+
 test('Esc in the path filter closes review while the group selector and IME keep native Esc handling',async()=>{
   const h=await opened();
   h.get('git-kind').focus();
   assert.equal(h.key('Escape'),false);
+  assert.deepEqual(h.held.splice(0),['Escape']);
   h.get('git-filter').focus();
   h.input('track');
   assert.equal(h.key('Escape',{isComposing:true}),false);
   assert.equal(h.get('git-changes').open,true);
   assert.ok(h.key('Escape'));
+  assert.deepEqual(h.held,['Escape']);
   assert.equal(h.get('git-changes').open,false);
   assert.equal(h.focused(),1);
   h.review.open();

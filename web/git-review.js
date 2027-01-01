@@ -1,3 +1,4 @@
+import {holdReviewKey} from './shortcut-settings.js';
 import {bindFilterInput} from './filter-input.js';
 import {markEdits,patchLayout} from './git-patch-layout.js';
 import {installGitPatchSearch,revealPatchText} from './git-patch-search.js';
@@ -103,7 +104,7 @@ export function patchLines(patch, limit=5000) {
   return {rows,added,removed,limited:false};
 }
 
-export function installGitReview(document,{invoke,getOwner,focusTerminal}){
+export function installGitReview(document,{invoke,getOwner,focusTerminal,holdKey}){
   const get=id=>document.getElementById(id);
   const dialog=get('git-changes'),button=get('git-changes-open'),hint=get('git-empty-hint');
   const refresh=get('git-refresh'),baseline=get('git-baseline'),files=get('git-files');
@@ -460,15 +461,15 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
   kind.addEventListener('change',()=>applyFilter());
   dialog.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
-    if(event.repeat&&event.key==='Escape'){
-      event.preventDefault();
-      return;
-    }
     if(input.composing||find.composing){
       // Between GTK preedit and commit, an unmarked Escape would dismiss
       // the whole dialog before the filter receives its final value.
       if(event.key==='Escape')event.preventDefault();
       return;
+    }
+    if(event.key==='Escape'||event.key==='Enter'&&event.target===get('git-dismiss')){
+      holdReviewKey(event,holdKey);
+      if(event.repeat)return;
     }
     if(event.altKey||event.metaKey||event.getModifierState?.('AltGraph')||find.keydown(event))return;
     const key=event.key;

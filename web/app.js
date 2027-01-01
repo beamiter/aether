@@ -6592,7 +6592,7 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
 
 sidebarTabs=installSidebarTabs(document,openTerminalPicker,paneGroups.groupOf);
 const gitOwner=()=>invoke&&localView()&&!startupSettings?.safeMode&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey())?owner:null;
-gitReview=installGitReview(document,{invoke,getOwner:gitOwner,focusTerminal});
+gitReview=installGitReview(document,{invoke,getOwner:gitOwner,focusTerminal,holdKey});
 installPaneGit(document, {
   invoke,
   getOwner:gitOwner,
