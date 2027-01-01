@@ -364,6 +364,41 @@ test('a Return queued before a rejected native paste consumes only that press an
  }
 });
 
+test('Send command keeps the adjacent-click guard after a refused paste',async()=>{
+ let time=0;
+ const h=harness({now:()=>time});
+ const consume=h.readNative(Promise.resolve({kind:'too_large'}),null,false);
+ const permit=h.buttonPermit();
+ assert.equal(await consume(),null);
+ assert.equal(permit(),false);
+ assert.equal(h.buttonPermit(),null);
+ time=751;
+ assert.equal(h.buttonPermit()(),true);
+ h.offer('one\ntwo');
+ assert.equal(h.buttonPermit(),null);
+ h.cancel.handlers.click();
+ assert.equal(h.buttonPermit()(),true);
+ h.offer('\x01');
+ assert.equal(h.buttonPermit(),null);
+ h.offer('next');
+ assert.equal(h.buttonPermit()(),true);
+});
+
+test('Send command waits for the final guarded image receipt',async()=>{
+ for(const accepted of [true,false]){
+  const h=harness();
+  const consume=h.readNative(Promise.resolve({kind:'text',text:'fixture',image_generation:'2'}),null);
+  const queued=h.buttonPermit();
+  const paste=await consume();
+  const during=h.buttonPermit();
+  assert.equal(queued(),false);
+  assert.equal(during(),false);
+  paste.finishImage(accepted);
+  assert.equal(queued(),accepted);
+  assert.equal(during(),accepted);
+ }
+});
+
 test('Escape at the original terminal cancels delayed clipboard delivery and its queued Return',async()=>{
  for(const reply of [{kind:'text',text:'中文'},{kind:'text',text:'中文\n'},{kind:'image'}]){
   const h=focusHarness();h.document.activeElement=h.origin;

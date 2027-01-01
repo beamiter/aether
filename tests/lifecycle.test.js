@@ -4618,6 +4618,44 @@ test('slow Ctrl+V keeps Kitty modifiers, two paste decisions, typing and Return 
  assert.deepEqual(seen,['press Control','press v','release v','release Control','press z','release z',
    '中文','press Enter','release Enter']);
 });
+test('Send command waits for the paste decision before submitting the displayed prompt',async()=>{
+ for(const outcome of ['review','refused','timeout','escape','blur','accepted']){
+  const clipboard=deferred(),sent=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='poll_shell')return null;
+   if(name==='local_command_blocks')return {owner:args.owner,enabled:true,blocks:[],bookmarked:[]};
+   if(name==='read_terminal_paste')return clipboard.promise;
+   if(name==='paste_shell'){sent.push(['paste',args.text]);return null;}
+   if(name==='submit_local_chat'){sent.push(['submit',args.prompt]);return true;}
+   throw Error('unexpected IPC '+name);
+  },({epoch})=>({...channelHealth(epoch),chat:{surface:'prompt',prompt:'1',newest_completed:null}}));
+  await h.click('#open-integrated');
+  h.click('#terminal-unified-mode');
+  const origin=h.el('#ime-input'),panel=h.el('#paste-review'),button=h.el('#terminal-chat-send');
+  panel.ownerDocument={activeElement:origin};
+  const chord={key:'V',code:'KeyV',ctrlKey:true,shiftKey:true,currentTarget:origin,preventDefault(){}};
+  origin.handlers.keydown(chord);origin.handlers.keyup(chord);
+  assert.equal(button.disabled,false);
+  h.click('#terminal-chat-send');h.click('#terminal-chat-send');
+  await tick();
+  assert.deepEqual(sent,[]);
+  if(outcome==='escape')origin.handlers.keydown({key:'Escape',target:origin,currentTarget:origin,
+    preventDefault(){},stopPropagation(){}});
+  if(outcome==='blur'){h.windowFocus(false);h.windowFocus(true);}
+  if(outcome==='timeout')clipboard.reject(Error('Clipboard timeout'));
+  else clipboard.resolve(outcome==='refused'?{kind:'too_large'}:{kind:'text',text:outcome==='review'?'one\ntwo':'中文'});
+  await tick();
+  assert.equal(panel.hidden,outcome!=='review');
+  assert.deepEqual(sent,outcome==='accepted'?[['paste','中文'],['submit','1']]:[],outcome);
+  assert.equal(button.disabled,outcome==='accepted');
+  if(outcome==='review'){
+   h.click('#paste-confirm');await tick();
+   assert.deepEqual(sent,[['paste','one\ntwo']]);
+  }
+ }
+});
+
 test('Ctrl+V cannot submit an earlier draft on refusal, multiline review or focus loss',async()=>{
  for(const value of [{kind:'too_large'},{kind:'text',text:'\x1b'},{kind:'text',text:'a\nb'},
    {kind:'image',blur:true},{kind:'text',text:'not for another view',blur:true}]){

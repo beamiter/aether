@@ -203,6 +203,15 @@ export function installPasteReview({
     read.returnQueued=true;
     return ()=>read.accepted;
   }
+  const recentlyRejected=epoch=>rejected?.epoch===epoch&&now()<=rejected.until;
+  // Bind Send command to the pending read without marking a physical Return.
+  // A failed read still needs the short guard against repeated clicks.
+  function buttonPermit(){
+    const epoch=getEpoch();
+    if(epoch===null||!panel.hidden||recentlyRejected(epoch))return null;
+    const read=latestRead;
+    return ()=>!read||read.accepted;
+  }
   function finish(action){
     const item=pending;
     if(!item||action==='line'&&item.line===null)return;
@@ -241,7 +250,7 @@ export function installPasteReview({
     if(fromOrigin){
       const epoch=getEpoch();
       if(event.key==='Enter'&&epoch!==null){
-        if(pending?.epoch===epoch || (rejected?.epoch===epoch&&now()<=rejected.until) ||
+        if(pending?.epoch===epoch || recentlyRejected(epoch) ||
             (event.repeat&&blockedReturn===epoch)){
           blockedReturn=epoch;rejected=null;holdKey?.(event);event.preventDefault();return true;
         }
@@ -274,6 +283,6 @@ export function installPasteReview({
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));
-  return {offer,bindMenu,reset,guardSubmit,readNative,cancelReads,submitPermit,handleOriginKey:event=>reviewKey(event,true)};
+  return {offer,bindMenu,reset,guardSubmit,readNative,cancelReads,submitPermit,buttonPermit,handleOriginKey:event=>reviewKey(event,true)};
 }
 

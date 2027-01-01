@@ -1967,12 +1967,13 @@ const terminalChat=installTerminalChat(document,{
     return invokeAttached('interrupt_local_chat',{epoch:attachment.epoch,token},attachment);
   },
   sendEnter:(prompt,receipt)=>{
-    if(!pasteReviewPanel.hidden)return;
+    const permit=pasteReview.buttonPermit();
+    if(!permit)return;
     blocks.followOnSubmit();
     return enqueueLogical('submit_local_chat',{prompt},accepted=>{
       receipt(accepted===true);
       if(accepted!==true)status.textContent='The shell prompt changed. Continue typing in the live terminal.';
-    });
+    },{permit});
   },
   focusTerminal,
   revealCursor:revealLiveCursor,
