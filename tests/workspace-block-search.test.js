@@ -40,6 +40,14 @@ function harness({ResizeObserver}={}){
       setAttribute(key,value){this.attributes[key]=value;},getAttribute(key){return this.attributes[key];},
       removeAttribute(key){delete this.attributes[key];},addEventListener(key,fn){this.events[key]=fn;},
       append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;},
+      removeChild(item){
+        const at=this.children.indexOf(item);assert.notEqual(at,-1);
+        this.children.splice(at,1);
+      },
+      insertBefore(item,next){
+        const at=next===null?this.children.length:this.children.indexOf(next);
+        assert.notEqual(at,-1);this.children.splice(at,0,item);
+      },
       focus(){document.activeElement=this;},select(){this.selection=[0,this.value.length];},
       scrollIntoView(){},showModal(){this.open=true;},close(){this.open=false;this.events.close();},
       click(){this.events.click();}};
@@ -460,6 +468,30 @@ test('elapsed-time filters use exact integer milliseconds and never treat unavai
     ['-time:>=0ms',[6]],['耗时：4294967295毫秒',[7]],['time:<0.001s',[1]],
   ])assert.deepEqual(refine(h,filter),ids.map(n=>'#'+n),filter);
   assert.equal(h.scans.length,1);
+});
+
+test('workspace refinement keeps only continuously visible rows and retires filtered click targets',async()=>{
+  const h=harness(),list=h.control('results'),field=h.control('filter');
+  const hits=[1,2,3,4,5].map(n=>({...numbered(panes[n<=2?0:1],n),exit:n%2}));
+  h.search.open('ok');h.scans[0].resolve(reply(hits));await tick();
+  const [first,second,third,fourth,last]=list.children;
+  h.key('End',{ctrlKey:true});
+  assert.deepEqual(refine(h,'exit:1'),['#1','#3','#5']);
+  assert.equal(list.children[0],first);
+  assert.equal(list.children[1],third);
+  assert.equal(list.children[2],last);
+  assert.equal(field.getAttribute('aria-activedescendant'),last.id);
+  assert.deepEqual(refine(h,'pane:Second'),['#3','#4','#5']);
+  assert.equal(list.children[0],third);
+  assert.notEqual(list.children[1],fourth);
+  assert.deepEqual(refine(h,''),['#1','#2','#3','#4','#5']);
+  assert.equal(list.children[2],third);assert.equal(list.children[4],last);
+  assert.deepEqual(list.children.map(r=>r.id),hits.map((_,i)=>'workspace-match-'+i));
+  assert.deepEqual(list.children.filter(r=>r.getAttribute('aria-selected')==='true'),[last]);
+  for(const old of [first,second,fourth])old.click();
+  await tick();assert.equal(h.jumps.length,0);assert.equal(h.scans.length,1);
+  third.click();await tick();
+  assert.equal(h.jumps.length,1);assert.equal(h.jumps[0].hit.record.sequence,'3');
 });
 
 test('invalid or oversized result filters retire even clickable old rows and recover without a new scan',async()=>{

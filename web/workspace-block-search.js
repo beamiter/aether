@@ -145,7 +145,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     if(request&&changed)request.lost=false;
     render(changed);
   }
-  const filterInput=bindFilterInput(refine,filterChanged,()=>{cancelMoves();hideRows();});
+  const filterInput=bindFilterInput(refine,filterChanged,()=>{cancelMoves();setRows();});
   const element=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -207,27 +207,47 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     request=queued=null;
     status.textContent='';
     list.setAttribute('aria-busy','false');
-    hideRows();
+    setRows();
   }
-  function hideRows(){
+  function setRows(next=[]){
     if(request?.source)status.textContent='';
-    rows=[];index=-1;firstRows=[];
-    // A refresh can remove the focused pane arrow before the next scan.
-    if(dialog.open&&focused()&&(document.activeElement===previousPane||document.activeElement===nextPane))
-      query.focus({preventScroll:true});
-    paneNav.hidden=true;
-    previousPane.disabled=nextPane.disabled=true;
-    panePosition.textContent='';
-    list.replaceChildren();
     query.removeAttribute('aria-activedescendant');
     refine.removeAttribute('aria-activedescendant');
+    // Only a refinement can share hits with the current list. Once a row
+    // leaves, retire its click target even if a later edit restores the hit.
+    const keep=new Set(next);
+    rows[index]?.node?.setAttribute('aria-selected','false');
+    for(const row of rows)if(!keep.has(row)){
+      if(next.length)list.removeChild(row.node);
+      row.node=row.match=null;
+    }
+    if(!rows.length||!next.length)list.replaceChildren(...next.map(build));
+    rows=next;index=-1;firstRows=[];
+    // Group only visible results. Identical titles stay distinct and
+    // panes with no visible commands take no navigation slot.
+    const groups=new Map();
+    rows.forEach((row,i)=>{
+      if(!groups.has(row.pane)){
+        groups.set(row.pane,firstRows.length);
+        firstRows.push(i);
+      }
+      row.group=groups.get(row.pane);
+      // Filtering preserves scan order. Only insert newly visible hits.
+      if(!row.node)list.insertBefore(build(row,i),list.children[i]??null);
+      else if(row.node.id!=='workspace-match-'+i)row.node.id='workspace-match-'+i;
+    });
+    // A refresh can remove the focused pane arrow before the next scan.
+    if(firstRows.length<2&&dialog.open&&focused()&&(document.activeElement===previousPane||document.activeElement===nextPane))
+      query.focus({preventScroll:true});
+    paneNav.hidden=previousPane.disabled=nextPane.disabled=firstRows.length<2;
+    panePosition.textContent='';
   }
   function currentRows(){
     if(!valid(request)||!request.source)return false;
     // A native scan can finish while GTK is composing a result filter.
     // Keep its data but never show or open a row for an uncommitted edit.
     if(!filterInput.composing&&filterText===refine.value)return true;
-    hideRows();
+    setRows();
     return false;
   }
   function revealSelection(){
@@ -333,20 +353,7 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
     refine.setAttribute('aria-invalid',String(!!filter.error));
     const next=filter.error?[]:source.filter(filter.matches);
     if(rows.length!==next.length||next.some((row,i)=>rows[i]!==row)){
-      hideRows();
-      rows=next;
-      // Group only visible results. Identical titles stay distinct and
-      // panes with no visible commands take no navigation slot.
-      const groups=new Map();
-      rows.forEach((row,i)=>{
-        if(!groups.has(row.pane)){
-          groups.set(row.pane,firstRows.length);
-          firstRows.push(i);
-        }
-        row.group=groups.get(row.pane);
-      });
-      paneNav.hidden=previousPane.disabled=nextPane.disabled=firstRows.length<2;
-      list.replaceChildren(...rows.map(build));
+      setRows(next);
       const retained=anchor?rows.findIndex(row=>sameCommand(row,anchor)):-1;
       // F5 or a privacy update can retire the selection. A pane rename
       // can also hide a still-valid command under the current label filter.
