@@ -3057,6 +3057,14 @@ body:has(dialog:modal) :is(.welcome-hero, #workspace-wallpaper) :is(.aura-orb, .
   max-height: none;
   overscroll-behavior: contain;
 }
+/* WebKit can expose a smaller viewport before dispatching resize. At
+   narrow widths give the card its overlay bounds immediately and keep
+   the collapsed sidebar and toolbar out of hit testing. */
+@media (max-width: 760px) {
+  #terminal-main.eva-open.eva-docked {grid-template-columns: 0 minmax(0, 1fr); gap: 8px;}
+  #terminal-main.eva-open.eva-docked > #terminal-content {visibility: hidden;}
+  #terminal-main.eva-open.eva-docked > #eva-card {margin-block-start: 0; top: var(--header-height);}
+}
 
 #local-tab-actions button[aria-pressed="true"], #workspace-group-actions button[aria-pressed="true"] {
   background: var(--accent-soft);
