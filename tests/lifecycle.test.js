@@ -7972,6 +7972,47 @@ test('Unified mode shares auto-sizing block prompt geometry, spare-viewport clic
  assert.equal(imeFocuses,1,'clicking spare rows below Unified prompt focuses native terminal input');
 });
 
+test('a wide Unified prompt stays under a drag across heartbeats until typing or cursor navigation',async()=>{
+ const owner={session:'e'.repeat(32),epoch:1,generation:1};
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ let receive,sequence=0;
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return owner;
+  if(name==='subscribe_local_shell')receive=args.stream.onmessage;
+  if(name==='local_command_blocks')return {owner,enabled:true,blocks:[],bookmarked:[]};
+  return null;
+ },undefined,undefined,undefined,{},testChannel(),{mouseCanvas:true});
+ await h.click('#open-integrated');
+ h.click('#terminal-unified-mode');
+ h.focus('#ime-input');
+ const viewport=h.el('#active-pane .viewport');
+ Object.assign(viewport,{clientWidth:200,clientHeight:120,scrollWidth:720,scrollHeight:500,
+  scrollTo({left}){this.scrollLeft=left;this.handlers.scroll();}});
+ const deliver=(cursor_col,prompt='1')=>receive({owner,kind:'update',sequence:String(++sequence),
+  frame:cursor_col==null?null:channelSnapshot({...raw,session:owner.session,revision:sequence,cursor_col}),
+  status:{...channelHealth(1),chat:{surface:'prompt',prompt,newest_completed:null}}});
+ const pan=()=>{viewport.scrollLeft=20;viewport.handlers.scroll();};
+ await deliver(47);
+ assert.ok(viewport.scrollLeft>20);
+ pan();
+ h.pointer('pointerdown');
+ h.pointer('pointermove',{clientX:45,buttons:1});
+ await deliver();
+ assert.equal(viewport.scrollLeft,20,'a heartbeat must not move the grid under the pointer');
+ h.pointer('pointerup',{clientX:45});
+ await deliver(47);
+ assert.equal(viewport.scrollLeft,20,'a new revision with the same cursor keeps the reading position');
+ await deliver(46);
+ assert.ok(viewport.scrollLeft>20,'a moved cursor is revealed');
+ pan();await h.click('#reveal-cursor');
+ assert.ok(viewport.scrollLeft>20,'explicit cursor navigation is immediate');
+ pan();h.el('canvas').handlers.keydown({key:'a',preventDefault(){}});
+ await tick();await deliver(46);
+ assert.ok(viewport.scrollLeft>20,'typing resumes following even at the same column');
+ pan();await deliver(46,'2');
+ assert.ok(viewport.scrollLeft>20,'a new prompt starts at the cursor');
+});
+
 test('local Antigravity uses live history only and yields paging to fullscreen views',async()=>{
  const owner={session:'a'.repeat(32),epoch:1,generation:1};
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));

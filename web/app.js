@@ -2159,7 +2159,7 @@ function showShellStatus(info,mode){
   evaLayoutChanged();
   workflows.updateOwner();
   commandHistory.updateOwner();
-  if(document.activeElement===imeInput||document.activeElement===canvas)terminalChat.followCursor();
+  if((document.activeElement===imeInput||document.activeElement===canvas)&&!readingPrompt())terminalChat.followCursor();
 }
 const sshPoller=createSshPollController({isHidden:()=>Boolean(document.hidden)});
 const inlineStreams=createInlineStreams({
@@ -3710,7 +3710,25 @@ fitViewport.addEventListener('click',event=>{
   }
 });
 const fittedTranscript=document.querySelector('#terminal-chat-transcript');
-fitViewport.addEventListener('scroll',trackMaximizedScroll);
+// A heartbeat can land mid-drag on a wide prompt. Moving the grid
+// underneath the pointer changes which characters the release selects.
+let promptPan=null,followedLeft=0;
+fitViewport.addEventListener('scroll',()=>{
+  trackMaximizedScroll();
+  promptPan=null;
+  // Ignore the rounded position of our own scrollTo.
+  if(activePane.dataset.chatSurface!=='prompt'||Math.abs(fitViewport.scrollLeft-followedLeft)<=1)return;
+  const frame=visibleLiveFrame();
+  if(frame)promptPan={owner,prompt:terminalChat.currentPrompt(),layout:frame.layout,row:frame.cursor_row,col:frame.cursor_col,
+    block:usesBlockPrompt()?blockPromptGeometry(frame):null};
+});
+function readingPrompt(){
+  if(!promptPan||promptPan.owner!==owner||promptPan.prompt!==terminalChat.currentPrompt()||ime.isComposing())return false;
+  const frame=visibleLiveFrame();
+  if(!frame||promptPan.layout!==frame.layout||promptPan.row!==frame.cursor_row||promptPan.col!==frame.cursor_col)return false;
+  const block=usesBlockPrompt()?blockPromptGeometry(frame):null;
+  return block?.start===promptPan.block?.start&&block?.height===promptPan.block?.height;
+}
 const peerViewport = document.querySelector('#peer-pane .viewport');
 let peerFit = null;
 function peerFitScope(){
@@ -4097,6 +4115,7 @@ function revealLiveCursor(){
     const start=block?.start??Math.max(0,frame.cursor_row-1);
     target.top=Math.max(start,frame.cursor_row-visible+1)*CELL_HEIGHT;
   }
+  promptPan=null;followedLeft=target.left;
   viewport.scrollTo(target);
 }
 document.querySelector('#reveal-cursor').addEventListener('click',()=>{
@@ -4275,7 +4294,7 @@ function enqueueLogical(command,payload,onReceipt,{permit,readPaste}={}){
     pasteReview.reset();queue.locked=true;status.textContent='Keyboard queue full; input locked. Close/reopen before retrying.';
     input.disabled=send.disabled=true;return;
   }
-  if(!mouse&&!advisoryKey)terminalCursor.noteInput();
+  if(!mouse&&!advisoryKey){promptPan=null;terminalCursor.noteInput();}
   if(typed)queue[typingBudget]=typingPending+1;
   if(release)queue.releases=releases+1;
   const current=epoch,attachment=owner;queue.pending++;
