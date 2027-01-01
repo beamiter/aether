@@ -666,9 +666,10 @@ test('narrow drawers dismiss via Escape without overwriting the desktop width an
   const root = get('terminal-content'), sidebar = get('terminal-sidebar'), inspector = get('session-tools');
   root.clientWidth = 1160;
   let restored = false;
-  const writes = [];
+  const writes = [], held = [];
   const layout = installWorkbenchLayout(document,{read:key => key === 'aether.sidebar-width' ? '305' : '',
-    write:(key,value) => writes.push([key,value]),requestFit(){},focusTerminal(){ restored = true; }});
+    write:(key,value) => writes.push([key,value]),requestFit(){},focusTerminal(){ restored = true; },
+    holdKey:event => held.push(event.key)});
   assert.equal(root.style['--sidebar-size'],'305px');
   root.clientWidth = 840;
   inspector.setAttribute('data-docked','');
@@ -678,12 +679,13 @@ test('narrow drawers dismiss via Escape without overwriting the desktop width an
   assert.equal(root.style['--session-size'],'360px');
   get('terminal-sidebar-toggle').click();
   assert.equal(sidebar.hidden,false);
-  sidebar.focus();
+  assert.equal(document.activeElement,sidebar);
   document.emit('keydown',{target:sidebar,key:'Escape',defaultPrevented:true});
   assert.equal(sidebar.hidden,false);
   document.emit('keydown',{target:sidebar,key:'Escape'});
   assert.equal(sidebar.hidden,true);
   assert.equal(restored,true);
+  assert.deepEqual(held,['Escape']);
   root.clientWidth = 500;
   layout.layout();
   assert.equal(root.style['--session-inset'],'0px');
@@ -1006,6 +1008,27 @@ test('resizing into a drawer preserves active sidebar controls until explicit di
   assert.deepEqual(writes,[]);
 });
 
+test('a search in a temporary drawer survives widening with a hidden desktop sidebar', () => {
+  const {document,get}=fixture();
+  const root=get('terminal-content'),sidebar=get('terminal-sidebar'),field=get('library-query');
+  const writes=[];
+  root.clientWidth=440;
+  sidebar.append(field);
+  const layout=installWorkbenchLayout(document,{read:key=>key==='aether.sidebar-hidden'?'1':'',
+    write:(...args)=>writes.push(args),requestFit(){},focusTerminal(){get('ime-input').focus();}});
+  get('terminal-sidebar-toggle').click();
+  field.focus();
+  root.clientWidth=1240;
+  layout.layout();
+  assert.equal(sidebar.hidden,false);
+  assert.equal(document.activeElement,field);
+  document.emit('keydown',{key:'Escape',target:field});
+  assert.equal(document.activeElement,get('ime-input'));
+  layout.layout();
+  assert.equal(sidebar.hidden,true);
+  assert.deepEqual(writes,[]);
+});
+
 function mountWorkbench(document,get,options) {
   document.defaultView.MutationObserver = class { observe() {} };
   document.documentElement = get('html');
@@ -1015,9 +1038,26 @@ function mountWorkbench(document,get,options) {
   get('terminal-tools').querySelector = get;
   get('chat-draft').scrollIntoView = () => {};
   get('chat-already-docked').after = () => {};
-  installWorkbench(document,{read:() => '',write(){},composing:() => false,requestFit(){},
+  return installWorkbench(document,{read:() => '',write(){},composing:() => false,requestFit(){},
     focusTerminal:() => get('ime-input').focus(),...options});
 }
+
+test('toggling the terminal list back to the workspace closes a temporary drawer only', () => {
+  for (const width of [440,1240]) {
+    const {document,get}=fixture();
+    const sidebar=get('terminal-sidebar'),section=get('sidebar-terminals'),input=get('ime-input');
+    get('terminal-content').clientWidth=width;
+    section.scrollIntoView=()=>{};
+    const workbench=mountWorkbench(document,get);
+    input.focus();
+    workbench.toggleTabs();
+    assert.equal(sidebar.hidden,false);
+    assert.equal(document.activeElement,width===440?sidebar:input);
+    workbench.toggleTabs();
+    assert.equal(sidebar.hidden,width===440);
+    assert.equal(document.activeElement,input);
+  }
+});
 
 test('dismissing the sidebar returns focus to the visible workspace above the terminal', () => {
   for (const mode of ['overlay','docked','terminal','center','modal']) {
@@ -1046,6 +1086,12 @@ test('dismissing the sidebar returns focus to the visible workspace above the te
     const expected = {overlay:'chat-draft',docked:'ime-input',terminal:'ime-input',center:'center-heading',modal:'conversation-actions'};
     assert.equal(document.activeElement,get(expected[mode]),mode);
     if (mode === 'overlay') {
+      const toggle=get('terminal-sidebar-toggle');
+      toggle.click();
+      assert.equal(document.activeElement,sidebar);
+      toggle.focus();
+      toggle.click();
+      assert.equal(document.activeElement,get('chat-draft'));
       dock.emit('keydown',{key:'Escape',target:{closest:() => null}});
       assert.equal(dock.hidden,true);
       assert.equal(document.activeElement,get('ime-input'));

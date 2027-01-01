@@ -107,7 +107,7 @@ export function installGrip(handle, {measure, apply, reversed = false}) {
   return {end: () => finish()};
 }
 
-export function installWorkbenchLayout(document, {read, write, requestFit, focusTerminal}) {
+export function installWorkbenchLayout(document, {read, write, requestFit, focusTerminal, holdKey}) {
   const byId = id => document.getElementById(id);
   const win = document.defaultView;
   const root = byId('terminal-content');
@@ -147,8 +147,10 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
     const shown = inspecting();
     const chatOpen = chatting();
     const narrow = useDrawer(width,shown,chatOpen,alternate);
-    if (!narrow) transient = false;
-    const hidden = narrow ? !transient : collapsed;
+    // Widening the window must not hide a search in progress. Keep it
+    // temporary when the desktop preference is to hide the sidebar.
+    if (!narrow) transient = transient && collapsed && sidebarInUse();
+    const hidden = !transient && (narrow || collapsed);
     dimensions = workbenchWidths(width, {...preferred, collapsed:hidden, inspector:shown, chatOpen, alternate});
     const {navigation,detail,drawer,overlay} = dimensions;
     setHidden(sidebar,hidden);
@@ -197,15 +199,18 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   function show(visible) {
     handles.sidebar.end();
     const width = root.clientWidth;
-    if (useDrawer(width,inspecting(),chatting(),alternate)) transient = visible;
+    const restore = !visible && (sidebarInUse() || transient &&
+      (document.activeElement === toggle || document.activeElement === document.body));
+    if (transient || useDrawer(width,inspecting(),chatting(),alternate)) transient = visible;
     else {
       collapsed = !visible;
       write('aether.sidebar-hidden', collapsed ? '1' : '0');
     }
-    const restore = !visible && (sidebar.contains(document.activeElement) || document.activeElement === grips.sidebar);
     applyLayout(width);
     requestFit();
     if (restore) focusTerminal();
+    else if (visible && transient && !sidebarInUse()) sidebar.focus({preventScroll:true});
+    return restore;
   }
 
   toggle.addEventListener('click', () => {
@@ -231,6 +236,7 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
         event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey ||
         !(sidebar.contains(event.target) || event.target === grips.sidebar)) return;
     event.preventDefault();
+    holdKey?.(event);
     show(false);
   });
   win.addEventListener('resize',layout);
@@ -238,5 +244,5 @@ export function installWorkbenchLayout(document, {read, write, requestFit, focus
   layout();
   return {show, layout, hideOverlay, setAlternateScreen, endChatResize:handles.chat.end,
     chatOverlay:() => chatting() && !!dimensions?.overlay,
-    dismissDrawer() { if (transient) show(false); }};
+    dismissDrawer() { return transient && show(false); }};
 }

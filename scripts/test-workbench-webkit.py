@@ -2082,6 +2082,15 @@ def exercise_layout(driver):
     assert width("#active-pane") == pane, "temporary sidebar resized the underlying shell"
     driver.click("#terminal-tab")
     wait_for(lambda: width(sidebar) == 0, "return to the terminal did not dismiss the drawer")
+    # A keyboard-opened drawer can cover the prompt completely. Escape
+    # belongs to the drawer until it hands the keyboard back to the shell.
+    driver.type("#ime-input", "\ue009\\\ue000")
+    check(driver, """!document.querySelector('#terminal-sidebar').hidden &&
+        document.querySelector('#terminal-sidebar').contains(document.activeElement)""",
+          "the temporary sidebar left the keyboard on the underlying terminal")
+    driver.keys("\ue00c")
+    check(driver, """document.querySelector('#terminal-sidebar').hidden &&
+        document.activeElement.id === 'ime-input'""", "Escape did not return from the sidebar to the prompt")
     resize(1080, 720)
     wait_for(lambda: width(sidebar) == preferred, "width did not recover when the window was enlarged")
     driver.type("#sidebar-resize", ENTER)

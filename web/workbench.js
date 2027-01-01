@@ -442,6 +442,9 @@ export function installWorkbench(document, options) {
     });
   }
 
+  function leaveSidebar() {
+    if (!layout.dismissDrawer()) focusWorkspace();
+  }
   const focusFilter = installTerminalFilter(document, {
     findPanes(query) {
       closeCenter(false);
@@ -449,7 +452,7 @@ export function installWorkbench(document, options) {
       layout.dismissDrawer();
       options.findPanes(query);
     },
-    leave() { layout.dismissDrawer(); focusWorkspace(); },
+    leave:leaveSidebar,
   });
 
   const startup = get('startup-view');
@@ -511,7 +514,7 @@ export function installWorkbench(document, options) {
     if(show)layout.show(true);
     section.open = show;
     if(show) section.scrollIntoView({block:'nearest'});
-    else focusWorkspace();
+    else leaveSidebar();
   }
   // Keep the unsaved form open behind each child. WebKit doesn't always
   // focus a clicked button, so establish where the native dialog returns.
