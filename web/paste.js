@@ -28,7 +28,10 @@ export function installPasteReview({
   let pending=null, rejected=null, blockedReturn=null;
   let generation=0, latestRead=null;
   let dismissMenu=null;
-  function cancelReads(){generation++;latestRead=null;dismissMenu?.();}
+  function cancelReads(){
+    if(latestRead?.returnQueued)blockedReturn=latestRead.epoch;
+    generation++;latestRead=null;dismissMenu?.();
+  }
   function clearReview(){
     pending=null;rejected=null;blockedReturn=null;
     panel.hidden=true;confirm.disabled=true;
@@ -158,7 +161,7 @@ export function installPasteReview({
     const epoch=getEpoch(), started=generation;
     // A failed read cannot authorize forwarding Ctrl+V to the application.
     const result=promise.catch(()=>null);
-    const read=latestRead={accepted:false,returnQueued:false};
+    const read=latestRead={accepted:false,returnQueued:false,epoch,returnFocus:origin};
     clearReview();
     return async()=>{
       const value=await result;
@@ -174,6 +177,8 @@ export function installPasteReview({
         if(value.image_generation!==undefined){
           // A guarded path can still be refused at the PTY. Bind Return
           // through that receipt, including a press during the last IPC.
+          // This read is already being delivered. Escape cannot revoke it.
+          read.returnFocus=null;
           if(latest)latestRead=read;
           return {...value,finishImage(accepted){
             if(latestRead===read)latestRead=null;
@@ -221,13 +226,16 @@ export function installPasteReview({
   function reviewKey(event,fromOrigin=false){
     // WebKit dispatches paste in key order. Refusal must not let an adjacent
     // Return run the old draft. Modifier keyups still belong to the PTY.
-    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return false;
-    // WebKit may clear repeat when a modifier is released before Enter.
-    // Keep the original physical key held across the focus transfer.
-    if(!fromOrigin&&pending&&event.key==='Enter'&&
-       (event.target===confirm||event.target===cancel||lineOnly&&event.target===lineOnly)){
-      if(event.repeat)event.preventDefault();
-      else holdKey?.(event);
+    if(event.defaultPrevented)return false;
+    if(event.isComposing||event.keyCode===229||event.key==='Process'){
+      if(pending&&!event.repeat&&['Enter','NumpadEnter','Escape'].includes(event.code))holdKey?.(event);
+      return false;
+    }
+    // A review can return focus before a navigation key comes up. Keep
+    // scrolling inside it, and preserve native first Enter on its buttons.
+    if(!fromOrigin&&pending&&event.key!=='Escape'){
+      if(!event.repeat)holdKey?.(event,{allowRepeat:event.key!=='Enter'});
+      else if(event.key==='Enter')event.preventDefault();
       return false;
     }
     if(fromOrigin){
@@ -237,6 +245,7 @@ export function installPasteReview({
             (event.repeat&&blockedReturn===epoch)){
           blockedReturn=epoch;rejected=null;holdKey?.(event);event.preventDefault();return true;
         }
+        if(latestRead&&!event.repeat)holdKey?.(event);
         blockedReturn=null;
       }else if(!['Control','Shift','Alt','Meta','Super'].includes(event.key)){
         rejected=null;
@@ -247,18 +256,21 @@ export function installPasteReview({
     const cancelReview=event.key==='Escape'&&!event.shiftKey;
     // Composition cancellation and modified shortcuts belong to the input
     // method or focused control.
-    if(!pending||panel.hidden||(!enterReview&&!cancelReview)||event.ctrlKey||event.altKey||
+    if((pending&&panel.hidden)||(!enterReview&&!cancelReview)||event.ctrlKey||event.altKey||
       event.metaKey||event.getModifierState?.('AltGraph'))return false;
     if(fromOrigin){
-      // Opening the review leaves focus in place. Tab gives its original
-      // input a way into the review instead of sending Tab to the terminal.
-      if(pending.epoch!==getEpoch()||!pending.returnFocus||
-        event.currentTarget!==pending.returnFocus||event.target!==pending.returnFocus||
-        panel.ownerDocument?.activeElement!==pending.returnFocus)return false;
-    }else if(!panel.contains?.(event.target))return false;
+      // Escape can arrive before the native clipboard reply. Tab still
+      // enters only a visible review belonging to the focused input.
+      const item=pending??(cancelReview?latestRead:null);
+      if(!item?.returnFocus||item.epoch!==getEpoch()||
+        event.currentTarget!==item.returnFocus||event.target!==item.returnFocus||
+        panel.ownerDocument?.activeElement!==item.returnFocus)return false;
+    }else if(!pending||panel.hidden||!panel.contains?.(event.target))return false;
     event.preventDefault();event.stopPropagation();
+    holdKey?.(event);
     if(enterReview)(event.shiftKey?cancel:preview).focus();
-    else {holdKey?.(event);finish('cancel');}
+    else if(pending)finish('cancel');
+    else cancelReads();
     return true;
   }
   panel.addEventListener('keydown',event=>reviewKey(event));

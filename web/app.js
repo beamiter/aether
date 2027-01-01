@@ -1785,7 +1785,7 @@ function acceptLocalPane(result){
 }
 const pasteReviewPanel=document.querySelector('#paste-review');
 const commandBatchDialog=document.querySelector('#command-block-batch-review');
-const holdKey=event=>commandPalette.holdKey(event);
+const holdKey=(event,options)=>commandPalette.holdKey(event,options);
 const pasteReview=installPasteReview({
   panel:pasteReviewPanel,preview:document.querySelector('#paste-preview'),escaped:document.querySelector('#paste-escaped'),
   summary:document.querySelector('#paste-summary'),warning:document.querySelector('#paste-warning'),
@@ -4440,6 +4440,8 @@ function keydown(event){
     if(typeof invoke!=='function'){pasteReview.guardSubmit();return;}
     event.preventDefault?.();
     if(event.repeat)return;
+    // Releasing Shift before V can restart repeat as a fresh Ctrl+V.
+    holdKey(event);
     const readPaste=pasteReview.readNative(invoke('read_terminal_paste',{owner,sshView:sshClipboardView()}),event.currentTarget,!desktopPaste);
     if(desktopPaste)enqueuePasteShortcut(readPaste);
     else if(keyboardView()){
@@ -4451,6 +4453,8 @@ function keydown(event){
   }
   // Reserve remaining desktop paste chords. Ctrl+Alt+V belongs to the PTY.
   if(desktopPaste||(!event.altKey&&event.metaKey&&!event.ctrlKey&&event.key.toLowerCase()==='v')){
+    if(event.repeat)return event.preventDefault();
+    holdKey(event);
     pasteReview.guardSubmit();
     return;
   }

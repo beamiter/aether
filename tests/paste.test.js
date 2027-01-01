@@ -364,6 +364,63 @@ test('a Return queued before a rejected native paste consumes only that press an
  }
 });
 
+test('Escape at the original terminal cancels delayed clipboard delivery and its queued Return',async()=>{
+ for(const reply of [{kind:'text',text:'中文'},{kind:'text',text:'中文\n'},{kind:'image'}]){
+  const h=focusHarness();h.document.activeElement=h.origin;
+  const read=h.readNative(Promise.resolve(reply),h.origin),permit=h.submitPermit();
+  const key={key:'Escape',target:h.origin,currentTarget:h.origin,preventDefault(){},stopPropagation(){}};
+  for(const extra of [{isComposing:true},{keyCode:229},{shiftKey:true},{target:{}}])
+   assert.equal(h.handleOriginKey({...key,...extra}),false);
+  assert.equal(h.handleOriginKey(key),true);
+  assert.equal(await read(),null);
+  assert.equal(permit(),false);
+  assert.equal(h.panel.hidden,true);
+  assert.deepEqual(h.sent,[]);
+  assert.deepEqual(await h.readNative(Promise.resolve({kind:'text',text:'next'}),h.origin)(),{kind:'text',text:'next'});
+ }
+});
+
+test('a cancelled or timed out paste blocks held Return after refocus but accepts the next press',async()=>{
+ for(const blur of [false,true]){
+  let now=0;
+  const h=harness({now:()=>now});
+  const read=h.readNative(Promise.reject(Error('Clipboard read timed out.')),null);
+  const permit=h.submitPermit();
+  if(blur){h.cancelReads();h.cancelReads();}
+  assert.equal(await read(),null);
+  assert.equal(permit(),false);
+  now+=1500;
+  const enter={key:'Enter',preventDefault(){}};
+  assert(h.handleOriginKey({...enter,repeat:true}));
+  assert(!h.handleOriginKey(enter));
+ }
+});
+
+test('held preview keys and IME confirmation never follow focus into a paste action or the terminal',()=>{
+ for(const [key,code] of [['ArrowDown','ArrowDown'],['Tab','Tab'],['Enter','Enter'],['Process','NumpadEnter']]){
+  const hooks={},doc={defaultView:{addEventListener(name,fn){hooks[name]=fn;}}};
+  const h=focusHarness({},doc);
+  const target=key==='Process'?h.confirm:h.preview;
+  doc.activeElement=target;
+  h.offer('中文\n',h.origin);
+  const enter=code.endsWith('Enter');
+  const original={key,code,target,currentTarget:h.panel,shiftKey:enter,isComposing:key==='Process'};
+  assert.equal(reviewKey(h,original).prevented,0);
+  const blocked=(target,repeat)=>{
+   const next={key:enter?'Enter':key,code,target,repeat,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
+   hooks.keydown(next);
+   return !!next.defaultPrevented;
+  };
+  if(!enter)assert(!blocked(target,true));
+  if(enter)hooks.keyup({key:'Shift',code:'ShiftLeft'});
+  if(key==='Process')assert(blocked(h.confirm,false));
+  else reviewKey(h);
+  assert(blocked(h.origin,!enter));
+  hooks.keyup(original);
+  assert(!blocked(h.origin,false));
+ }
+});
+
 test('Tab starts each readonly review at the first line without changing the payload',()=>{
  const h=harness(),focus=[],selection=[];
  h.preview.focus=()=>focus.push('preview');

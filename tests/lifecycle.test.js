@@ -4867,6 +4867,37 @@ const desktopPasteKeys=[
  {key:'V',code:'KeyV',ctrlKey:true,shiftKey:true},
  {key:'Insert',code:'Insert',shiftKey:true},
 ];
+test('releasing a paste modifier first cannot trigger a second paste, v or Insert',async()=>{
+ for(const chord of [...desktopPasteKeys,{key:'v',code:'KeyV',ctrlKey:true}]){
+  const sent=[];
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='read_terminal_paste')return {kind:'text',text:'中文'};
+   if(name==='paste_shell')sent.push(args.text);
+   if(name==='key_event_shell')sent.push(args.event.name);
+  });
+  await h.click('#open');
+  const origin=h.el('#ime-input');
+  const press=key=>{
+   const event={...key,target:origin,currentTarget:origin,preventDefault(){this.defaultPrevented=true;}};
+   h.keydown(event);
+   if(!event.defaultPrevented)origin.handlers.keydown(event);
+   return !!event.defaultPrevented;
+  };
+  assert(press(chord));
+  const key=chord.shiftKey?'Shift':'Control';
+  h.keyup({key,code:key+'Left',target:origin});
+  const next={code:chord.code,key:chord.code==='Insert'?'Insert':'v',ctrlKey:chord.ctrlKey&&chord.shiftKey};
+  assert(press({...next,repeat:false}));
+  assert(press({...next,repeat:true}));
+  await tick();
+  assert.deepEqual(sent,['中文']);
+  h.keyup({...next,target:origin});origin.handlers.keyup(next);
+  assert(press(chord));await tick();
+  assert.deepEqual(sent,['中文','中文']);
+ }
+});
+
 test('Ctrl+Shift+V and Shift+Insert each forward one ordered Ctrl+V for an image and review text',async()=>{
  for(const chord of desktopPasteKeys){
   const delayed=deferred(),seen=[];
