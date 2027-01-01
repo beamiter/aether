@@ -1,6 +1,6 @@
 import {moveRecallFocus, recallKey} from './command-history.js';
 import {bindFilterInput} from './filter-input.js';
-import {pageIndex} from './list-page.js';
+import {focusListItem, pageIndex} from './list-page.js';
 import {createHeldKeys} from './shortcut-settings.js';
 
 const maxDraftLength = 65536;
@@ -148,6 +148,12 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     markCurrent(entry, true);
   }
 
+  function revealSidebarRow(button) {
+    // Native focus scrolling treats rows behind the sticky header as visible.
+    const covered = sidebarHead.getBoundingClientRect().bottom - button.getBoundingClientRect().top;
+    if (covered > 0) sidebar.scrollTop -= Math.ceil(covered);
+  }
+
   function list(view, response, query) {
     if (!response.catalogId || (view.catalogId && view.catalogId !== response.catalogId)) {
       throw new Error('The workflow library changed. Reopen Workflows.');
@@ -168,11 +174,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
           if (!view.entries.includes(entry)) return;
           view.preferred = row.name;
           highlight(view, entry);
-          // Native focus scrolling treats rows behind the sticky header as visible.
-          if (button === entry.sidebar) {
-            const covered = sidebarHead.getBoundingClientRect().bottom - button.getBoundingClientRect().top;
-            if (covered > 0) sidebar.scrollTop -= Math.ceil(covered);
-          }
+          if (button === entry.sidebar) revealSidebarRow(button);
         });
         button.addEventListener('click', () => selectWorkflow(view, entry));
       }
@@ -525,22 +527,24 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     const buttons = view.entries.map(entry => entry[key]);
     const index = buttons.indexOf(event.target);
     const input = fromSidebar ? sidebarToggle : search;
+    let target;
     if (!event.ctrlKey && index >= 0 && ['Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      buttons[event.key === 'Home' ? 0 : buttons.length - 1].focus();
-      return;
-    }
-    if (!event.ctrlKey && buttons.length && (index >= 0 || event.target === input) &&
+      target = buttons[event.key === 'Home' ? 0 : buttons.length - 1];
+    } else if (!event.ctrlKey && buttons.length && (index >= 0 || event.target === input) &&
         (event.key === 'PageDown' || event.key === 'PageUp')) {
       event.preventDefault();
       const start = index < 0 ? view.entries.indexOf(view.choice) : index;
       const height = fromSidebar ? sidebar.clientHeight - sidebarHead.offsetHeight : results.clientHeight;
       const next = pageIndex(view.entries, start, event.key === 'PageDown' ? 1 : -1,
         height, entry => fromSidebar ? entry.sidebar : entry.item);
-      buttons[next].focus();
-      return;
+      target = buttons[next];
+    } else {
+      target = moveRecallFocus(event, input, buttons, view.choice?.[key]);
+      if (target !== event.target) return;
     }
-    moveRecallFocus(event, input, buttons, view.choice?.[key]);
+    focusListItem(event, target);
+    if (fromSidebar && target === event.target && !event.repeat) revealSidebarRow(target);
   }
   picker.addEventListener('keydown', keydown);
   sidebarResults.addEventListener('keydown', keydown);

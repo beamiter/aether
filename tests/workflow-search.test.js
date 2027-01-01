@@ -616,6 +616,39 @@ test('workflow pages follow wrapped rows and independently measure the sidebar v
   assert.equal(h.requests.length, 1);
 });
 
+test('fresh boundary keys reveal a scrolled-away workflow in either list without activating it', async () => {
+  const h = setup(() => list('First', 'Last'));
+  h.workflows.toggle();
+  await turn();
+  const sidebar = h.document.querySelector('#terminal-sidebar');
+  const head = h.document.querySelector('.sidebar-head');
+  sidebar.scrollTop = 120;
+  head.rect = {bottom: 62};
+  for (const side of [false, true]) {
+    const scope = side ? h.sidebar : h.get('picker');
+    const last = side ? h.sidebar.children[1] : h.button(1);
+    const reveals = [];
+    last.scrollIntoView = options => reveals.push(options.block);
+    last.rect = {top: 62};
+    last.focus();
+    last.rect = {top: 44};
+    for (const [key, ctrlKey] of [['End', false], ['End', true], ['PageDown', false], ['ArrowDown', false]]) {
+      const count = reveals.length;
+      assert(h.key(key, {ctrlKey, repeat: true}, scope));
+      assert.equal(reveals.length, count);
+      assert(h.key(key, {ctrlKey}, scope));
+      assert.equal(reveals.length, count + 1);
+      assert.equal(reveals.at(-1), 'nearest');
+      assert.equal(h.focus(), last);
+      last.rect = {top: 62};
+    }
+    assert(!h.key('End', {isComposing: true}, scope));
+    assert.equal(reveals.length, 4);
+  }
+  assert.equal(sidebar.scrollTop, 102, 'account for the sticky sidebar header');
+  assert.equal(h.requests.length, 1);
+});
+
 test('returning to workflow search cancels a pending review even when the text is unchanged', async () => {
   let finish;
   const h = setup(request => request.action === 'select' ?
