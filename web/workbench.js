@@ -363,10 +363,14 @@ export function installWorkbench(document, options) {
   get('center-back').addEventListener('click',() => closeCenter());
   get('center-all').addEventListener('click',() => showTool('all'));
   panel.addEventListener('keydown',event => {
+    // The Back button and Escape can return focus to the PTY before keyup.
+    if (event.key === 'Enter' && event.target === get('center-back')) holdReviewKey(event,options.holdKey);
     if (event.key === 'Escape' && !event.defaultPrevented && !composing() &&
         !event.isComposing && event.keyCode !== 229 &&
         !event.target.closest('input, textarea, select, [contenteditable], canvas, dialog')) {
       event.preventDefault();
+      if (event.repeat || !panel.dataset.center) return;
+      options.holdKey?.(event);
       closeCenter();
     }
   });

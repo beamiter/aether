@@ -1,3 +1,4 @@
+import {createHeldKeys} from '../web/shortcut-settings.js';
 import {installWelcomeThemes, installWorkbench} from '../web/workbench.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1237,6 +1238,35 @@ test('Settings keeps the parent form and return button in place while opening ch
     source.click();
     assert.equal(origin,source);
     assert.equal(parent.open,true);
+  }
+});
+
+test('returning from Files by keyboard keeps Enter and Escape out of the shell until release', () => {
+  const {document,get} = fixture(), held = createHeldKeys();
+  const panel = get('terminal-tools'), back = get('center-back'), heading = get('center-heading');
+  heading.closest = () => null;
+  let closed = 0;
+  mountWorkbench(document,get,{holdKey:held.hold,toolPanelFocus:{close(){ closed++; }}});
+  for (const code of ['Enter','NumpadEnter','Escape']) {
+    panel.dataset.center = 'ssh-files';
+    const escape = code === 'Escape', before = closed;
+    const key = {code,key:escape?'Escape':'Enter'};
+    const press = extra => panel.emit('keydown',{target:escape?heading:back,...key,...extra});
+    for (const guard of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]) {
+      press(guard);
+      assert.equal(held.blocks({...key,repeat:true}),false);
+    }
+    press({target:{closest:() => get('files-filter')}});
+    assert.equal(held.blocks({...key,repeat:true}),false);
+    assert.equal(press({repeat:true}).defaultPrevented,true);
+    assert.equal(closed,before);
+    const initial = press();
+    if (!escape && !initial.defaultPrevented) back.click();
+    assert.equal(closed,before+1);
+    assert.equal(held.blocks({...key,repeat:true}),true);
+    held.release(key);
+    assert.equal(held.blocks(key),false);
+    assert.equal(held.blocks({...key,repeat:true}),false);
   }
 });
 
