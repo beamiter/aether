@@ -122,6 +122,9 @@
 .command-block-git button {color: var(--accent);border-color: var(--accent-border);background: var(--accent-soft);}
 .command-block-git button:hover:enabled {background: var(--accent-mid);}
 .terminal-actions {gap: 3px;}
+/* Directory and Git probes finish independently. Anchor the tab controls
+   as soon as a session opens, before either label is available. */
+#open[hidden] ~ .terminal-actions:not(.terminal-utilities) {margin-inline-start: auto;}
 .terminal-actions > button, .terminal-actions > .toolbar-menu > summary {
   color: var(--muted);
   padding-inline: 8px;
@@ -143,7 +146,7 @@
   pointer-events: none;
 }
 #git-changes-open {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   min-width: 30px;
@@ -157,6 +160,9 @@
   font-weight: 550;
   font-size: .9rem;
 }
+/* Give the branch its normal width before filling spare space with the
+   directory. Long branches can still shrink when split labels appear. */
+#git-changes-open:not([hidden]) + #terminal-location:not(:has(.editor-location)) {flex-basis: 0;}
 #git-changes-open .ui-icon {flex: 0 0 14px; width: 14px; height: 14px;}
 #git-changes-open span, #git-branch, #git-filename, #git-files bdi {
   text-overflow: ellipsis;
@@ -198,12 +204,10 @@
   .terminal-toolbar:has(.editor-location) #git-changes-open span {display: none;}
 }
 @container workbench (width >= 63rem) {
-  .terminal-toolbar:has(.editor-location) #git-changes-open {flex-shrink: 1;}
   #terminal-location:has(.editor-location) {min-width: 14ch;}
 }
 @container workbench (width < 58rem) {
   #git-changes-open:not([hidden]) + #terminal-location:not(:has(.editor-location)) {display: none;}
-  .terminal-toolbar:has(#git-changes-open:not([hidden])) .terminal-actions:not(.terminal-utilities) {margin-inline-start: auto;}
 }
 @container workbench (width < 53rem) {
   .terminal-actions > .toolbar-menu > summary span {display: none;}
@@ -217,7 +221,8 @@
   #terminal-location:not(:has(.editor-location)) {display: none;}
   #split-focused-columns, #pane-menu > summary {margin-inline-start: 0;}
   #split-focused-columns::before,#pane-menu > summary::before,.terminal-utilities::before {display: none;}
-  .terminal-utilities {margin-inline-start: auto;}
+  .terminal-utilities {margin-inline-start: 0;}
+  #open:not([hidden]) ~ .terminal-utilities {margin-inline-start: auto;}
 }
 @container workbench (width < 35rem) {
   #terminal-location:not(:has(.editor-marker:is([data-diagnostic],[data-shell],[data-unsaved]))) {display: none;}
@@ -230,6 +235,12 @@
 }
 @container workbench (width < 330px) {
   .terminal-toolbar {flex-wrap: wrap;}
+  .terminal-utilities {margin-inline-start: auto;}
+  /* Reserve the icon and dirty indicator even outside a repository so
+     the tools cannot wrap and put Close under a pointer over Workflows. */
+  .terminal-toolbar:has(#open[hidden]) {gap: 1px; padding-inline: 2px;}
+  #git-changes-open {min-width: 32px;}
+  .terminal-toolbar:has(#open[hidden] ~ #git-changes-open[hidden])::before {content: ""; flex: 0 0 32px;}
 }
 /* Let the Git hint use the status text's space. Keep its line height and
    the grid dimensions so the companion stays under the pointer. */

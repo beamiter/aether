@@ -91,6 +91,23 @@ test('toolbar is the first workbench row and settings cannot bring back the old 
   assert.match(html,/<aside id="terminal-sidebar"[^]*?id="workspace-group-tab-list"[^]*?<\/aside>/);
 });
 
+test('directory and Git probes cannot displace the active tab controls',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const css=await readFile(new URL('../web/terminal-workspace.css',import.meta.url),'utf8');
+  const html=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
+  // Both the active-session selector and the narrow placeholder rely on
+  // these controls sharing the toolbar in this order.
+  const toolbar=html.slice(html.indexOf('<div class="terminal-toolbar"'),html.indexOf('<section id="workflow-picker"'));
+  assert.match(toolbar,/id="open"[^]*?id="git-changes-open"[^]*?id="terminal-location"[^]*?class="terminal-actions"[^]*?id="terminal-close-tab"/);
+  assert.match(css,/#open\[hidden\] ~ \.terminal-actions:not\(\.terminal-utilities\)\s*\{margin-inline-start: auto;/);
+  assert.match(css,/^#git-changes-open\s*\{\s*flex: 0 1 auto;/m);
+  const wrapped=css.match(/@container workbench \(width < 330px\) \{([^]*?)\n\}/)?.[1];
+  const width=wrapped?.match(/#git-changes-open \{min-width: (\d+px);/)?.[1];
+  const reserved=wrapped?.match(/#git-changes-open\[hidden\]\)::before \{[^}]*flex: 0 0 (\d+px);/)?.[1];
+  assert.ok(width);
+  assert.equal(reserved,width);
+});
+
 function sidebarFixture() {
   let resize,mutate;
   const nodes={}, get=id=>nodes[id]??={listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},
