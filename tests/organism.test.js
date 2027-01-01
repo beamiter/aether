@@ -56,7 +56,9 @@ async function companion(t, expanded = true) {
     ResizeObserver:class {observe() {} disconnect() {}},
     MutationObserver:class {
       constructor(callback) {this.callback = callback;}
-      observe(node,options) {if (options.attributeFilter.includes('hidden')) watchers.set(node,this.callback);}
+      observe(node,{attributeFilter}) {
+        watchers.set(node,records=>this.callback(records.filter(r=>attributeFilter.includes(r.attributeName))));
+      }
       disconnect() {watchers.clear();}
     },
   };
@@ -67,7 +69,7 @@ async function companion(t, expanded = true) {
       nodes.set(selector, {
         hidden:selector.startsWith('#organism-'), children:[], querySelector:find,
         getBoundingClientRect:()=>({top:0,bottom:300,width:500}),
-        getAttribute:key=>attrs.get(key), setAttribute:(key,value)=>attrs.set(key,value),
+        getAttribute:key=>attrs.get(key), setAttribute:(key,value)=>attrs.set(key,value), removeAttribute:key=>attrs.delete(key),
         addEventListener(name, handler) {
           if (name === 'close') this.onclose = handler;
           else this[name] = handler;
@@ -383,6 +385,54 @@ test('occupied space is vacated immediately but brief gaps do not make a static 
   const count = requests.length;
   await tick(10000);
   assert.equal(requests.length,count,'static motion must become idle again');
+});
+
+test('opening Actions on an expanded command clears the pose before it can cover the output',async t=>{
+  const {list,full,compact,find,fire,flush,tick,watchers} = await companion(t);
+  const card = find('.command-block'), attributeName = 'data-inspecting';
+  card.open = true;
+  card.getBoundingClientRect = () => ({bottom:card.getAttribute(attributeName) ? 275 : 90});
+  list.children = [card];
+  const mouse = {button:0,pointerId:1,clientX:50,clientY:40};
+  fire('pointerdown',mouse);
+  fire('pointerup',mouse);
+  card.setAttribute(attributeName,'true');
+  watchers.get(list)([{target:card,attributeName,oldValue:null}]);
+  assert(full.hidden && compact.hidden);
+  await tick(640);
+  assert(compact.hidden,'preserve the normal input hold');
+  await tick(100);
+  assert(full.hidden && !compact.hidden);
+  card.removeAttribute(attributeName);
+  watchers.get(list)([{target:card,attributeName,oldValue:'true'}]);
+  await flush();
+  await tick(260);
+  assert(!full.hidden && compact.hidden);
+});
+
+test('font changes vacate wrapped output immediately even when the list size stays fixed',async t=>{
+  const {list,full,compact,fire,tick,requests} = await companion(t);
+  const zoom = (key,bottom) => {
+    fire('keydown',{key,ctrlKey:true});
+    list.children = [{getBoundingClientRect:()=>({bottom})}];
+    fire('aether-terminal-font');
+  };
+  zoom('=',150);
+  assert(!full.hidden && compact.hidden);
+  zoom('=',275);
+  assert(full.hidden && compact.hidden);
+  await tick(720);
+  assert(full.hidden && !compact.hidden);
+  for (const bottom of [150,275,150]) {
+    zoom(bottom===150 ? '-' : '=',bottom);
+    await tick(320);
+    assert(full.hidden && !compact.hidden);
+  }
+  await tick(420);
+  assert(!full.hidden && compact.hidden);
+  const count = requests.length;
+  await tick(10000);
+  assert.equal(requests.length,count);
 });
 
 test('a static pose returns after native paste review and command region selection without another keystroke',async t=>{

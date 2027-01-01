@@ -41,7 +41,7 @@ test('review shows the exact endpoint, session, argument boundaries and deployme
 const html = readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
 const idsInMarkup = new Set([...html.matchAll(/ id="([^"]+)"/g)].map(([,id]) => '#'+id));
 function fixture(...replies) {
-  const calls = [], connections = [], files = [];
+  const calls = [], connections = [], files = [], held = [];
   function element() {
     const listeners = {};
     return {dataset:{},children:[],value:'',classList:{toggle(){}},
@@ -75,8 +75,9 @@ function fixture(...replies) {
     const reply = replies.shift();
     if (reply instanceof Error) throw reply;
     return reply;
-  },{connect:(target,selection) => connections.push({target,selection}),files:target => files.push(target)});
-  return {hosts,get,ids,dialog,document,list,search,calls,connections,files,
+  },{connect:(target,selection) => connections.push({target,selection}),files:target => files.push(target),
+    holdKey:event => held.push(event.code)});
+  return {hosts,get,ids,dialog,document,list,search,calls,connections,files,held,
     action:(name,index=0) => buttons(list.children[index]).find(b => b.dataset.action === name),
     filter:value => { search.value = value; search.emit('input'); },
     kind:value => { get('kind').value = value; get('kind').emit('change'); },
@@ -220,6 +221,23 @@ test('navigation jumps among enabled results in a full library without invoking 
     h.key('Enter',flags);
   }
   assert.deepEqual(h.calls,[{operation:'list'}]);
+});
+
+test('remote host review reserves the keys that can return focus to Files or a terminal',async () => {
+  const h = fixture(library());
+  await h.hosts.open();
+  const press = (key, flags = {}) => {
+    const code = flags.code ?? key;
+    h.key(key,{code,...flags});
+    h.document.emit('keyup',{key,code});
+  };
+  for(const flags of [{isComposing:true},{keyCode:229},{defaultPrevented:true},
+      {target:{tagName:'TEXTAREA'}},{target:{tagName:'SELECT'}}]) press('Enter',flags);
+  assert.deepEqual(h.held,[]);
+  press('Escape',{target:{tagName:'TEXTAREA'}});
+  press('Enter',{target:h.get('close'),shiftKey:true});
+  press('Enter',{target:h.get('launch-confirm'),code:'NumpadEnter'});
+  assert.deepEqual(h.held,['Escape','Enter','NumpadEnter']);
 });
 
 test('a held Enter cannot approve, cancel, save or activate a new row when focus moves',async () => {

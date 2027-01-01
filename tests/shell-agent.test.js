@@ -335,6 +335,50 @@ test('edited drafts require the latest inspection, copy is local and insertion r
   assert.equal(blocked,1);
 });
 
+test('releasing Shift before Return cannot run the newly inserted draft',async t=>{
+  const h=fixture(t,review,ready,review,ready);
+  for(const code of ['Enter','NumpadEnter']){
+    await h.panel.toggle();
+    h.key('Enter',{target:h.get('insert'),code,shiftKey:true});
+    await h.click('insert');
+    assert.equal(h.document.activeElement,'terminal');
+    h.document.emit('keyup',{key:'Shift',code:'ShiftLeft'});
+    let blocked=0;
+    const press={key:'Enter',code,repeat:false,stopImmediatePropagation(){blocked++;}};
+    h.document.emit('keydown',press);
+    h.document.emit('keyup',press);
+    h.document.emit('keydown',press);
+    assert.equal(blocked,1);
+  }
+  assert.deepEqual(h.kinds(),['open','insert','open','insert']);
+});
+
+test('Escape stays with Shell Agent while text editing and composition keep their own keys',async t=>{
+  const h=fixture(t,review);
+  await h.panel.toggle();
+  let blocked=0;
+  const down=(key,target,extra={})=>h.document.emit('keydown',{
+    key,code:key,target,repeat:true,stopImmediatePropagation(){blocked++;},...extra,
+  });
+  for(const target of [h.get('draft'),h.get('input')]){
+    h.key('Enter',{target,code:'Enter'});
+    down('Enter',target);
+    h.document.emit('keyup',{key:'Enter',code:'Enter'});
+  }
+  for(const flags of [{isComposing:true},{keyCode:229},{defaultPrevented:true}]){
+    h.key('Escape',{code:'Escape',...flags});
+    down('Escape',h.get('draft'));
+    assert(h.dialog.open);
+  }
+  assert.equal(blocked,0);
+  h.key('Escape',{code:'Escape'});
+  assert.equal(h.document.activeElement,'terminal');
+  down('Escape','terminal');
+  h.document.emit('keyup',{key:'Escape',code:'Escape'});
+  down('Escape','terminal');
+  assert.equal(blocked,1);
+});
+
 test('a stale proposal permits local review or replacement but never inserts',async t => {
   const h = fixture(t,{...review,proposal:{...review.proposal,stale:true},message:'Prompt changed'});
   await h.panel.toggle();

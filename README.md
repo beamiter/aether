@@ -67,7 +67,9 @@ By default, the same scene stays behind **Block**, **Chat**, **Unified** and
 to the welcome screen. You can also switch scenes under **Settings →
 Wallpaper** and toggle **Keep wallpaper in terminal sessions** there, even
 if the welcome screen is disabled. Animation slows during typing and terminal
-output, and pauses when the window loses focus or a modal dialog opens.
+output. After 12 seconds without input, it uses fewer frames even if commands
+are still printing. Moving the pointer restores the interactive rate.
+Animation pauses when the window loses focus or a modal dialog opens.
 Clear **Animate wallpaper** in Settings to keep the welcome and workspace
 scenes still. **Toggle wallpaper animation** in the command palette does the
 same, also searchable as `切换壁纸动画` or `壁纸动画`. To assign a shortcut,

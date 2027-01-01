@@ -347,7 +347,7 @@ export function installCommandBlocks(document,{getOwner,read,reviewGit,changeVis
     isCurrent:batchIsCurrent,
     verifyCopy:verifyBatchCopy,
     copyText,
-    insert:insertBatch,
+    insert:insertBatch,holdKey,
     onInserted:mode=>{
       status.textContent=mode==='first'?'First command inserted. Edit it at the shell prompt.':'Commands inserted. Edit them at the shell prompt.';
       returnToTerminal();

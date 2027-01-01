@@ -66,9 +66,9 @@ test('each scene handles narrow welcome and large passive workspaces with balanc
 });
 
 function sceneClock(surfaceId) {
-  let observer, id = 0;
+  let observer, delay, id = 0;
   const tasks = new Map();
-  const schedule = callback => { tasks.set(++id,callback); return id; };
+  const schedule = (callback,ms) => { delay=ms;tasks.set(++id,callback);return id; };
   const cancel = id => tasks.delete(id);
   const reduced = new EventTarget();
   const win = Object.assign(new EventTarget(), {
@@ -95,7 +95,8 @@ function sceneClock(surfaceId) {
   });
   const pulse = {animationName:'aether-aura-breathe', pause() { this.paused = true; }};
   const mounted = [];
-  const host = {before:(...nodes) => mounted.unshift(...nodes), attachShadow:() => ({append() {}})};
+  const host = {before:(...nodes) => mounted.unshift(...nodes), attachShadow:() => ({append() {}}),
+    getBoundingClientRect:() => ({left:0,top:0})};
   const overlay = {cloneNode:()=>host};
   const decoration = {
     querySelector:selector=>selector==='.weather-art'?overlay:null,
@@ -115,8 +116,59 @@ function sceneClock(surfaceId) {
     cb();
     assert.equal(tasks.size,1);
   }
-  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse,mounted,host,surface};
+  return {tasks,document,win,reduced,resize,refresh,next,canvases,pulse,mounted,host,surface,delay:()=>delay};
 }
+
+test('quiet scenes save frames until real interaction, even when a terminal keeps printing', t => {
+  let now = 60000;
+  t.mock.method(performance,'now',()=>now);
+  for (const work of [false,true]) {
+    const {tasks,document,resize,next,pulse,delay} = sceneClock(work?'workspace-wallpaper':'startup-welcome');
+    resize(720);
+    next();
+    const active = delay();
+    now += 12000;
+    noteWallpaperActivity();
+    next();next();
+    const quiet = delay();
+    assert.ok(quiet > active);
+    assert.equal(Math.round(1000/(quiet+6)), work ? 8 : 12);
+    const phase = pulse.currentTime;
+    for (let i=0;i<8;i++) {
+      now += quiet+6;
+      noteWallpaperActivity();
+      next();next();
+      assert.ok(Math.abs(delay()-quiet) < 0.01);
+    }
+    assert.ok(pulse.currentTime > phase,'the scene keeps moving');
+    const move = Object.assign(new Event('pointermove'),{clientX:10,clientY:20,pointerType:'mouse'});
+    for (let i=0;i<40;i++) document.dispatchEvent(move);
+    assert.equal(tasks.size,1);
+    assert.equal(delay(),undefined,'resume on the next animation frame');
+    now+=16;next();
+    assert.ok(delay()<quiet);
+    now+=1000;
+  }
+});
+
+test('pointer or wheel activity cannot wake a paused scene or replace its Daylight timer', t => {
+  let now=20000;
+  t.mock.method(performance,'now',()=>now);
+  const {tasks,document,win,surface,resize,refresh}=sceneClock('workspace-wallpaper');
+  resize(720);
+  now+=15000;
+  win.dispatchEvent(new Event('blur'));
+  for (const event of ['pointerdown','pointermove','wheel','beforeinput']) document.dispatchEvent(new Event(event));
+  assert.equal(tasks.size,0);
+  surface.dataset.theme='daylight';
+  refresh.setMotion(false);
+  win.dispatchEvent(new Event('focus'));
+  const wake=[...tasks.keys()];
+  assert.equal(wake.length,1);
+  now+=30000;
+  for (const event of ['pointerdown','pointermove','wheel','keydown']) document.dispatchEvent(new Event(event));
+  assert.deepEqual([...tasks.keys()],wake);
+});
 
 test('workspace keyboard activity retains a static sample, output cannot delay resumption',t=>{
   let now=1000;

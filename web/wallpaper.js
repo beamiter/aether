@@ -5,8 +5,9 @@ export function noteWallpaperActivity() {
   busyUntil = performance.now() + 680;
 }
 
-export function frameRate(work, busy, slow) {
+export function frameRate(work, busy, slow, resting = false) {
   if (slow) return 8;
+  if (resting) return work ? 8 : 12;
   if (busy) return work ? 10 : 15;
   return work ? 24 : 36;
 }
@@ -117,7 +118,8 @@ export function installWallpapers(document, surfaces, decoration) {
   const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
   let active = [], animations = [], target, pointer;
   let timer, raf, last, due, slowUntil = 0, misses = 0, time = 0;
-  let typingUntil = 0;
+  const idleMs = 12000;
+  let typingUntil = 0, restAt = null;
   let focused = document.hasFocus();
   let motion = true;
   function updatePointer(dt) {
@@ -143,6 +145,18 @@ export function installWallpapers(document, surfaces, decoration) {
   function schedule(delay) {
     timer = win.setTimeout(() => { raf = win.requestAnimationFrame(tick); }, delay);
   }
+  // PTY output alone can run for hours. Only a user gesture brings the
+  // background back to interactive speed, without waiting out a slow frame.
+  function interact() {
+    if (restAt === null) return;
+    const now = performance.now();
+    if (now >= restAt) {
+      win.clearTimeout(timer);
+      win.cancelAnimationFrame(raf);
+      raf = win.requestAnimationFrame(tick);
+    }
+    restAt = now + idleMs;
+  }
   function tick() {
     const now = performance.now();
     // A transparent terminal sees every workspace animation underneath it.
@@ -166,11 +180,12 @@ export function installWallpapers(document, surfaces, decoration) {
       slowUntil = now + 1800;
       misses = 0;
     }
-    const rate = frameRate(active[0].work, now < busyUntil, now < slowUntil);
+    const rate = frameRate(active[0].work, now < busyUntil, now < slowUntil, now >= restAt);
     due = now + 1000/rate;
     schedule(Math.max(0, due-end-6));
   }
   function refresh() {
+    restAt = null;
     win.cancelAnimationFrame(raf);
     win.clearTimeout(timer);
     active = scenes.filter(scene => scene.visible());
@@ -192,6 +207,7 @@ export function installWallpapers(document, surfaces, decoration) {
     paint();
     if (!paused && motion && !reduced.matches) {
       last = due = performance.now();
+      restAt = last + idleMs;
       raf = win.requestAnimationFrame(tick);
     } else if (!paused && active.some(scene => scene.surface.dataset.theme === 'daylight')) {
       // Reduced motion keeps a still photograph. Only the local clock changes.
@@ -215,13 +231,16 @@ export function installWallpapers(document, surfaces, decoration) {
   dialogs.observe(document.body, {subtree:true, attributeFilter:['open']});
   const passive = {capture:true, passive:true};
   const typing = () => {
+    interact();
     noteWallpaperActivity();
     typingUntil = busyUntil;
   };
   for (const name of ['keydown','beforeinput']) document.addEventListener(name, typing, passive);
-  document.addEventListener('wheel', noteWallpaperActivity, passive);
+  document.addEventListener('wheel', () => { interact(); noteWallpaperActivity(); }, passive);
+  document.addEventListener('pointerdown', interact, passive);
   document.addEventListener('pointermove', event => {
     if (focused && motion && !reduced.matches && active.length && event.pointerType !== 'touch') {
+      interact();
       target = {x:event.clientX, y:event.clientY};
     }
   }, passive);

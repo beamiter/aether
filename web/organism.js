@@ -346,8 +346,10 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     }, options);
     document.addEventListener('pointermove', move, {...options, passive:true});
     for (const name of ['pointerup','pointercancel']) document.addEventListener(name, release, options);
-    for (const name of ['visibilitychange','aether-tab-privacy-changed','aether-terminal-font','selectionchange','close'])
+    for (const name of ['visibilitychange','aether-tab-privacy-changed','selectionchange','close'])
       document.addEventListener(name, refresh, options);
+    // A zoom shortcut can rewrap cards while the prompt and list stay the same size.
+    document.addEventListener('aether-terminal-font', layout, options);
     win.addEventListener('focus', refresh, {signal:controller.signal});
     win.addEventListener('blur', () => {actionKeys.clear();updateOwner();}, {signal:controller.signal});
     media?.addEventListener('change', refresh, {signal:controller.signal});
@@ -365,7 +367,8 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
           change.target.getAttribute(change.attributeName) !== change.oldValue)) layout();
     });
     const attributes = {attributes:true, attributeOldValue:true};
-    mutation.observe(list, {...attributes, subtree:true, childList:true, attributeFilter:['open','hidden']});
+    // Actions can grow an already open card without resizing the list.
+    mutation.observe(list, {...attributes, subtree:true, childList:true, attributeFilter:['open','hidden','data-inspecting']});
     for (const dialog of document.querySelectorAll('dialog')) mutation.observe(dialog, {...attributes, attributeFilter:['open']});
     for (const selector of ['#terminal-panel','#command-block-tools','#active-pane','#paste-review','#block-region-controls']) {
       mutation.observe(document.querySelector(selector), {...attributes, attributeFilter:['hidden','open','data-chat-surface']});

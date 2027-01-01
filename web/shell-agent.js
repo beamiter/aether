@@ -3,6 +3,7 @@ import {commandExitLabel,commandFailed} from './command-outcome.js';
 // The webview keeps unsent edits only while the same attachment is active.
 import {commandDuration} from './command-block-navigation.js';
 import {installSavedTasks} from './shell-agent-saved.js';
+import {createHeldKeys} from './shortcut-settings.js';
 
 export function installShellAgent(document, {invoke, getOwner, copy, focusTerminal, matchesToggle,canPark=()=>false}) {
   const dialog = document.querySelector('#shell-agent');
@@ -375,20 +376,19 @@ export function installShellAgent(document, {invoke, getOwner, copy, focusTermin
   });
   // Holding Enter on Insert must not submit the command when focus moves
   // from that button to the terminal, even if the native reply is instant.
-  const heldEnter = new Set();
+  const held = createHeldKeys();
   document.addEventListener('keydown',event => {
-    if (event.key !== 'Enter' || !event.repeat || !heldEnter.has(event.code)) return;
-    if (dialog.open && (event.target === input || event.target === draft)) return;
+    if (event.key === 'Enter' && dialog.open && (event.target === input || event.target === draft)) return;
+    if (!held.blocks(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   },true);
-  document.addEventListener('keyup',event => {
-    if (event.key === 'Enter') heldEnter.delete(event.code);
-  },true);
+  document.addEventListener('keyup',held.release,true);
+  document.defaultView?.addEventListener('blur',held.clear);
   dialog.addEventListener('keydown',event => {
     if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 ||
         event.getModifierState?.('AltGraph')) return;
-    if (event.key === 'Enter') heldEnter.add(event.code);
+    if (!event.repeat && (event.key === 'Enter' || event.key === 'Escape')) held.hold(event);
     const toggleKey = matchesToggle ? matchesToggle(event) :
       event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'g';
     if (toggleKey || event.key === 'Escape') {

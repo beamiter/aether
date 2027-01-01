@@ -6,7 +6,7 @@ export const validBatchText=text=>typeof text==='string'&&text.length>0&&!text.i
   !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)&&
   new TextEncoder().encode(text).length<=MAX_BATCH_BYTES;
 
-export function installCommandBlockBatchReview(document,{getOwner,isCurrent,verifyCopy,copyText,insert,onInserted=()=>{}}){
+export function installCommandBlockBatchReview(document,{getOwner,isCurrent,verifyCopy,copyText,insert,holdKey,onInserted=()=>{}}){
   const node=suffix=>document.querySelector(`#command-block-batch-review${suffix?'-'+suffix:''}`);
   const dialog=node(''),commands=node('commands'),status=node('status'),copy=node('copy'),submit=node('insert'),dismiss=node('close');
   let active=null,inserting=false,copying=false;
@@ -84,11 +84,17 @@ export function installCommandBlockBatchReview(document,{getOwner,isCurrent,veri
   submit.addEventListener('click',()=>void insertBatch());
   dismiss.addEventListener('click',()=>close());
   dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
-  dialog.addEventListener('close',()=>{active=null;commands.value='';copy.disabled=submit.disabled=true;});
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return; // A newer review opened before the queued close event.
+    active=null;commands.value='';copy.disabled=submit.disabled=true;
+  });
   dialog.addEventListener('keydown',event=>{
-    if(event.isComposing||event.keyCode===229)return;
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
     if(event.key==='Enter'){event.preventDefault();event.stopPropagation?.();}
-    else if(event.key==='Escape'){event.preventDefault();event.stopPropagation?.();close();}
+    else if(event.key==='Escape'){
+      event.preventDefault();event.stopPropagation?.();
+      if(!event.repeat){holdKey?.(event);close();}
+    }
   });
   return {open,invalidate,close};
 }

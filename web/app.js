@@ -6019,6 +6019,7 @@ function revealRemoteTerminal(){
   if(sessionTools.open)toolPanelFocus.close(sessionTools);
 }
 const remoteHosts=installRemoteHosts(document,invoke,{
+  holdKey,
   manual(){revealRemoteTerminal();showSsh();},
   connect({profile,files},selection,dismiss){
     const helper=profile.connection==='aether';

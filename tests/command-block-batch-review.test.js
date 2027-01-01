@@ -10,7 +10,7 @@ function setup(options={}){
   showModal(){this.open=true;},close(){this.open=false;this.handlers.close?.();}});
  const origin=element(),document={activeElement:origin,querySelector(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);}};
  const control=suffix=>document.querySelector(`#command-block-batch-review${suffix?'-'+suffix:''}`);
- const controller=installCommandBlockBatchReview(document,{getOwner:()=>owner,isCurrent:()=>valid,verifyCopy:options.verifyCopy,
+ const controller=installCommandBlockBatchReview(document,{getOwner:()=>owner,isCurrent:()=>valid,verifyCopy:options.verifyCopy,holdKey:options.holdKey,
   copyText:async text=>{calls.copy.push(text);return options.copy?.(text);},
   insert:async view=>{calls.insert.push(view);return options.insert?options.insert(view):true;},onInserted:options.onInserted});
  const snapshot={owner,records:[record(2),record(5,'b')],text:'printf café\nprintf "é 👋"'};
@@ -45,6 +45,34 @@ test('Enter on insert never activates and Escape closes without delivery',()=>{
  const h=setup();h.controller.open(h.snapshot);
  assert(h.key('Enter',{target:h.control('insert')}).prevented);assert.equal(h.calls.insert.length,0);
  assert(h.key('Escape').prevented);assert.equal(h.control('').open,false);assert.equal(h.calls.insert.length,0);assert(h.origin.focused);
+});
+test('only a fresh Escape dismisses a batch and it stays reserved after focus returns',()=>{
+ const held=[],h=setup({holdKey:event=>held.push(event.code)});
+ h.controller.open(h.snapshot);
+ for(const flags of [{repeat:true},{defaultPrevented:true},{isComposing:true},{keyCode:229}]){
+  h.key('Escape',{code:'Escape',...flags});
+  assert(h.control('').open);
+ }
+ assert.deepEqual(held,[]);
+ h.key('Escape',{code:'Escape'});
+ assert.deepEqual(held,['Escape']);
+ assert(h.origin.focused);
+});
+test('a queued close from an earlier batch leaves the next review intact',async()=>{
+ const h=setup();
+ h.controller.open(h.snapshot);
+ h.controller.close();
+ assert.equal(h.control('commands').value,'');
+ assert(h.controller.open({...h.snapshot,text:'new draft'}));
+ h.control('').handlers.close();
+ assert.equal(h.control('commands').value,'new draft');
+ assert(!h.control('copy').disabled);
+ assert(!h.control('insert').disabled);
+ h.control('insert').handlers.click();
+ await tick();
+ assert.equal(h.calls.insert[0].text,'new draft');
+ assert.equal(h.control('commands').value,'');
+ assert(h.control('copy').disabled&&h.control('insert').disabled);
 });
 test('only explicit insert delivers a frozen snapshot and definitive success closes',async()=>{
  let focused=false;const h=setup({onInserted:()=>{focused=true;}});h.controller.open(h.snapshot);

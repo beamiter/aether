@@ -1,5 +1,6 @@
 import {bindFilterInput} from './filter-input.js';
 import {pageIndex} from './list-page.js';
+import {holdReviewKey} from './shortcut-settings.js';
 
 // Display stored targets without testing connections or staging a deployment.
 // The native side always resolves a revision + index again before launching.
@@ -55,7 +56,7 @@ export function launchReview(p) {
   return lines.join('\n');
 }
 
-export function installRemoteHosts(document, invoke, {connect, files, manual}) {
+export function installRemoteHosts(document, invoke, {connect, files, manual, holdKey}) {
   const get = key => document.querySelector('#remote-host-' + key);
   const dialog = document.querySelector('#remote-hosts');
   const list = get('list'), search = get('search'), kind = get('kind'), form = get('form'), status = get('status');
@@ -417,10 +418,14 @@ export function installRemoteHosts(document, invoke, {connect, files, manual}) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return;
     // A held Enter can follow focus from a row into review, or from a
     // confirmation into the next row. Keep native multiline editing.
-    if (held && event.target.tagName !== 'TEXTAREA' && event.target.tagName !== 'SELECT') {
+    const editing = event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT';
+    if (held && !editing) {
       event.preventDefault();
       return;
     }
+    // Enter or Escape can return focus to the PTY or the Files form
+    // before keyup. Keep the same press out of that new destination.
+    if (!input.composing && (!editing || event.key === 'Escape')) holdReviewKey(event, holdKey);
     if (busy || !filterReady() || event.altKey || event.metaKey || event.shiftKey) return;
     let key = event.key;
     if (event.ctrlKey) {
