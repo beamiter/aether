@@ -149,7 +149,8 @@ export function visibleGridText(frame,canvas,viewport,join=true){
 
 function sameSelectionSource(previous,next,range,previousWraps,nextWraps,copyRowText) {
   if (!Object.isFrozen(previous) || !Object.isFrozen(next)) return false;
-  const {top,bottom,left,right} = rectangleRange(next.cols,range.anchor,range.active);
+  const bounds = rectangleRange(next.cols,range.anchor,range.active);
+  const {top,bottom,left,right} = bounds;
   const first = Math.min(range.anchor,range.active), last = Math.max(range.anchor,range.active);
   const before = admittedRows(previous.rows), after = admittedRows(next.rows);
   for (let row=top;row<=bottom;row++) {
@@ -159,9 +160,17 @@ function sameSelectionSource(previous,next,range,previousWraps,nextWraps,copyRow
       // Only exact-base patches preserve every other column. Admission
       // forbids splitting a wide pair at either edge of the patch.
       const span = !copyRowText && cellSpanForBase(updated,cells);
-      if (!span || !Object.isFrozen(updated)) return false;
-      if (range.rectangle ? span.first < right && span.last > left :
-          row*next.cols + span.first <= last && row*next.cols + span.last > first) return false;
+      if (!Object.isFrozen(updated)) return false;
+      if (range.rectangle) {
+        if (span && (span.first >= right || span.last <= left)) continue;
+        // Whole-row updates may change only cells beside the rectangle.
+        // Check the visible cells, including any wide glyph crossing an edge.
+        const band = rectangleRow(cells,next.cols,bounds);
+        for (let col=band.left;col<band.right;col++) {
+          const a = rowCell(cells,col), b = rowCell(updated,col);
+          if (!a || !b || a.width!==b.width || visibleCellText(a)!==visibleCellText(b)) return false;
+        }
+      } else if (!span || (row*next.cols + span.first <= last && row*next.cols + span.last > first)) return false;
     }
     if (range.rectangle || row===bottom) continue;
     const oldJoined = joinsNextRow(previous,row,cells,previousWraps);

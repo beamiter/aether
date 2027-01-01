@@ -337,15 +337,44 @@ test('live output outside an admitted rectangular selection keeps every overlay 
  h.event('pointerdown',point(0,1,{altKey:true}));h.event('pointerup',point(1,3,{altKey:true}));
  const rectangles=h.overlay.rectangles,before=h.work(),text=h.selection.snapshot().text;
  for(let revision=2;revision<=41;revision++){
-  const body=raw.rows[2].map((cell,index)=>index?cell:{...cell,text:String(revision%10)});
+  const index=revision%3;
+  const body=raw.rows[index].map((cell,col)=>col?cell:{...cell,text:String(revision%10)});
   current=acceptUpdate(current,{kind:'delta',frame:{...raw,base_revision:revision-1,revision,
-   rows:[{index:2,cells:body}]}},owner);
+   rows:[{index,cells:body}]}},owner);
   h.selection.present(current);
  }
  assert.deepEqual(h.work(),before);
  assert.equal(h.overlay.rectangles,rectangles);
  assert.equal(h.selection.snapshot().text,text);
  assert.equal(h.frames.length,41);
+});
+
+test('rectangle reuse follows wide glyph edges and concealed text across whole-row updates',()=>{
+ const h=harness({left:0,top:0,width:40,height:40}),owner={session:'rectangle',epoch:1};
+ const cell=(text,width=1,style=0)=>({text,width,style,background:'#112233',foreground:'#ffffff'});
+ function show(revision,shift,secret,conceal=true){
+  const stamp={version:9,session:owner.session,epoch:'1',resource_generation:'1',revision:String(revision),layout:'1',
+   screen:'primary',cursor_row:1,cursor_col:0,cursor_visible:false,cursor_shape:'block',pending_wrap:false};
+  const wide=[cell('界',2),cell(' ',0)];
+  const rows=[
+   {wrapped:revision===1,cells:shift?[cell('A'),cell('B'),...wide]:[cell('A'),...wide,cell('B')]},
+   {wrapped:false,cells:[cell('C'),cell('D'),cell(secret,1,conceal?4:0),cell('F')]},
+  ];
+  h.selection.present(acceptChannelFrame(null,JSON.stringify({kind:'snapshot',stamp,cols:4,rows}),owner));
+ }
+ show(1,false,'X');
+ h.event('pointerdown',point(1,2,{altKey:true}));h.event('pointerup',point(0,2,{altKey:true}));
+ const before=h.work(),snapshot=h.selection.snapshot();
+ assert.equal(snapshot.text,'界\n ');
+ assert.equal(h.overlay.rectangles[0].style.left,'12px');
+ show(2,false,'Y');
+ assert.deepEqual(h.work(),before,'soft wraps and masked changes do not affect a rectangle');
+ show(3,true,'Y');
+ assert.equal(h.overlay.rectangles[0].style.left,'24px','same glyph now starts on the selected column');
+ assert.equal(h.overlay.rectangles[0].style.width,'24px');
+ show(4,true,'Y',false);
+ assert.deepEqual(h.overlay.rectangles,[],'revealing a concealed cell changes the visible selection');
+ assert.deepEqual(h.selection.snapshot(),snapshot);
 });
 
 test('dense edits outside selected columns retain a reverse selection only against the exact source',()=>{
