@@ -32,3 +32,46 @@ test('streaming status updates preserve transcript layout until presentation inp
   owner={session:'b'};chat.updateOwner();
   assert.equal(calls.length,2,'a new owner always updates presentation');
 });
+
+test('mode and Send buttons keep their Enter out of the restored terminal until release',()=>{
+  for(const code of ['Enter','NumpadEnter']){
+    const nodes=new Map(),hooks={},owner={session:'jsh'},terminal={},sent=[];
+    const get=id=>{
+      if(!nodes.has(id))nodes.set(id,{dataset:{},handlers:{},attrs:{},append(){},
+        addEventListener(type,fn){this.handlers[type]=fn;},
+        setAttribute(name,value){this.attrs[name]=value;},getAttribute(name){return this.attrs[name];}});
+      return nodes.get(id);
+    };
+    const document={querySelector:get,defaultView:{addEventListener(type,fn){hooks[type]=fn;}}};
+    const chat=installTerminalChat(document,{getOwner:()=>owner,integrated:()=>true,canSend:()=>true,
+      blocks:{setChatPresentation(){}},revealCursor(){},onModeChange(){},focusTerminal(){document.activeElement=terminal;},
+      sendEnter(prompt,receipt){sent.push(prompt);receipt(true);}});
+    chat.updateOwner();
+    chat.showStatus({chat:{surface:'prompt',prompt:'3',newest_completed:null}},owner);
+    const down=(target,extra={})=>{
+      const event={target,key:'Enter',code,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...extra};
+      hooks.keydown?.(event);
+      if(!event.defaultPrevented)target.handlers?.keydown?.(event);
+      return !!event.defaultPrevented;
+    };
+    for(const name of ['block-mode','shell-mode','chat-toggle','unified-mode','chat-send']){
+      const button=document.activeElement=get('#terminal-'+name);
+      assert(!down(button,{shiftKey:true}));
+      button.handlers.click();
+      assert.equal(document.activeElement,terminal);
+      assert(down(terminal,{shiftKey:true,repeat:true}));
+      assert(!down(terminal,{code:code==='Enter'?'NumpadEnter':'Enter',repeat:true}));
+      hooks.keyup({key:'Shift',code:'ShiftLeft'});
+      assert(down(terminal,{repeat:false}));
+      hooks.keyup({key:'Enter',code});
+      assert(!down(terminal));assert(!down(terminal,{repeat:true}));
+    }
+    assert.deepEqual(sent,['3']);
+    const button=get('#terminal-unified-mode');
+    assert(!down(button,{key:'Process',isComposing:true,keyCode:229}));
+    assert(down(get('#terminal-shell-mode'),{repeat:false}));
+    hooks.blur();
+    assert(!down(terminal,{repeat:true}));
+    assert(!down(button,{key:' ',code:'Space'}));
+  }
+});

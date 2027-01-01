@@ -1,3 +1,4 @@
+import {captureHeldKeys, holdReviewKey} from './shortcut-settings.js';
 import {channelCounter} from './frames-v4.js';
 import {installRunningCommand, validateRunningCommand} from './terminal-running.js';
 
@@ -131,7 +132,20 @@ export function installTerminalChat(document, {getOwner, blocks, canSend, sendEn
     focusTerminal();
   }
 
+  // Enter activates these buttons on keydown and immediately returns
+  // focus to the PTY. A repeat could submit the current or next prompt.
+  const held = captureHeldKeys(document);
+  function guardActivation(event) {
+    if (event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') {
+      held.holdComposition(event);
+      return;
+    }
+    if (event.key === 'Enter') holdReviewKey(event, held.hold);
+  }
+  send.addEventListener('keydown', guardActivation);
   for (const [value, button] of modes) {
+    button.addEventListener('keydown', guardActivation);
     button.addEventListener('click', () => switchMode(mode === value ? 'terminal' : value));
   }
 
