@@ -154,6 +154,12 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     if (covered > 0) sidebar.scrollTop -= Math.ceil(covered);
   }
 
+  // A late preview hides the search and disables both sets of results.
+  // Release the request as soon as the user moves to another control.
+  function leavePreviewSource(view) {
+    if (view && !view.selected) view.pendingEnter = view.selecting = null;
+  }
+
   function list(view, response, query) {
     if (!response.catalogId || (view.catalogId && view.catalogId !== response.catalogId)) {
       throw new Error('The workflow library changed. Reopen Workflows.');
@@ -176,6 +182,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
           highlight(view, entry);
           if (button === entry.sidebar) revealSidebarRow(button);
         });
+        button.addEventListener('blur', () => leavePreviewSource(view));
         button.addEventListener('click', () => selectWorkflow(view, entry));
       }
       item.append(entry.button);
@@ -308,7 +315,7 @@ export function installWorkflows(document, {context, retained, invoke, insert, r
     return searchLibrary(active);
   }
 
-  search.addEventListener('blur', () => { if (active) active.pendingEnter = null; });
+  search.addEventListener('blur', () => leavePreviewSource(active));
 
   async function selectWorkflow(view, entry) {
     if (!entry || !view.entries.includes(entry) || !isCurrent(view) ||

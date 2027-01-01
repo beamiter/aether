@@ -649,6 +649,59 @@ test('fresh boundary keys reveal a scrolled-away workflow in either list without
   assert.equal(h.requests.length, 1);
 });
 
+test('leaving a workflow preview request keeps the new control usable', async () => {
+  for (const source of ['search', 'list', 'sidebar']) {
+    let finish;
+    const h = setup(request => request.action === 'select' ?
+      new Promise(resolve => { finish = () => resolve(fields(request.name)); }) : list('Report'));
+    h.workflows.toggle();
+    await turn();
+    const row = source === 'sidebar' ? h.sidebar.children[0] : h.button(0);
+    if (source === 'search') assert(h.key('Enter'));
+    else { row.focus(); row.listeners.click(); }
+    assert(!h.workflows.canSearch());
+    const next = source === 'search' ? h.get('reload') : h.search;
+    next.focus();
+    assert(h.workflows.canSearch());
+    finish();
+    await turn();
+    assert.equal(h.focus(), next);
+    assert(h.get('fields').hidden);
+    assert(!h.search.parentElement.hidden);
+    assert.equal(h.insertions.length, 0);
+  }
+});
+
+test('retrying a preview from search ignores the old reply and keeps the draft after a refusal', async () => {
+  const pending = [];
+  const h = setup(request => request.action === 'select' ?
+    new Promise((resolve, reject) => pending.push({resolve, reject})) : list('Report'));
+  h.workflows.toggle();
+  await turn();
+  h.button(0).focus();
+  const first = h.button(0).listeners.click();
+  pending.shift().resolve(fields('Report'));
+  await first;
+  h.focus().value = 'edited';
+  h.get('back').listeners.click();
+  const stale = h.button(0).listeners.click();
+  h.search.focus();
+  assert(h.key('Enter'));
+  h.document.listeners.keyup({key: 'Enter'});
+  assert.equal(pending.length, 2);
+  pending.pop().reject(Error('Preview unavailable'));
+  await turn();
+  pending.shift().resolve(fields('Report'));
+  await stale;
+  assert(h.get('fields').hidden);
+  assert.equal(h.get('status').textContent, 'Preview unavailable');
+  assert(h.key('Enter'));
+  pending.shift().resolve(fields('Report'));
+  await turn();
+  assert.equal(h.focus().value, 'edited');
+  assert.equal(h.insertions.length, 0);
+});
+
 test('returning to workflow search cancels a pending review even when the text is unchanged', async () => {
   let finish;
   const h = setup(request => request.action === 'select' ?
