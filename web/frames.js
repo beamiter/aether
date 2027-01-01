@@ -927,19 +927,28 @@ function appendBandRect(damage, top, bottom, first, last) {
 }
 
 function appendFractionalBand(damage, previous, frame, top, bottom, oldCursorRow, newCursorRow, step) {
-  // At most eight exact row spans and two cursor footprints. A missing
-  // base proof still requires the entire band, including its neighbors.
   const cols = frame.cols, spans = [];
   for (let y=top; y<bottom; y++) {
     const before = previous.rows[y], after = frame.rows[y];
     const span = before !== after && cellSpanForBase(after,before);
-    if (before.length !== cols || after.length !== cols || (before !== after && !span))
+    if (before.length !== cols || after.length !== cols)
       return appendBandRect(damage,top,bottom,0,cols);
+    if (before !== after && !span) {
+      // A short edit can arrive as a whole packed row. Compare immutable
+      // cells only on isolated replacements. Scrolling and dense patches
+      // from a different base still repaint the entire band.
+      if (!Array.isArray(after) || previous.rows[y+1] !== frame.rows[y+1] ||
+          (y > 0 && previous.rows[y-1] !== frame.rows[y-1]) ||
+          !Object.isFrozen(before) || !Object.isFrozen(after))
+        return appendBandRect(damage,top,bottom,0,cols);
+      appendCellDamage(spans,previous,frame,y,oldCursorRow,newCursorRow);
+      continue;
+    }
     if (span) spans.push(span);
     if (y === oldCursorRow) spans.push({first:previous.cursor_col,last:previous.cursor_col+1});
     if (y === newCursorRow) spans.push({first:frame.cursor_col,last:frame.cursor_col+1});
   }
-  appendBandSpans(damage,previous,frame,top,bottom,spans,step);
+  if (spans.length) appendBandSpans(damage,previous,frame,top,bottom,spans,step);
 }
 
 function appendBandSpans(damage, previous, frame, top, bottom, spans, step) {

@@ -1253,6 +1253,49 @@ function sparseSurface(base, scale, options) {
   return {clears,glyphs,g,draw:next=>paint(canvas,next,scale,undefined,options)};
 }
 
+test('isolated packed replacements preserve unchanged fractional bands and align short edits',()=>{
+  const {base} = sparseFrames(120,[[0,53],[2,55],[3,63]]);
+  const replace = (previous,cells,cursor_col=57) => accept(previous,{
+    kind:'delta',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,cursor_col,cursor_visible:true,
+      revision:String(BigInt(previous.revision)+1n)},base_revision:previous.revision,
+    rows:[{index:1,row:packedRow({wrapped:false,cells})}],
+  });
+  const original = Array.from({length:120},()=>({...cell,text:'A',background:'#112233'}));
+  const progress = original.map((c,x)=>x>=57&&x<64?{...c,text:'9'}:c);
+  try {
+    configureTerminalFont(null,{font_family:'monospace',font_size:14});
+    const grid = sparseSurface(base,1.25,{ownedOpaqueContext:true});
+    const same = replace(base,original);
+    grid.draw(same);
+    assert.deepEqual(grid.clears,[],'equivalent dense and packed cells need no work');
+    const next = replace(same,progress,118);
+    grid.draw(next);
+    // Neighboring wide glyphs expand both edges. The distant cursor stays separate.
+    assert.deepEqual(grid.clears.splice(0),[[650,0,175,95],[1475,0,25,95]]);
+    assert.equal(grid.glyphs.filter(c=>c==='9').length,7);
+    assert.equal(grid.glyphs.filter(c=>c==='界').length,3);
+    grid.draw(replace(next,progress.map((c,x)=>x===7?{...c,foreground:'#ffaa00'}:c),118));
+    assert.deepEqual(grid.clears,[[75,0,25,95]],'style-only changes still paint');
+  } finally {
+    configureTerminalFont(null,{font_family:'monospace',font_size:18});
+  }
+});
+
+test('bulk packed replacements skip scanning the old rows at fractional scale',()=>{
+  const {base} = sparseFrames();
+  const row = packedRow({wrapped:false,cells:Array(base.cols).fill({...cell,text:'B'})});
+  const next = accept(base,{kind:'snapshot',stamp:{...stamp,version:SSH_DENSE_FRAME_VERSION,
+    revision:String(BigInt(base.revision)+1n)},cols:base.cols,rows:Array(base.rows.length).fill(row)});
+  const grid = sparseSurface(base,1.125,{ownedOpaqueContext:true});
+  const read = DenseChannelRow.prototype.cell;
+  let reads = 0;
+  DenseChannelRow.prototype.cell = function(column){reads++;return read.call(this,column);};
+  try { grid.draw(next); }
+  finally { DenseChannelRow.prototype.cell = read; }
+  assert.equal(reads,0);
+  assert.equal(grid.glyphs.length,base.cols*base.rows.length);
+});
+
 test('fractional dense edits clear only pixel-aligned rectangles containing complete glyphs',()=>{
   const owned = {ownedOpaqueContext:true};
   const {base,edit} = sparseFrames();
