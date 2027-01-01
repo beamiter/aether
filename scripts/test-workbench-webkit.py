@@ -1806,6 +1806,16 @@ def exercise_local_companion(driver, binary):
     check(driver, """document.querySelector('#organism-full').hidden &&
         !document.querySelector('#organism-compact').hidden &&
         document.querySelector('#organism-compact').textContent.length === 5""", "no exclusive compact pose")
+    assert driver.execute("""
+        const glyph = document.querySelector('#organism-compact').firstChild;
+        const cell = document.createRange();
+        const widths = Array.from(glyph.data, (_, index) => {
+            cell.setStart(glyph, index);
+            cell.setEnd(glyph, index + 1);
+            return cell.getBoundingClientRect().width;
+        });
+        return Math.min(...widths) > 0 && Math.max(...widths) - Math.min(...widths) <= 1;
+    """), "the compact ASCII pose has unequal character widths"
     driver.click('#terminal-block-mode')
     check(driver, large, "the transcript did not regain the full pose")
     for private in (True, False):

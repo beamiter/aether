@@ -17,6 +17,11 @@ test('both ASCII poses override the shared button fill and press motion', () => 
   }
 });
 
+test('the status glyph and expanded ASCII art use the fixed-pitch system font', () => {
+  const rule = css.match(/#organism-compact,\s*#organism-full\s*\{([^}]+)\}/)?.[1];
+  assert.match(rule, /font:\s*600 12px\/1 monospace;/);
+});
+
 test('the widest reaction and the narrower hover pose share a fixed click target', () => {
   const full = css.match(/^#organism-full\s*\{([^}]+)\}/m)?.[1];
   const welcome = css.match(/#startup-welcome:not\(\[hidden\]\)\s*~\s*#organism-full\s*\{([^}]+)\}/)?.[1];

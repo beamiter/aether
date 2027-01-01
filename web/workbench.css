@@ -664,7 +664,9 @@ body:has(.workspace-grip[data-dragging]) {cursor: col-resize; user-select: none;
   transition: none;
   color: var(--success);
   text-align: left;
-  font: 600 12px/1 ui-monospace, monospace;
+  /* WebKitGTK can resolve ui-monospace to a proportional UI face. Each
+     character must occupy one cell, including when the expression changes. */
+  font: 600 12px/1 monospace;
   padding: 2px 6px;
   min-height: 0;
 }
