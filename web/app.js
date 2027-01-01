@@ -5225,6 +5225,7 @@ for(const item of tabMenuItems)item.addEventListener('click',()=>{
     if(action!=='switch'&&(!current.current||!tab.current))return;
     workbench.closeCenter(false);
     if(action==='switch')return selectTerminalTab(current);
+    workbench.dismissDrawer();
     return document.querySelector('#workspace-group-'+action).click();
   }
   recordLocalLayout();
@@ -5461,6 +5462,8 @@ document.querySelector('#workspace-group-private-title').addEventListener('click
 function selectTerminalTab(tab,roster=terminalTabs){
   const lookup=()=>roster().find(current=>current.id===tab.id&&current.target===tab.target&&current.available);
   if(!lookup())return;
+  // Dismiss the drawer for this selection, never one opened while waiting for input.
+  workbench.dismissDrawer();
   const start=()=>{
     const current=lookup();
     if(!current)return;

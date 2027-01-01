@@ -117,6 +117,7 @@ function harness(rawInvoke, health=args=>({epoch:args.epoch,exited:false,unsuppo
  el('#terminal-content').clientWidth=1000;
  el('.terminal-workbench').getBoundingClientRect=()=>({left:240,top:44,width:760,bottom:690});
  el('.terminal-toolbar').offsetHeight=37;
+ animation.setupDocument?.(document);
  let workspaceId=0;
  const context={directoryCopyAction,installPaneMap,swapPanes,noteWallpaperActivity,createArtifactHitTest,installCodexScroll,installCodexHintOverlay,beginStartupTyping,newTabConfiguration,installSidebarTabs,setTabLabel,distinguishTabs,installGitReview,installWorkbench,installWorkspaceBlockSearch,EVA_ACTIONS,createTerminalPaneGroups,validPaneGroupMetadata,migrateWorkspaceTabGroupMetadata,migrateWorkspaceTabGroups,writeWorkspaceTabGroupCheckpoint:write=>writeWorkspaceTabGroupCheckpoint(write,storage),acceptMarkedCloseOwners,acceptMarkedClosePreparation,acceptMarkedCloseResult,acceptWorkspaceClosePreparation,acceptWorkspaceCloseResult,installTerminalCloseReview,sameCloseOwner,sameWorkspaceCloseTarget,mixedPaneKeys,mixedTree,passiveMixedFrames,installLayoutDirectories:()=>({request(){},refresh:async()=>{}}),installTerminalClipboard:()=>({updateOwner(){}}),initializeStartup:async()=>{},installCommandHistory:()=>({updateOwner(){}}),installPaneDrag:()=>({cancel(){}}),installCommandCorrection:()=>({offer(){}}),installAppearance:()=>{},installTerminalNotifications:()=>{},installPaneGit:()=>()=>{},installTerminalCursor,admittedRows,rowCell,paneInputIntent,arrangePaneTree,directionalPaneNeighbor,equalizePaneTree,retainedPaneTree,paneRectangles,nestedPaneGeometry,mapPaneTree,resizePaneTree,splitPaneTree,swapPaneWithNext,removePaneTree,makePassiveSurfaces,acceptReloadView,validateReloadView,retainedReloadView,saveReloadTicket,takeReloadTicket,createSshPollController,dividerOffsetCss,dividerShare,splitShareAriaText,decodeWorkspaceTree,encodeWorkspaceTree,installFilePreviewPanel:()=>({dismiss(){}}),document,addEventListener:listen(windowEvents),__TAURI__:{core:{invoke,Channel}},acceptFull,acceptUpdate,backingGeometry,clearPaint,acceptChannelFrame,acceptChannelPayload,acceptChannelUpdate,channelCounter,CHANNEL_RENDITION_VERSION,CHANNEL_DENSE_VERSION,SSH_DENSE_FRAME_VERSION,decodeLocalChannelEvent,supportsChannelRendition,installIme,installTerminalKeys,modifierKey,physicalStamp,terminalKeyName,installHistory,installCommandBlocks,installTerminalChat,installTerminalShell,installWorkflows,validateChatStatus,installPasteReview,installTerminalFocus,installToolPanelFocus,installTerminalMouse,installTerminalSelection,installTerminalTabPicker,dimensions,resizeQueue,cursorTarget,blockPromptGeometry,terminalCellAt,viewportDimensions,windowPixelQueue,paint,TextEncoder:Encoder,TextDecoder,
  installCodexIde,installCodexReader,createPreviewNotice,installInlineHistory,createInlineStreams,repaintMedia,visibleCellText,wrappedCopyEnd,installQuickSelect,quickSelectGrid,installSelectionReplace,installRemoteHosts,installShellAgent,installShortcutSettings(){},installSshFiles:()=>({updateOwner(){},editing:()=>false}),
@@ -6944,6 +6945,82 @@ async function workspaceNavigation(options={}){
  };
  return {h,press,palette,switches,refuseOnce(){refuse=true;}};
 }
+
+test('tab menu actions only dismiss a temporary drawer when leaving the sidebar',async()=>{
+ for(const width of [470,1100]){
+  const items={};
+  const {h,switches}=await workspaceNavigation({
+   setupDocument(document){
+    const menu=document.getElementById('workspace-tab-title-menu');
+    for(const tabAction of ['switch','pin','mark','left','rename-open','duplicate','close']){
+     const button=items[tabAction]=document.createElement('button');
+     button.dataset.tabAction=tabAction;
+    }
+    menu.querySelectorAll=selector=>selector==='[data-tab-action]'?Object.values(items):[];
+   }
+  });
+  await h.click('#new-local-tab');
+  const sidebar=h.el('#terminal-sidebar'),menu=h.el('#workspace-tab-title-menu');
+  h.el('#terminal-content').clientWidth=width;h.displayScale(1);
+  const open=key=>{
+   if(sidebar.hidden)h.click('#terminal-sidebar-toggle');
+   const tab=h.el('#workspace-group-tab-list').options.find(row=>row.dataset.paneKey===key);
+   tab.handlers.keydown({key:'F10',shiftKey:true,preventDefault(){}});
+   assert.equal(menu.hidden,false);
+   assert.equal(sidebar.hidden,false);
+  };
+  open('2');menu.handlers.keydown({key:'Escape',preventDefault(){}});
+  assert.equal(sidebar.hidden,false);
+  for(const action of ['left','mark','pin']){
+   open('2');assert.equal(items[action].disabled,false);items[action].click();
+   assert.equal(sidebar.hidden,false,action);
+  }
+  for(const hide of [true,false]){
+   open('2');h.click('#workspace-tab-title-menu-toggle');
+   assert.equal(sidebar.hidden,false,hide?'hide title':'show title');
+  }
+  open('1');h.visibility(true);items.switch.click();h.visibility(false);
+  assert.equal(sidebar.hidden,false,'ignore an unavailable or stale choice');
+  assert.deepEqual(switches,[2]);
+  open('1');await items.switch.click();
+  assert.equal(sidebar.hidden,width===470,'switch');
+  assert.deepEqual(switches,[2,1]);
+  for(const action of ['rename-open','duplicate','close']){
+   open('1');
+   let hidden;
+   h.el('#workspace-group-'+action).click=()=>{hidden=sidebar.hidden;};
+   items[action].click();
+   assert.equal(hidden,width===470,action);
+  }
+ }
+});
+
+test('tab shortcuts uncover the terminal without dismissing a later sidebar visit',async()=>{
+ const {h,switches,press}=await workspaceNavigation();
+ await h.click('#new-local-tab');
+ const sidebar=h.el('#terminal-sidebar');
+ h.el('#terminal-content').clientWidth=620;h.displayScale(1);
+ h.click('#terminal-sidebar-toggle');
+ h.renderStage();
+ assert.equal(sidebar.hidden,false);
+ const list=h.el('#workspace-group-tab-list');
+ const shortcut=(key,code)=>{
+  const target=list.options.find(tab=>tab.getAttribute('aria-current')==='true');
+  sidebar.contains=node=>node===target;
+  target.closest=selector=>selector.includes('#terminal-stage')?sidebar:null;
+  list.ownerDocument.activeElement=target;
+  return press(key,code,{ctrlKey:true,target});
+ };
+ const switching=shortcut('PageDown','PageDown');
+ assert.equal(sidebar.hidden,true);
+ h.click('#terminal-sidebar-toggle');
+ await switching;
+ assert.deepEqual(switches,[2,1]);
+ assert.equal(sidebar.hidden,false);
+ await shortcut('1','Digit1');
+ assert.equal(sidebar.hidden,true,'selecting the current tab also returns to the PTY');
+ assert.deepEqual(switches,[2,1]);
+});
 
 test('toolbar Close and Pin cannot follow a pointer press into a different tab',async()=>{
  for(const [control,action] of [['#terminal-close-tab','#workspace-group-close'],['#quick-pin','#workspace-group-pin']]){

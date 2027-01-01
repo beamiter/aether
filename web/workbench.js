@@ -579,6 +579,7 @@ export function installWorkbench(document, options) {
     toggleWallpaperMotion:()=>setWallpaperPalette?.toggleWallpaperMotion(),
     cycleWallpaper:step=>setWallpaperPalette?.cycleWallpaper(step), layout:layout.layout,
     setAlternateScreen:layout.setAlternateScreen,
+    dismissDrawer:layout.dismissDrawer,
     hideOverlay(){layout.hideOverlay();dock.dismissOverlay();},
     toggleTabs,
     filterTabs() {
