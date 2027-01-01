@@ -573,11 +573,13 @@ const reportWindowPixels = windowPixelQueue({
     return invoke('set_shell_window_pixels',{owner:attachment,...geometry});
   },
 });
-let cursorWindowActive=true;
+let terminalWindowActive=true;
+function terminalWindowFocused(beforeFirstFocus=false){
+  return terminalWindowActive&&!document.hidden&&(beforeFirstFocus||document.hasFocus?.()!==false);
+}
 function terminalCursorFocused(){
   const active=document.activeElement;
-  const docFocused=typeof document.hasFocus==='function'?document.hasFocus():true;
-  return cursorWindowActive && !document.hidden && docFocused && (active===canvas || active===imeInput);
+  return terminalWindowFocused()&&(active===canvas||active===imeInput);
 }
 const terminalCursor=installTerminalCursor({
   canvas,layer:document.querySelector('#terminal-cursor'),paint,isFocused:terminalCursorFocused,
@@ -589,8 +591,8 @@ function syncTerminalCursorFocus(){
 document.addEventListener?.('focusin',syncTerminalCursorFocus);
 document.addEventListener?.('focusout',()=>{void Promise.resolve().then(syncTerminalCursorFocus);});
 document.addEventListener?.('visibilitychange',syncTerminalCursorFocus);
-globalThis.addEventListener?.('focus',()=>{cursorWindowActive=true;syncTerminalCursorFocus();});
-globalThis.addEventListener?.('blur',()=>{cursorWindowActive=false;syncTerminalCursorFocus();});
+globalThis.addEventListener?.('focus',()=>{terminalWindowActive=true;syncTerminalCursorFocus();});
+globalThis.addEventListener?.('blur',()=>{terminalWindowActive=false;syncTerminalCursorFocus();});
 let lastPaintScale = null;
 function reportPaintedWindowPixels(frame) {
   const active = windowPixelOwner();
@@ -867,6 +869,16 @@ function renderTerminalTabs(){
 }
 function focusTerminalSurface(editable=!input.disabled){
   (editable?imeInput:canvas).focus({preventScroll:true});
+}
+// A disabled launch button can leave focus on body in WebKit. A different
+// control, e.g. a sidebar search, owns any typing that started while waiting.
+function canFocusOnAttach(source,unclaimedLaunch=false){
+  const active=document.activeElement;
+  // The initial window can map after the shell arrives. Prepare its empty
+  // document for typing, but still respect a real blur or hidden window.
+  return (active===source||active===document.body||active===imeInput||active===canvas)&&
+    terminalWindowFocused(unclaimedLaunch&&active===document.body)&&!terminalPanel.hidden&&
+    !panes.inert&&!document.querySelector('dialog:modal')?.open;
 }
 function focusTerminal(){
   if(terminalPanel.hidden)return;
@@ -2581,6 +2593,8 @@ function startLocalTab(targetEpoch,{fromRestore=false,focusTerminal=false,afterC
 async function attemptLocalTab(){
   const change=changingTab;
   if(!change||change.busy)return;
+  const source=document.activeElement;
+  const canFocus=()=>change.afterClose?canFocusAfterClose():!restoringLocalLayout&&canFocusOnAttach(source);
   change.busy=true;renderLocalTabs();
   status.textContent=change.targetEpoch===null?'Opening shell tab…':'Switching shell tabs…';
   try {
@@ -2604,7 +2618,7 @@ async function attemptLocalTab(){
         if(owner)setLocalTools(true);
         else{setOpenDisabled(false);attach.disabled=button.disabled=false;}
         status.textContent=response.Err;
-        changingTab=null;renderLocalTabs(!change.afterClose||canFocusAfterClose());restoreViewport();
+        changingTab=null;renderLocalTabs(canFocus());restoreViewport();
         if(change.freshLocal&&change.previousSshView){
           const restore=async()=>{
             if(sshTabsById.get(change.previousSshView.id)!==change.previousSshView)return;
@@ -2647,8 +2661,8 @@ async function attemptLocalTab(){
     status.textContent=`${remoteLabel(epoch)||'Local'} shell ${epoch} active${next.writable?'.':' in view-only mode.'}`;
     change.attached=true;
     if(change.folderLaunchToken)void invoke('ssh_files',{action:{operation:'release_terminal_directory',token:change.folderLaunchToken}}).catch(()=>{});
-    changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal);restoreViewport();
-    if(change.focusTerminal&&(!change.afterClose||canFocusAfterClose()))focusTerminal();
+    changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal&&canFocus());restoreViewport();
+    if(change.focusTerminal&&canFocus())focusTerminal();
     const reference=change.pointerReference;
     if(reference&&next.pointerFileReady&&localView()===next.owner&&reference.owner===change.source&&
        reference.target.session===next.owner.session&&reference.target.epoch===next.owner.epoch&&
@@ -2665,7 +2679,7 @@ async function attemptLocalTab(){
     status.textContent=`Shell tab activation unconfirmed: ${String(e?.message??e)}. Retry the switch to recover the view.`;
     change.pointerReference=null;
     change.busy=false;renderLocalTabs();
-    if(!change.afterClose||canFocusAfterClose())retryTab.focus();
+    if(canFocus())retryTab.focus();
   }
 }
 
@@ -2756,6 +2770,7 @@ async function restoreLocalGeometry(configuration){
 async function restoreLocalSavedLayout(){
   if(retainedLayoutBlocked||restoreLayout.disabled||!savedLayout||owner||localTabEpochs.size||restoringLocalLayout)return;
   const layout=savedLayout;
+  const focusSource=document.activeElement;
   protectSavedLayout=true;
   splitEnabled=!!layout.split;splitLayout=allocateLayoutToken();
   restoringLocalLayout=true;
@@ -2817,7 +2832,7 @@ async function restoreLocalSavedLayout(){
     }
     if(complete){protectSavedLayout=false;recordLocalLayout();}
     renderLocalTabs();
-    if(complete)focusTerminal();
+    if(complete&&canFocusOnAttach(focusSource))focusTerminal();
   }
   return complete;
 }
@@ -2829,8 +2844,9 @@ restoreLayout.addEventListener('click',()=>{
   return checkpoint?restoreWorkspace(checkpoint):restoreLocalSavedLayout();
 });
 
-async function openShell({destination=null,retained=null,fromRestore=false,configuration=plainLocalTab,startupTyping=false}={}){
+async function openShell({destination=null,retained=null,fromRestore=false,configuration=plainLocalTab,startupTyping=false,fromStartup=false}={}){
   if(pendingTerminalClose||epoch!==null||sshSession||switchingSshView||restoringLocalLayout&&!fromRestore)return;
+  const focusSource=fromStartup?document.body:document.activeElement;
   const unclaimedFocus=document.activeElement===document.body&&!typedBeforeLaunch;
   const attempt=++generation;transport++;sshInputSuspended=false;
   filePreview.dismiss();pasteReview.reset();history.reset();setOpenDisabled(true);attach.disabled=button.disabled=true;
@@ -2894,7 +2910,7 @@ async function openShell({destination=null,retained=null,fromRestore=false,confi
         localView()===opened&&!remoteShellTabs.has(epoch)&&!privatePane(activePaneKey()));
       if(text===null)status.textContent='Select the terminal to type. No early input was sent.';
       else if(text)sendTerminalText(text,opened);
-    }else if(!fromRestore)focusTerminal();
+    }else if(!fromRestore&&canFocusOnAttach(focusSource,fromStartup&&unclaimedFocus))focusTerminal();
     // The plain startup pane is now visible with the saved font and layout.
     // Give its resize a head start over the Channel snapshot, without waiting
     // for the resize receipt or blocking transport on a failed measurement.
@@ -6397,7 +6413,9 @@ void Promise.resolve(appearance?.ready).then(claimSshReload).then(()=>initialize
     renderSavedLayout();
   },
   open:async (configuration,{startupTyping}={})=>{
-    await openShell({configuration,startupTyping});
+    // Automatic startup has no initiating control. The user may already
+    // have selected a field before the native startup claim returned.
+    await openShell({configuration,startupTyping,fromStartup:true});
     if(owner&&!startupWelcomeConsumed&&!startupSettings?.safeMode&&welcomeOnStartupEnabled()&&
         usesBlockPrompt(configuration?.presentation)&&sshSession===null&&localTabEpochs.size<=1){
       startupWelcomeSession=owner.session;

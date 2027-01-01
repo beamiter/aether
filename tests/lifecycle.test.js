@@ -781,6 +781,51 @@ test('local terminal focus follows the viewport, IME, window and document visibi
  assert.equal(h.el('#input').disabled,false);
 });
 
+test('opening and restoring shells respect focus claimed while the first shell is pending',async()=>{
+ for(const action of ['#open','#restore-local-layout']){
+  for(const destination of [action,'body','#library-query','modal','blur','hidden','inactive']){
+   const receipt=deferred(),storage=layoutStorage({tabs:[plainLocalTab],active:0,split:false});
+   const h=harness(async name=>name==='list_local_shells'?[]:name==='open_shell'?receipt.promise:null,
+    undefined,undefined,undefined,storage,testChannel());
+   let focuses=0;
+   h.el('#ime-input').focus=()=>focuses++;
+   h.focus(action);
+   const opening=h.click(action);
+   await tick();
+   if(destination==='blur')h.windowFocus(false);
+   else if(destination==='hidden')h.visibility(true);
+   else if(destination==='inactive')h.el('#terminal-content').ownerDocument.hasFocus=()=>false;
+   else if(destination==='modal')h.el('dialog:modal').showModal();
+   else h.focus(destination);
+   receipt.resolve(1);
+   await opening;
+   assert.equal(h.el('#input').disabled,false);
+   assert.equal(focuses,destination===action||destination==='body'?1:0,action+' '+destination);
+  }
+ }
+});
+
+test('automatic block startup can prepare input before the first window focus without overriding a blur or search',async()=>{
+ for(const scenario of ['initial','blur','hidden','search','late search']){
+  const receipt=deferred();
+  const h=harness(async name=>name==='open_shell'?receipt.promise:null,undefined,undefined,undefined,{},testChannel(),{
+   initializeStartup:({open})=>open(shellConfiguration('block'),{startupTyping:false}),
+  });
+  let focuses=0;
+  h.el('#ime-input').focus=()=>focuses++;
+  h.el('#terminal-content').ownerDocument.hasFocus=()=>scenario==='search';
+  h.focus(scenario==='search'?'#library-query':'body');
+  await tick();
+  if(scenario==='blur')h.windowFocus(false);
+  if(scenario==='hidden')h.visibility(true);
+  if(scenario==='late search')h.focus('#library-query');
+  receipt.resolve(1);
+  await tick();
+  assert.equal(h.el('#input').disabled,false);
+  assert.equal(focuses,scenario==='initial'?1:0,scenario);
+ }
+});
+
 test('a failed tab close restores lost WebKit focus without stealing a new focus target',async()=>{
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  for(const destination of ['body','#history-find-query']){
@@ -5220,9 +5265,17 @@ test('editable tabs keep per-shell drafts and recover a lost snapshot ACK withou
  });
  const input=h.el('#input'),ime=h.el('#ime-input');
  await h.click('#open');input.value='draft A';ime.handlers.compositionstart();
- await h.click('#new-local-tab');
+ const focused=[];
+ h.el('#retry-local-tab').focus=()=>focused.push('retry');
+ ime.focus=()=>focused.push('terminal');
+ const pending=h.click('#new-local-tab');
+ h.focus('#terminal-filter');
+ await pending;
  assert.equal(input.disabled,true);assert.equal(h.el('#retry-local-tab').hidden,false);
+ assert.deepEqual(focused,[],'a lost receipt leaves the new search target alone');
+ h.focus('#retry-local-tab');
  await h.click('#retry-local-tab');
+ assert.deepEqual(focused,['terminal'],'a direct retry can focus the attached shell');
  assert.equal(input.disabled,false);assert.equal(input.value,'');
  ime.handlers.compositionend({data:'late IME'});await tick();
  input.value='send B';await h.submit();input.value='draft B';
@@ -6333,6 +6386,23 @@ async function workspaceNavigation(options={}){
  };
  return {h,press,palette,switches,refuseOnce(){refuse=true;}};
 }
+
+test('a split receipt preserves a new search target on both success and refusal',async()=>{
+ for(const refuse of [false,true]){
+  const {h,refuseOnce,switches}=await workspaceNavigation();
+  const focused=[];
+  h.el('#ime-input').focus=()=>focused.push('terminal');
+  h.el('#local-tab-list').options[0].focus=()=>focused.push('tab');
+  h.focus('#split-focused-columns');
+  if(refuse)refuseOnce();
+  const opening=h.click('#split-focused-columns');
+  h.focus('#terminal-filter');
+  await opening;
+  assert.deepEqual(switches,[2]);
+  assert.equal(h.el('#local-tab-list').options.length,refuse?1:2);
+  assert.deepEqual(focused,[]);
+ }
+});
 
 test('the desktop shortcut registry contains every bindable palette action exactly once',async()=>{
  const {palette}=await workspaceNavigation();
