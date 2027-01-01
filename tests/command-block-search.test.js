@@ -1062,6 +1062,22 @@ test('empty query browses one real representative and capped, scan-limited and u
  f.next.click();assert.deepEqual(f.textareas[2].selection,[0,4]);
 });
 
+test('an interrupted empty scan offers a retry without claiming the query has no matches',async()=>{
+ let limited=true;
+ const f=fixture({scan:async()=>limited?done([],{scanLimited:true,scanIncomplete:true}):done([hit(2,'word')])});
+ for(const term of ['', 'word']){
+  await f.search(term);
+  assert.match(f.status.textContent,/incomplete.*scan limit.*F5/i);
+  assert.doesNotMatch(f.status.textContent,/No (matches|eligible)/);
+  assert.equal(f.prev.disabled,true);
+  assert.equal(f.next.disabled,true);
+ }
+ limited=false;
+ f.press(f.input,{key:'F5'});await tick();
+ assert.equal(f.calls.at(-1)[1],'word');
+ assert.equal(f.status.textContent,'1 match in retained commands or captured output.');
+});
+
 test('the search live region reports one count for browsing, matches and restored selections',async()=>{
  let hits=[hit(2,'word')];
  const f=fixture({scan:async()=>done(hits)});

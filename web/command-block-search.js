@@ -388,13 +388,14 @@ export function installBlockSearch(document,{getOwner,scan,cardFor,recordFor,cop
   }
   function resultCount(value){
     const count=value.hits.length;
+    if(!count&&value.scanLimited)return 'Search incomplete.';
     if(!count)return value.browse?'No eligible completed commands.':'No matches in retained commands or captured output.';
     if(value.browse)return `${count} completed ${count===1?'command':'commands'}.`;
     return `${count} ${count===1?'match':'matches'} in retained commands or captured output.`;
   }
   function limits(value){
     let message=value.capped?' The result limit was reached.':'';
-    if(value.scanLimited)message+=' The search reached its scan limit.';
+    if(value.scanLimited)message+=' The scan limit was reached. Press F5 to retry.';
     if(value.unavailableOutputs){
       message+=` Captured output is unavailable for ${value.unavailableOutputs} completed ${value.unavailableOutputs===1?'command':'commands'}.`;
     }else if(value.scanIncomplete&&!value.scanLimited){

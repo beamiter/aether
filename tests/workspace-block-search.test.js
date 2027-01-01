@@ -66,6 +66,20 @@ function harness({ResizeObserver}={}){
   return {control,search,scans,jumps,reports,key,document,change:next=>{visible=next;}};
 }
 
+test('a workspace scan stopped in its first pane offers F5 instead of a negative result',async()=>{
+  const h=harness(),status=h.control('status');
+  h.search.open('ok');
+  h.scans[0].resolve({...reply([]),scannedPanes:1,scanLimited:true});await tick();
+  assert.match(status.textContent,/incomplete.*1 pane.*Scan limit.*F5/i);
+  assert.doesNotMatch(status.textContent,/No matching commands/);
+  h.key('Enter');await tick();
+  assert.deepEqual(h.jumps,[]);
+  h.key('F5');
+  assert.equal(h.scans[1].query,'ok');
+  h.scans[1].resolve(reply([]));await tick();
+  assert.equal(status.textContent,'No matching commands across 2 panes.');
+});
+
 test('long workspace previews keep literal RTL context separate from the exact Unicode match',async()=>{
   const h=harness(),before='日志 <b> עברית\u202e 🧪 ',text='🧪'.repeat(121),after=' </b> & "🧪"';
   const result={...hit(),before,after,text,start:before.length,end:before.length+text.length};

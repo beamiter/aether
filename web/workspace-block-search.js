@@ -366,7 +366,8 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       choose(nextIndex,moved);
     }
     const n=source.length;
-    const found=filterText.trim()?rows.length+' of '+n+' returned '+(n===1?'command':'commands'):
+    const found=!n&&request.scanLimited?'Search incomplete':
+      filterText.trim()?rows.length+' of '+n+' returned '+(n===1?'command':'commands'):
       n?n+(n===1?' command':' commands'):'No matching commands';
     request.message=filter.error??found+summary;
     announce(request.lost&&rows.length?'Selection changed. Use ↑ or ↓ to choose again.':request.message);
@@ -381,10 +382,11 @@ export function installWorkspaceBlockSearch(document,{getPanes,scan,activate,rep
       const results=await scan(panes.map(({session,epoch})=>({session,epoch})),term,settings);
       if(!valid(job))return;
       job.source=workspaceResults(results,panes);
+      job.scanLimited=results.scanLimited;
       const n=results.scannedPanes;
       job.summary=(n===1?' in 1 pane.':' across '+n+' panes.')+
         (results.capped?' Result limit reached. Narrow the search.':'')+
-        (results.scanLimited?' Scan limit reached. Some records were skipped.':'')+
+        (results.scanLimited?' Scan limit reached. Press F5 to retry.':'')+
         (results.unavailableOutputs?' Unavailable outputs · '+results.unavailableOutputs:'');
       render();
     }catch(error){
