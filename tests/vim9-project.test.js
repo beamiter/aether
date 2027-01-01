@@ -253,12 +253,14 @@ function fixture(){
     querySelector(){return this.submit??={};},replaceChildren(...nodes){this.children=nodes;},
     append(...items){this.children.push(...items);},
     click(){if(!this.disabled)return this.events.click?.();},
+    getBoundingClientRect(){return {top:0,bottom:32,height:32};},
     focus(){focused=this;},select(){},scrollIntoView(options){this.scroll=options;},setSelectionRange(){},
   });
   const get=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id);};
   const el=id=>get('vproject-'+id);
   const root=get('vim9-project');
-  const project=installProjectTools({createElement:make,getElementById:get},async(name,body)=>{
+  root.contains=node=>[...nodes].some(([id,item])=>id.startsWith('vproject-')&&item===node);
+  const project=installProjectTools({createElement:make,getElementById:get,get activeElement(){return focused;}},async(name,body)=>{
     calls.push({name,body});
     if(name==='lookup')return lookup??{kind:'choices',value:{id:'menu',entries:[
       {title:'off',unavailable:'Not supported'},{title:'file A',key:'A'},{title:'file B',key:'B'},
@@ -271,10 +273,53 @@ function fixture(){
     build:{output:[]},search:{errors:[]},
   }}});
   update('one');root.open=true;
-  return {project,root,calls,el,update,focus:()=>focused,defer:pending=>{lookup=pending;},
+  return {project,root,calls,el,update,editor:get('vim9-input'),focus:()=>focused,defer:pending=>{lookup=pending;},
     key:(key,extra={})=>el('query').events.keydown({key,preventDefault(){},...extra})};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
+test('the Vim combobox keeps focus while its options remain clickable outside the tab sequence',async()=>{
+  const h=fixture(),query=h.el('query'),list=h.el('choices');
+  h.project.shortcut('find');await settle();
+  assert.equal(list.tabIndex,-1);
+  assert.ok(list.children.every(row=>row.tabIndex===-1&&row.attributes.role==='option'));
+  assert.equal(query.attributes['aria-activedescendant'],list.children[1].id);
+  assert.deepEqual(list.children[1].scroll,{block:'nearest'});
+  delete query.scroll;
+  h.key('ArrowDown');
+  assert.equal(h.focus(),query);
+  assert.deepEqual(query.scroll,{block:'nearest'});
+  assert.deepEqual(list.children[2].scroll,{block:'nearest'});
+  await list.children[1].click();
+  assert.equal(h.calls.at(-1).body.key,'A');
+  assert.equal(h.root.open,false);
+});
+test('late project results keep visible controls in view without following an offscreen field',async()=>{
+  for(const [mode,id,visible] of [['search','search-query',true],['build','build-command',true],['search','search-query',false]]){
+    const h=fixture(),field=h.el(id);
+    h.root.open=false;
+    h.project.shortcut(mode);h.root.events.toggle();
+    delete field.scroll;
+    if(!visible)field.getBoundingClientRect=()=>({top:-60,bottom:-28});
+    await settle();
+    assert.equal(h.focus(),field);
+    assert.deepEqual(field.scroll,visible?{block:'nearest'}:undefined);
+    assert.equal(h.el('choices').children[1].scroll,undefined);
+    h.editor.events.focus();
+    assert.equal(h.root.open,true);
+  }
+});
+test('queued picker navigation respects Tab and returning to the editor dismisses the overlay',async()=>{
+  const h=fixture(),expand=h.el('expand');
+  h.project.shortcut('find');h.key('ArrowDown');
+  h.el('query').events.blur();expand.focus();await settle();
+  assert.equal(h.focus(),expand);
+  assert.deepEqual(expand.scroll,{block:'nearest'});
+  assert.equal(h.el('choices').children[2].scroll,undefined);
+  assert.equal(h.el('query').attributes['aria-activedescendant'],'vproject-choice-2');
+  h.editor.events.focus();
+  assert.equal(h.root.open,false);
+  assert.deepEqual(h.calls.map(c=>c.name),['lookup']);
+});
 test('Vim quick picker skips unavailable rows and submits a single bound menu key',async()=>{
   const h=fixture();h.project.shortcut('goto');await settle();
   assert.ok('picker' in h.root.dataset);assert.equal(h.el('expand').hidden,false);
@@ -386,6 +431,7 @@ const directRows={kind:'choices',value:{id:'bound',quick_query:true,entries:[
   {title:'Buffers · main',key:'simple-query',direct:false},
 ]}};
 function typeQuery(h,text){
+  h.el('query').focus();
   h.el('query').value=text;
   h.el('query').events.input({});
 }

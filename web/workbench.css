@@ -2445,6 +2445,31 @@ select:not([multiple]) {
   max-width: 100%; white-space: normal; overflow-wrap: anywhere;
   padding: 5px 9px; font-size: .85rem;
 }
+/* The expanded panel shares height with Vim. Size the list against the
+   space left after flex layout and allow room for wrapped controls. */
+#terminal-tools[data-center="vim9-workbench"] #vim9-project[open]:not([data-picker]) {
+  height: min(45vh,26rem);
+  container-type: size;
+}
+@container vim-editor (width < 46rem) {
+  #vim9-project:not([data-picker]) #vproject-choices {max-height: clamp(4rem,100cqh - 10rem,12rem);}
+}
+/* Keep the combobox and its active option together. Wrapped commands and
+   preview actions can otherwise take up the entire project panel. */
+@media (max-height: 680px), (max-width: 620px) {
+  @supports selector(details::details-content) {
+    #vim9-project[open]::details-content {display: flex; flex-wrap: wrap; gap: 4px;}
+    #vim9-project[open] > :not(summary,#vproject-lookup),
+    #vim9-project[open] #vproject-lookup label {flex: 1 1 100%; min-width: 0;}
+    #vim9-project[open] #vproject-lookup {display: contents;}
+    #vim9-project[open] #vproject-lookup > :not(label),
+    #vim9-project[open] #vproject-lookup ~ :not(#vproject-choices) {order: 1;}
+    #vim9-project[data-picker] #vproject-choices:empty ~ #vproject-status {order: 0;}
+    #vim9-project[open] #vproject-choices {margin: 0; max-height: min(28vh,12rem); overscroll-behavior: auto;}
+    #vim9-project:not([data-picker]) #vproject-choices {max-height: min(28vh,100cqh - 3rem,12rem);}
+    #vim9-project[open] #vproject-choices button {min-height: 24px; padding: 3px 5px; font-size: max(12px,.875rem); line-height: 1.05;}
+  }
+}
 #terminal-tools[data-center="ssh-files"] #ssh-files {padding-inline: 4px; max-width: 90rem; margin: auto;}
 #terminal-tools[data-center="ssh-files"] #files-entries {
   width: 100%;

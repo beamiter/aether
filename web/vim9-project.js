@@ -33,6 +33,9 @@ export function installProjectTools(document, command, focusVim) {
   const root = document.getElementById('vim9-project'), el = key => document.getElementById('vproject-' + key);
   const query = el('query'), status = el('status'), choices = el('choices'), peek = el('peek');
   const buffers=el('buffers'),search=el('search-query'),build=el('build-command');
+  // The combobox owns keyboard focus and announces its active option.
+  // Scrollable lists can otherwise acquire an extra tab stop in Chromium.
+  choices.tabIndex=-1;
   let entry = null, folder = '', activity = null, intent = 0, scanning = null, sending = false;
   let items=[],selected=-1,shortcutPicker=false;
   let source=null, quick=[], sections=[];
@@ -240,6 +243,7 @@ export function installProjectTools(document, command, focusVim) {
   }
   function highlight(index,scroll=true) {
     const button=items[index];
+    if(scroll)query.scrollIntoView({block:'nearest'});
     if(!button||button.disabled)return;
     if(index===selected){
       if(scroll)button.scrollIntoView({block:'nearest'});
@@ -276,6 +280,13 @@ export function installProjectTools(document, command, focusVim) {
         status.textContent='This quickfix entry changed. Edit your query or choose Open Vim picker.';
       }
     }
+  }
+  function visibleControl(){
+    const node=document.activeElement;
+    if(!root.contains(node))return null;
+    const field=node.getBoundingClientRect(),panel=root.getBoundingClientRect();
+    if(field.bottom<=Math.max(0,panel.top)||field.top>=panel.bottom||field.top>=globalThis.innerHeight)return null;
+    return node;
   }
   function draft(){return {filter:query.value,moves:[]};}
   async function lookup(refresh = false, typed = draft()) {
@@ -316,9 +327,13 @@ export function installProjectTools(document, command, focusVim) {
         choices.dataset.matches='';
         directMenu={id:page.id,buttons:new Map(),previews:new Map(),previewKeys:new Map(),actions:new Map()};
       }
+      // A late list can push Search, Build or a newly tabbed-to control out
+      // of view. Follow only the control the user could still see.
+      const focus=visibleControl();
       choices.replaceChildren(...page.entries.map((item,index) => {
         const button = document.createElement('button');
         button.id='vproject-choice-'+index;
+        button.tabIndex=-1;
         button.setAttribute('role','option');button.setAttribute('aria-selected','false');
         button.type = 'button';
         button.textContent = matches&&!item.direct ? 'Open Vim picker · '+item.title : item.title;
@@ -368,7 +383,8 @@ export function installProjectTools(document, command, focusVim) {
       query.setAttribute('aria-expanded',String(!!page.entries.length));
       // Page height and enabled targets are known only after rendering.
       // Replay this draft's navigation once, without activating any row.
-      highlight(typed.moves.reduce(destination,0),!!typed.moves.length);
+      highlight(typed.moves.reduce(destination,0),focus===query);
+      if(focus&&focus!==query)focus.scrollIntoView({block:'nearest'});
       const quickfixHint=hasQuickfix()&&filter.startsWith('&')?
         (filter.trim()==='&'?'Type to filter quickfix entries. Enter opens the Vim picker.':
           'No local matches. Press Enter to search the full list in Vim.'):'';
@@ -402,6 +418,7 @@ export function installProjectTools(document, command, focusVim) {
       retireMenu();
       quickDraft=null;
       query.value=name==='goto'?':':prefix;
+      describeSection();
       if(!opening)void lookup();
     }else if(pendingQuery||queryMenu||sending)retireMenu();
     field.focus();
@@ -428,6 +445,9 @@ export function installProjectTools(document, command, focusVim) {
   function leaveTools(){
     input.reset();retireMenu();root.open=false;setPicker(false);focusVim();
   }
+  document.getElementById('vim9-input').addEventListener('focus',()=>{
+    if(shortcutPicker&&root.open)root.open=false;
+  });
   root.addEventListener('toggle', () => {
     // Opening <details> queues its toggle event. A quick Enter may have
     // already started the lookup by the time the event reaches us.
