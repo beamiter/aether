@@ -563,6 +563,66 @@ test('terminal Find keeps candidate Escape and Enter in the field, then suppress
  assert.equal(down('Escape',{target,code:'Unidentified'}),undefined);
 });
 
+test('held tool keys cannot edit a live prompt or Send line after a focus transfer',async()=>{
+ const sent=[];
+ const h=harness(async(name,args)=>{
+  if(name==='open_shell')return 1;
+  if(name==='key_event_shell')sent.push(args.event.name);
+ });
+ await h.click('#open');await tick();
+ const query=h.el('#history-find-query'),output=h.el('#history-output'),filter=h.el('#terminal-filter');
+ const canvas=h.el('canvas'),line=h.el('#input');
+ for(const field of [query,filter])field.closest=selector=>selector.includes('input')?field:null;
+ output.closest=selector=>selector.includes('#terminal-history')?h.el('#terminal-history'):null;
+ const down=(target,key,code,repeat=false,extra={})=>{
+  const event={key,code,repeat,target,currentTarget:target,preventDefault(){this.defaultPrevented=true;},...extra};
+  h.keydown(event);
+  if(target===canvas)canvas.handlers.keydown(event);
+  return !!event.defaultPrevented;
+ };
+ for(const [key,code] of [['Backspace','Backspace'],['Delete','Unidentified'],['ArrowUp','ArrowUp'],
+     ['PageDown','PageDown'],['a','KeyA'],[' ','Space'],['Tab','Tab']]){
+  assert.equal(down(key==='Backspace'?filter:query,key,code,key==='PageDown'),false);
+  assert.equal(down(query,key,code,true),false);
+  assert.equal(down(output,key,code,true),false);
+  assert.equal(down(line,key,code,true),true);
+  assert.equal(down(h.el('#ime-input'),key,code,true),true);
+  assert.equal(down(canvas,key,code,true),true);
+  await tick();assert.deepEqual(sent,[]);
+  h.keyup({key,code,target:line});
+  assert.equal(down(line,key,code),false);
+  h.keyup({key,code,target:line});
+  down(canvas,key,code);await tick();
+  assert.deepEqual(sent.splice(0),[key]);
+  h.keyup({key,code,target:canvas});
+ }
+ const ime=h.el('#ime-input');
+ for(const [source,target] of [[line,ime],[ime,line]]){
+  assert.equal(down(source,'Backspace','Backspace'),false);
+  assert.equal(down(source,'Backspace','Backspace',true),false);
+  assert.equal(down(target,'Backspace','Backspace',true),true);
+  h.keyup({key:'Backspace',code:'Backspace',target});
+  assert.equal(down(target,'Backspace','Backspace'),false);
+  h.keyup({key:'Backspace',code:'Backspace',target});
+ }
+ down(ime,'a','KeyA');
+ down(canvas,'a','KeyA',true);
+ await tick();assert.deepEqual(sent.splice(0),['a']);
+ h.keyup({key:'a',code:'KeyA',target:canvas});
+ down(query,'Backspace','Backspace',false,{ctrlKey:true});
+ h.keyup({key:'Control',code:'ControlLeft',target:query});
+ assert.equal(down(canvas,'Backspace','Backspace'),true);
+ assert.equal(down(line,'Backspace','Backspace',true),true);
+ h.keyup({key:'Backspace',code:'Backspace',target:line});
+ for(const extra of [{isComposing:true},{keyCode:229},{getModifierState:name=>name==='AltGraph'}]){
+  assert.equal(down(query,'a','KeyA',false,extra),false);
+  assert.equal(down(line,'a','KeyA',true),false);
+ }
+ down(query,'a','KeyA');
+ h.windowFocus(false);h.windowFocus(true);
+ assert.equal(down(line,'a','KeyA',true),false);
+});
+
 test('releasing Control first cannot type a held Find option or replace the selected query',async()=>{
  const h=harness(async name=>name==='open_shell'?1:null);
  await h.click('#open');await tick();

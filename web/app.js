@@ -6300,6 +6300,8 @@ function scopedSearch(label,enabled,run,unavailable){
 }
 const commandPalette=installTerminalShell(document,{
   actions:availableActions,
+  promptInput:target=>target===canvas||target===imeInput,
+  commandLineInput:input,
   // A closing pane can select a different project while the picker is open.
   onOpen:()=>{paletteSourceEpoch=localView()?.epoch;paletteDirectoryOwner=localView();},
   sources:{

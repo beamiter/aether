@@ -1,4 +1,5 @@
 import {createHeldKeys, keyboardChord, shortcutBindings} from './shortcut-settings.js';
+import {modifierKey} from './terminal-keys.js';
 import {fuzzyHistoryMatch} from './command-history.js';
 import {bindEditorInput, bindFilterInput} from './filter-input.js';
 import {tabQuery} from './terminal-tab-picker.js';
@@ -220,6 +221,7 @@ function matchQuery({value, prefix, term, filter}, actions, keysFor, sources) {
 }
 
 export function installTerminalShell(document, {actions, isComposing, keyboardScope, paletteScope = keyboardScope,
+    promptInput = () => false, commandLineInput,
     sources = {}, onOpen = () => {}, beforeRun = () => {}}) {
   const dialog = document.querySelector('#command-palette');
   const query = document.querySelector('#command-palette-query');
@@ -237,6 +239,7 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
   const shortcutLabels = new Map();
   const heldKeys = createHeldKeys();
   const holdKey = heldKeys.hold;
+  const outsidePrompt = createHeldKeys(), outsideLine = createHeldKeys();
 
   function keysFor(action) {
     return shortcutLabels.get(action) ?? [];
@@ -731,6 +734,16 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     if (heldKeys.blocks(event)) return event.preventDefault();
     if (event.defaultPrevented || event.getModifierState?.('AltGraph') || event.isComposing || dialog.open && input.composing ||
         event.keyCode === 229 || event.key === 'Dead' || event.key === 'Process' || isComposing()) return;
+    // A click can redirect auto-repeat to an unrelated draft. Canvas and
+    // IME share one prompt, while the Send line edits a separate command.
+    if (event.target && event.key && !modifierKey(event.key)) {
+      const prompt = promptInput(event.target), line = event.target === commandLineInput;
+      if ((prompt && outsidePrompt.blocks(event)) || (line && outsideLine.blocks(event))) return event.preventDefault();
+      if (prompt || line || event.target.closest?.('input, textarea, select, [contenteditable], #terminal-history')) {
+        if (!prompt) outsidePrompt.hold(event);
+        if (!line) outsideLine.hold(event);
+      }
+    }
     const action = bindings.get(keyboardChord(event))?.action;
     if (!action) return;
     // Unmodified editing stays with form controls and the palette query. The
@@ -759,8 +772,16 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
     event.preventDefault();
     if (!event.repeat) holdKey(event);
   });
-  document.addEventListener('keyup', heldKeys.release, true);
-  document.defaultView?.addEventListener('blur', heldKeys.clear);
+  document.addEventListener('keyup', event => {
+    heldKeys.release(event);
+    outsidePrompt.release(event);
+    outsideLine.release(event);
+  }, true);
+  document.defaultView?.addEventListener('blur', () => {
+    heldKeys.clear();
+    outsidePrompt.clear();
+    outsideLine.clear();
+  });
   setShortcuts([]);
   return {refreshAvailability, holdKey, isOpen: () => dialog.open, setShortcuts, shortcuts,
     matchesShortcut: (id, event) => bindings.get(keyboardChord(event))?.action.id === id};
