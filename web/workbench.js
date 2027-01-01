@@ -525,6 +525,15 @@ export function installWorkbench(document, options) {
     info.textContent = 'Applies on restart. Saved layouts are kept.';
   });
   size.addEventListener('change',() => setSize(Math.max(11,Math.min(19,Math.round(Number(size.value)||13))),true));
+  // Blurring the size field resizes the dialog. Keep Save under the
+  // pointer until the native click is delivered, including on WebKit.
+  const saveSettings = get('terminal-preferences-apply');
+  saveSettings.addEventListener('pointerdown',event => {
+    if (event.button === 0 && document.activeElement === size && !composing()) event.preventDefault();
+  });
+  saveSettings.addEventListener('click',event => {
+    if (!event.defaultPrevented && document.activeElement === size && !composing()) saveSettings.focus();
+  });
   get('ui-zoom-reset').addEventListener('click',event => {
     setSize(13,true);
     event.currentTarget.scrollIntoView({block:'nearest'});

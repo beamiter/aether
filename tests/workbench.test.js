@@ -1167,6 +1167,30 @@ function mountWorkbench(document,get,options) {
     focusTerminal:() => get('ime-input').focus(),...options});
 }
 
+test('Save settings waits for a click before leaving the interface size field', () => {
+  const {document,get}=fixture();
+  const size=get('ui-font-size'), save=get('terminal-preferences-apply'), writes=[];
+  let composing=false;
+  mountWorkbench(document,get,{composing:()=>composing,write:(...entry)=>writes.push(entry)});
+  assert.ok(!save.emit('pointerdown',{button:0}).defaultPrevented);
+  size.focus();
+  size.value='19';
+  assert.ok(!save.emit('pointerdown',{button:2}).defaultPrevented);
+  composing=true;
+  save.click();
+  assert.equal(document.activeElement,size);
+  composing=false;
+  assert.ok(save.emit('pointerdown',{button:0}).defaultPrevented);
+  save.emit('pointercancel');
+  assert.equal(document.activeElement,size);
+  assert.deepEqual(writes,[]);
+  save.focus=()=>{ size.emit('change'); document.activeElement=save; };
+  assert.ok(save.emit('pointerdown',{button:0}).defaultPrevented);
+  assert.ok(!save.emit('click').defaultPrevented);
+  assert.equal(document.activeElement,save);
+  assert.deepEqual(writes,[['aether.ui-font-size','19']]);
+});
+
 test('toggling the terminal list back to the workspace closes a temporary drawer only', () => {
   for (const width of [440,1240]) {
     const {document,get}=fixture();
