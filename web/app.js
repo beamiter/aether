@@ -95,6 +95,7 @@ const tabs=document.querySelector('#local-tabs'),tabList=document.querySelector(
 const groupTabs=document.querySelector('#workspace-group-tabs'),groupTabList=document.querySelector('#workspace-group-tab-list');
 const groupActions=document.querySelector('#workspace-group-actions'),groupRename=document.querySelector('#workspace-group-rename');
 const paneMenu=document.querySelector('#pane-menu'),quickPin=document.querySelector('#quick-pin');
+let paneMenuRevision=0;
 const quickCloseTab=document.querySelector('#terminal-close-tab');
 const terminalLocation=document.querySelector('#terminal-location');
 const newIntegrated=document.querySelector('#terminal-new-jsh'),sidebarSsh=document.querySelector('#sidebar-ssh');
@@ -2607,7 +2608,10 @@ async function attemptLocalTab(){
   const change=changingTab;
   if(!change||change.busy)return;
   const source=attachFocusSource();
-  const canFocus=()=>change.afterClose?canFocusAfterClose():!restoringLocalLayout&&canFocusOnAttach(source);
+  // A fresh menu can own focus even when WebKit reports body during a switch.
+  const menuAtLaunch=paneMenu.open?paneMenuRevision:null;
+  const canFocus=()=> (!paneMenu.open||menuAtLaunch===paneMenuRevision)&&
+    (change.afterClose?canFocusAfterClose():!restoringLocalLayout&&canFocusOnAttach(source));
   change.busy=true;renderLocalTabs();
   status.textContent=change.targetEpoch===null?'Opening shell tab…':'Switching shell tabs…';
   try {
@@ -2675,7 +2679,10 @@ async function attemptLocalTab(){
     change.attached=true;
     if(change.folderLaunchToken)void invoke('ssh_files',{action:{operation:'release_terminal_directory',token:change.folderLaunchToken}}).catch(()=>{});
     changingTab=null;reportPaintedWindowPixels(state);recordLocalLayout();renderLocalTabs(!change.focusTerminal&&canFocus());restoreViewport();
-    if(change.focusTerminal&&canFocus())focusTerminal();
+    if(change.focusTerminal&&canFocus()){
+      paneMenu.open=false;
+      focusTerminal();
+    }
     const reference=change.pointerReference;
     if(reference&&next.pointerFileReady&&localView()===next.owner&&reference.owner===change.source&&
        reference.target.session===next.owner.session&&reference.target.epoch===next.owner.epoch&&
@@ -5629,7 +5636,7 @@ function refreshPaneLayouts(){
     if(preset!=='previous')button.setAttribute('aria-pressed',String(tree===next));
   }
 }
-paneMenu.addEventListener('toggle',refreshPaneLayouts);
+paneMenu.addEventListener('toggle',()=>{paneMenuRevision++;refreshPaneLayouts();});
 function paneAdjustment(change){
   if(splitToggle.disabled||maximizedPane||dividerDrag||pendingTerminalClose||ime.isComposing()||
      (!keyQueue.locked&&input.disabled))return null;

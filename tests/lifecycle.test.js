@@ -5464,6 +5464,45 @@ test('switching the active grid preserves each shell viewport and restores it af
  assert.deepEqual(position(),[0,109]);
 });
 
+test('a new jsh tab dismisses only the launching pane menu after a confirmed switch',async()=>{
+ const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
+ const owner={session:'b'.repeat(32),epoch:2,generation:2};
+ for(const outcome of ['confirmed','refused','retry','reopened','elsewhere']){
+  const activation=deferred(),focused=[];
+  let receipts=0;
+  const h=harness(async(name,args)=>{
+   if(name==='open_shell')return 1;
+   if(name==='activate_local_tab'){assert.equal(args.integrated,true);return activation.promise;}
+   if(name==='ack_shell'&&outcome==='retry'&&++receipts===1)throw Error('lost receipt');
+   return null;
+  });
+  await h.click('#open');
+  const menu=h.el('#pane-menu');
+  menu.open=true;menu.handlers.toggle();
+  h.focus('#new-jsh-tab');
+  h.el('#ime-input').focus=()=>focused.push('terminal');
+  h.el('#retry-local-tab').focus=()=>focused.push('retry');
+  const pending=h.click('#new-jsh-tab');
+  assert.equal(menu.open,true);
+  h.focus(outcome==='elsewhere'?'#terminal-filter':'body');
+  if(outcome==='reopened'){
+   menu.open=false;menu.handlers.toggle();
+   menu.open=true;menu.handlers.toggle();
+  }
+  activation.resolve(outcome==='refused'?{Err:'refused'}:
+    {Ok:{owner,frame:{...raw,session:owner.session,epoch:2},input_allowed:true}});
+  await pending;
+  if(outcome==='retry'){
+   assert.equal(menu.open,true);
+   assert.deepEqual(focused,['retry']);
+   h.focus('#retry-local-tab');
+   await h.click('#retry-local-tab');
+  }
+  assert.equal(menu.open,!['confirmed','retry'].includes(outcome),outcome);
+  assert.deepEqual(focused,outcome==='retry'?['retry','terminal']:outcome==='confirmed'?['terminal']:[],outcome);
+ }
+});
+
 test('editable tabs keep per-shell drafts and recover a lost snapshot ACK without reopening a PTY',async()=>{
  const a={session:'a'.repeat(32),epoch:1,generation:1},b={session:'b'.repeat(32),epoch:2,generation:2};
  const returned={...a,generation:3};

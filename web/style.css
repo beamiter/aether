@@ -1828,7 +1828,8 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
   top: calc(100% + 6px);
   inset-inline-start: 10px;
   width: min(430px, calc(100% - 20px));
-  max-height: min(30rem, 62vh);
+  /* Match the toolbar height used by top, including a wrapped second line. */
+  max-height: min(30rem, 62vh, calc(100dvh - var(--header-height) - 100% - 10px));
   overflow: auto;
   box-sizing: border-box;
   display: flex;
