@@ -1,4 +1,5 @@
 import {directionalPaneNeighbor} from './pane-geometry.js';
+import {focusListItem} from './list-page.js';
 
 // A number denotes a visible position in one exact layout. Never retarget
 // an old button to a replacement PTY after a redraw or a tab change.
@@ -157,7 +158,7 @@ export function installPaneMap(document, {capture, activate, restore, holdKey}) 
         id => rows.some(row => row.key === id));
       target = rows.find(row => row.key === neighbor);
     }
-    target?.button.focus();
+    focusListItem(event, target?.button);
   });
   return {open, check};
 }

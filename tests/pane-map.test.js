@@ -54,6 +54,21 @@ test('pane map keeps Tab in the dialog and skips disconnected panes both ways', 
   }
 });
 
+test('compact pane map reveals the current edge again only on a fresh navigation key', () => {
+  const {buttons,press,compact,current,revealed,actions} = paneMap();
+  compact();
+  for (const [key,button] of [['End',buttons[3]],['Home',buttons[0]]]) {
+    revealed.length = 0;
+    press(key);
+    assert.equal(current(),button);
+    press(key,{repeat:true});
+    assert.deepEqual(revealed,[]);
+    press(key);
+    assert.deepEqual(revealed,[button]);
+  }
+  assert.deepEqual(actions,[]);
+});
+
 test('pane map follows available spatial neighbors and the visible order after a resize', () => {
   const {get,buttons,actions,press,compact,current,revealed} = paneMap();
   press('ArrowRight');

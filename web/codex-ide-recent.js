@@ -1,3 +1,5 @@
+import {focusListItem} from './list-page.js';
+
 // Keep only user-entered criteria, never result text or message nodes.
 // Navigation commits a search. Typing, cancelling and streaming do not.
 const scopes = {all:'All', user:'Questions', assistant:'Replies', activity:'Activities', changes:'Changes'};
@@ -99,7 +101,7 @@ export function installRecentSearches(document, get, capture, apply) {
       event.preventDefault();
       const last = entries.length - 1;
       const next = key === 'Home' ? 0 : key === 'End' ? last : at + (key === 'ArrowDown' ? 1 : -1);
-      list.children[Math.max(0, Math.min(last, next))].focus();
+      focusListItem(event, list.children[Math.max(0, Math.min(last, next))]);
     }
   }
   toggle.addEventListener('click', open);

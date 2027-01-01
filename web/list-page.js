@@ -11,3 +11,11 @@ export function pageIndex(items, index, step, height, nodeFor) {
   }
   return next;
 }
+
+// Focusing the same control won't reveal it after a manual scroll.
+// Only a fresh key press should pull the list back to that control.
+export function focusListItem(event, target) {
+  if (!target) return;
+  if (target !== event.target) target.focus();
+  else if (!event.repeat) target.scrollIntoView({block:'nearest'});
+}

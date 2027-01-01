@@ -1,5 +1,6 @@
 import {excerptParts, label, PAGE} from './codex-ide-results.js';
 import {setLabel} from './codex-ide-render.js';
+import {focusListItem} from './list-page.js';
 
 function occurrence(data, at) {
   return at === data.message ? data.index - data.hits[at].offset : 0;
@@ -224,8 +225,9 @@ export function installExcerptChoices(document, get, source, {limit, change, war
       move(key === 'PageUp' ? -1 : 1);
     } else if (['Home','End','ArrowUp','ArrowDown'].includes(key)) {
       event.preventDefault();
-      inputs[key === 'Home' ? 0 : key === 'End' ? inputs.length - 1 :
-        i + (key === 'ArrowDown' ? 1 : -1)]?.focus();
+      const next = key === 'Home' ? 0 : key === 'End' ? inputs.length - 1 :
+        i + (key === 'ArrowDown' ? 1 : -1);
+      focusListItem(event, inputs[next]);
     }
   });
   function hide() {

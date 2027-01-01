@@ -4222,6 +4222,21 @@ function extendKey(h,i,key,options={}){
  h.list.handlers.keydown(event);
  return !!event.defaultPrevented;
 }
+test('Home and End reveal the focused excerpt checkbox without changing the selection',()=>{
+ const h=chooseExcerpts([message(1,'Hit A'),message(2,'Hit B')]);
+ const [first,last]=h.boxes();
+ h.toggle(0);
+ for(const [name,from,to] of [['End',0,1],['Home',1,0]]){
+  const revealed=[],target=h.boxes()[to];
+  target.scrollIntoView=options=>revealed.push(options);
+  assert(extendKey(h,from,name,{shiftKey:false}));assert(target.focused);
+  extendKey(h,to,name,{shiftKey:false,repeat:true});
+  assert.deepEqual(revealed,[]);
+  extendKey(h,to,name,{shiftKey:false});
+  assert.deepEqual(revealed,[{block:'nearest'}]);
+ }
+ assert(first.checked&&!last.checked);
+});
 function extendClick(h,i){
  const input=h.boxes()[i];
  input.checked=!input.checked;
@@ -4969,6 +4984,22 @@ test('Recent searches apply current bookmarks and live turns without retaining a
  assert(alt('ArrowDown'));assert.equal(field.value,'#last Cache');assert.equal(status(),'1 / 3');
  assert(alt('ArrowDown'));assert.equal(field.value,'');assert.equal(status(),'');
  assert.equal(get('find-saved').getAttribute('aria-pressed'),'false');
+});
+test('Recent searches reveal a focused endpoint again after manual scrolling',()=>{
+ const {h,get,recent,list,dialog}=recentFind([message(1,'first last')]);
+ for(const term of ['first','last']){find(h,term);get('find-next').click();}
+ recent.click();
+ const [first,last]=list.children;
+ for(const [name,from,target] of [['End',first,last],['Home',last,first]]){
+  const revealed=[];
+  target.scrollIntoView=options=>revealed.push(options);
+  assert(key(h,name,from));assert(target.focused);
+  key(h,name,target,{repeat:true});
+  assert.deepEqual(revealed,[]);
+  key(h,name,target);
+  assert.deepEqual(revealed,[{block:'nearest'}]);
+ }
+ assert(dialog.open);
 });
 test('Recent search history is capped, distinct by options and cleared independently of Find',()=>{
  const {h,get,field,recent,list,alt}=recentFind([message(1,Array.from({length:12},(_,i)=>'查找'+i).join(' '))]);

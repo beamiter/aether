@@ -3,7 +3,7 @@ import {markEdits,patchLayout} from './git-patch-layout.js';
 import {installGitPatchSearch,revealPatchText} from './git-patch-search.js';
 import {CONTEXT_SIZES,changeAnchor,locateLine,rowAnchor} from './git-patch-context.js';
 import {installGitPatchJump} from './git-patch-jump.js';
-import {pageIndex} from './list-page.js';
+import {focusListItem,pageIndex} from './list-page.js';
 import {plainTextRange,setPreText} from './preformatted-text.js';
 
 // Read only the active pane's repository. No paths or shell commands are
@@ -523,7 +523,7 @@ export function installGitReview(document,{invoke,getOwner,focusTerminal}){
       next=pageIndex(visible,Math.max(0,index),key==='PageDown'?1:-1,files.clientHeight,entry=>entry.button);
     else return;
     event.preventDefault();
-    visible[next].button.focus();
+    focusListItem(event,visible[next].button);
   });
   button.addEventListener('click',open);
   hint.addEventListener('click',open);

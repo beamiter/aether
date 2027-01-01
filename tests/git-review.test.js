@@ -227,6 +227,20 @@ test('invalid Git filters cannot expose fallback results or authorize a stale fi
   assert.equal(field.value,'');
 });
 
+test('Home and End reveal a focused Git file again without selecting a new preview',async()=>{
+  const h=await opened(),buttons=h.buttons();
+  h.get('git-filter').focus();
+  for(const [key,button] of [['End',buttons.at(-1)],['Home',buttons[0]]]){
+    assert.ok(h.key(key,{ctrlKey:true}));
+    assert.equal(h.document.activeElement,button);
+    h.key(key,{repeat:true});
+    assert.equal(button.scroll,undefined);
+    h.key(key);
+    assert.deepEqual(button.scroll,{block:'nearest'});
+  }
+  assert.equal(h.pending.length,1);
+});
+
 test('page navigation follows rendered file offsets, never loads a preview and respects editing and IME',async()=>{
   const h=await opened(),field=h.get('git-filter'),files=h.get('git-files');
   h.input('ext:rs,md');
