@@ -5,13 +5,18 @@ import {installAppearance} from '../web/appearance.js';
 function setup(invoke,applyFont,report) {
   const elements = new Map();
   const styles = new Map();
+  function addEventListener(name, action) {
+    const previous=this.handlers[name];
+    this.handlers[name]=previous?(...args)=>{previous(...args);return action(...args);}:action;
+  }
   const document = {
+    handlers: {}, addEventListener,
     documentElement: {style: {setProperty: (key, value) => styles.set(key, value), removeProperty: key => styles.delete(key)}},
     createElement: () => ({}),
     querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, {
         handlers: {}, children: [],
-        addEventListener(name, action) { this.handlers[name] = action; },
+        addEventListener,
         append(child) { this.children.push(child); },
         replaceChildren() { this.children = []; },
         showModal() { this.open = true; }, close() { this.open = false; },
@@ -675,6 +680,51 @@ test('editing before a delayed opening read keeps the new field and refreshes un
   assert.equal(el('terminal-local-shell').value,'/bin/bash');
   assert.equal(h.fonts.at(-1).font_family,'New native font');
   assert.deepEqual(h.writes,[]);
+});
+
+test('terminal font and shell preedit stay blocked through empty end, focus loss and a late save',async()=>{
+  for(const id of ['terminal-font-family','terminal-local-shell']){
+    const h=await openSettings(),field=h.el(id),button=h.el('terminal-preferences-apply');
+    const previous=field.value;
+    h.gate=deferred();
+    const save=h.save();
+    await tick();
+    field.handlers.compositionstart();
+    field.value=previous+'xue';field.handlers.input({isComposing:true,data:'xue'});
+    let prevented=false;
+    button.handlers.pointerdown({preventDefault(){prevented=true;}});
+    assert.ok(prevented);
+    prevented=false;
+    h.el('appearance').handlers.cancel({preventDefault(){prevented=true;}});
+    assert.ok(prevented);
+    field.handlers.compositionend({data:''});
+    field.handlers.blur();field.handlers.keyup({key:'Tab'});
+    h.gate.resolve();await save;
+    assert.equal(field.value,previous+'xue');
+    assert.equal(button.disabled,true);
+    assert.match(h.control('status').textContent,/composing/);
+    await h.save();assert.equal(h.writes.length,1);
+    field.value=previous+'雪';field.handlers.input({isComposing:false});
+    assert.equal(button.disabled,false);
+    await h.save();
+    assert.equal(h.writes.length,2);
+    assert.equal(h.stored().preferences[id==='terminal-font-family'?'font_family':'local_shell'],previous+'雪');
+  }
+});
+
+test('pressing Enter to confirm an IME candidate cannot also submit settings',async()=>{
+  const h=await openSettings(),dialog=h.el('appearance');
+  for(const code of ['Enter','NumpadEnter']){
+    const down=event=>{
+      let prevented=false;
+      dialog.handlers.keydown({key:'Enter',code,...event,preventDefault(){prevented=true;}});
+      return prevented;
+    };
+    assert.equal(down({key:'Process',keyCode:229,isComposing:true}),false);
+    assert.equal(down(),true);
+    h.document.handlers.keyup({code});
+    assert.equal(down(),false);
+  }
 });
 
 test('terminal preferences cannot submit preedit between an empty GTK composition end and commit',async()=>{

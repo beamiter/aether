@@ -1,5 +1,5 @@
 import {contrast,paletteColors,renderThemeSample} from './theme.js';
-import {bindFilterInput} from './filter-input.js';
+import {bindEditorInput} from './filter-input.js';
 
 const hex=channels=>'#'+channels.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();
 const valid=value=>/^#?[\da-f]{6}$/i.test(value);
@@ -60,52 +60,11 @@ export function installThemeEditor(document,{save,created}){
   let base=null,initial=[],fields=[],swatches=[],saving=false;
   let history=[],position=0,group=null;
   const heldEnter=new Set();
-  const nameInput=bindEditorInput(name,update);
+  const bindField=(field,accept)=>bindEditorInput(field,accept,update,()=>
+    message('Finish composing or edit the field to save the copy.'));
+  const nameInput=bindField(name,update);
   const composing=()=>nameInput.composing||fields.some(field=>field.ime.composing);
   const activeComposition=()=>nameInput.active||fields.some(field=>field.ime.active);
-  function bindEditorInput(field,accept){
-    // The filter helper settles GTK input ordering. Losing focus or running
-    // its timer alone must never make unfinished input eligible for saving.
-    let draft=null;
-    field.addEventListener('compositionstart',()=>{
-      draft={before:field.value,start:field.selectionStart,end:field.selectionEnd};
-    });
-    field.addEventListener('input',event=>{
-      if(event?.isComposing||draft&&event?.inputType==='insertCompositionText'){
-        draft??={};
-        if(!draft.waiting){draft.value=field.value;draft.data=event.data;}
-      }else if(draft){
-        // Some input methods omit compositionend entirely.
-        if(event?.inputType==='insertFromComposition'||
-           !draft.waiting&&draft.value!==undefined&&field.value!==draft.value){
-          draft=null;input.reset();
-        }else if(!draft.waiting)draft.value=field.value;
-      }
-    });
-    field.addEventListener('compositionend',event=>{
-      if(!draft)return;
-      const {before,start,end,data}=draft;
-      const visible=event?.data&&(start!==undefined?
-        field.value===before.slice(0,start)+event.data+before.slice(end):
-        (data??field.value)===event.data);
-      if(field.value===before||visible){
-        draft=null;
-        if(!input.composing)accept();
-      }else{draft.value=field.value;draft.waiting=true;}
-    });
-    const input=bindFilterInput(field,()=>{
-      if(draft&&field.value===draft.value&&field.value!==draft.before){
-        message('Finish composing or edit the field to save the copy.');
-        return;
-      }
-      draft=null;accept();
-    },update);
-    return {
-      get active(){return input.composing;},
-      get composing(){return !!draft||input.composing;},
-      reset(){draft=null;input.reset();},
-    };
-  }
   // A draft can contain unfinished hex. Retain its last valid picker color
   // too, so undoing a reset restores exactly the preview the user saw.
   const snapshot=()=>fields.map(field=>field.state());
@@ -226,7 +185,7 @@ export function installThemeEditor(document,{save,created}){
     }
     picker.addEventListener('input',()=>pick(false));
     picker.addEventListener('change',()=>pick(true));
-    const ime=bindEditorInput(input,()=>{
+    const ime=bindField(input,()=>{
       if(!active())return;
       set(input.value);remember(input,valid(input.value));preview(index);
     });

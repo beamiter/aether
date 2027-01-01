@@ -1,4 +1,4 @@
-import {bindFilterInput} from './filter-input.js';
+import {bindFilterInput,compositionVisible} from './filter-input.js';
 import {literalRanges} from './file-preview-source.js';
 import {commandFailed} from './command-outcome.js';
 import {installSendShortcut, notifyWorkspaceChange, registerWorkspaceView} from './workspace-views.js';
@@ -965,23 +965,12 @@ export function installWorkspaceChat(document,invoke){
     controls();
     scheduleSave(active);
   }
-  function commitVisible(data){
-    const {before,start,end,input}=composing;
-    if(!data)return draft.value===before;
-    // Match the edited range even when a later word contains the same character.
-    // An input-only sequence has no original selection to compare.
-    if(before!==undefined&&start!==undefined){
-      return draft.value===before.slice(0,start)+data+before.slice(end);
-    }
-    if(input!=null)return input===data;
-    return draft.value===data;
-  }
   draft.addEventListener('compositionstart',()=>startPreedit(draft.value));
   draft.addEventListener('compositionend',event=>{
     // GTK can leave phonetic text in the field until a later input.
     // Neither focus loss nor a timeout confirms that text as a draft.
     if(!composing)return;
-    if(!commitVisible(event.data)){
+    if(!compositionVisible(draft,composing,event.data)){
       composing.ended=draft.value;
       composing.commit=event.data;
       status.textContent=preeditHint;
@@ -995,7 +984,10 @@ export function installWorkspaceChat(document,invoke){
     else status.textContent=preeditHint;
   });
   draft.addEventListener('input',event=>{
-    if(!event.isComposing&&(!composing||event.inputType!=='insertCompositionText')){
+    // Some IMEs omit isComposing on the first insert after compositionstart.
+    const firstInsert=composing&&composing.value===undefined&&composing.ended===undefined&&
+      (!event.inputType||event.inputType==='insertText');
+    if(!event.isComposing&&!firstInsert&&(!composing||event.inputType!=='insertCompositionText')){
       // A repeated input without an edit can still contain preedit.
       if(composing&&composing.value===draft.value&&draft.value!==composing.before&&
          event.inputType!=='insertFromComposition')return;
@@ -1003,9 +995,9 @@ export function installWorkspaceChat(document,invoke){
     }
     if(!composing)startPreedit();
     composing.value=draft.value;
-    composing.input=event.data;
+    composing.data=event.data;
     if(composing.ended!==undefined){
-      composing.pending=composing.commit?commitVisible(composing.commit):draft.value!==composing.ended;
+      composing.pending=composing.commit?compositionVisible(draft,composing,composing.commit):draft.value!==composing.ended;
     }
   });
   draft.addEventListener('keyup',event=>{

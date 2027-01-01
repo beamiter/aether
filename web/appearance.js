@@ -1,6 +1,6 @@
 import {applyTheme,renderThemePreview} from './theme.js';
 import {installThemeEditor} from './theme-editor.js';
-import {bindFilterInput} from './filter-input.js';
+import {bindEditorInput} from './filter-input.js';
 
 function preferencesMatch(saved,expected){
   return !!saved && Object.keys(expected).every(key=>key==='organism'&&expected.organism
@@ -35,8 +35,10 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   let editable = [];
   let pending = false;
   let queued = 0, tail = null;
+  const editHint='Finish composing or edit the field before saving settings.';
   const inputs = new Map([fontFamily,fontSize,shell,scrollback].map(field=>
-    [field,bindFilterInput(field,saveControls,saveControls)]));
+    [field,bindEditorInput(field,saveControls,saveControls,()=>{status.textContent=editHint;})]));
+  const composing=()=>[...inputs.values()].some(input=>input.composing);
   const switches = new Set([vimWorkbench,sharedEva,companion('enabled'),companion('expanded'),companion('care')]);
   const fields = [...inputs.keys(),companion('motion'),...switches];
   const property = field=>switches.has(field)?'checked':'value';
@@ -44,8 +46,23 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   let confirmed = snapshot(), session = 0;
 
   function saveControls(){
-    savePreferences.disabled=pending||[...inputs.values()].some(input=>input.composing);
+    savePreferences.disabled=pending||composing();
+    if(!savePreferences.disabled&&status.textContent===editHint)status.textContent='';
   }
+
+  // A pointer press can end preedit before the Save button receives click.
+  savePreferences.addEventListener('pointerdown',event=>{if(composing())event.preventDefault();});
+  dialog.addEventListener('cancel',event=>{
+    if([...inputs.values()].some(input=>input.active))event.preventDefault();
+  });
+  const heldEnter=new Set();
+  dialog.addEventListener('keydown',event=>{
+    if(event.code!=='Enter'&&event.code!=='NumpadEnter')return;
+    if(event.isComposing||event.keyCode===229||event.key==='Process')heldEnter.add(event.code);
+    else if(heldEnter.has(event.code))event.preventDefault();
+  });
+  document.addEventListener?.('keyup',event=>heldEnter.delete(event.code),true);
+  document.defaultView?.addEventListener('blur',()=>heldEnter.clear());
 
   function serialize(operation) {
     queued++;setPending(true);
@@ -271,7 +288,7 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
   document.querySelector('#appearance-open').addEventListener('click', () => {
     // Reopening can precede delivery of the previous native close event.
     if (!dialog.open) {
-      session++;
+      session++;heldEnter.clear();
       discardDrag();
       for(const input of inputs.values())input.reset();
       for(const [field,value] of confirmed)field[property(field)]=value;
@@ -343,7 +360,8 @@ export function installAppearance(document, invoke, applyTerminalFont=()=>{}, re
         reveal=stillAtSave();
         if(!preferencesMatch(saved?.preferences,preferences))throw Error('Terminal preferences were not confirmed.');
         accept(saved,submission);
-        if(dialog.open&&fields.some(field=>field[property(field)]!==confirmed.get(field))){
+        if(dialog.open&&composing())status.textContent=editHint;
+        else if(dialog.open&&fields.some(field=>field[property(field)]!==confirmed.get(field))){
           status.textContent='Saved. Newer edits are still unsaved.';
         }else if (!status.textContent) status.textContent = evaStatus.textContent ?
           'Saved. '+evaStatus.textContent : 'Saved. Shell, scrollback and Vim changes apply to new local terminals.';

@@ -50,3 +50,60 @@ export function bindFilterInput(field, onInput, onStart) {
   });
   return {reset, get composing() { return composing; }, get implicit() { return implicit; }};
 }
+
+// A matching letter elsewhere in the draft does not confirm the edit.
+// Input-only sequences have no original selection to compare against.
+export function compositionVisible(field, {before, start, end, data}, commit) {
+  if (!commit) return field.value === before;
+  if (before !== undefined && Number.isInteger(start)) {
+    return field.value === before.slice(0, start) + commit + before.slice(end);
+  }
+  return (data ?? field.value) === commit;
+}
+
+// Saving requires a confirmed edit. The filter's blur and timer fallback can
+// run while GTK still displays phonetic input in the original selection.
+export function bindEditorInput(field, onInput, onStart, onUnconfirmed) {
+  let draft = null;
+  field.addEventListener('compositionstart', () => {
+    draft = {before:field.value, start:field.selectionStart, end:field.selectionEnd};
+  });
+  field.addEventListener('input', event => {
+    if (event?.isComposing || draft && event?.inputType === 'insertCompositionText') {
+      draft ??= {};
+      draft.data = event.data;
+      if (!draft.waiting || (draft.commit && !compositionVisible(field, draft, draft.commit))) draft.value = field.value;
+    } else if (draft) {
+      // Some input methods omit compositionend entirely.
+      if (event?.inputType === 'insertFromComposition' ||
+          !draft.waiting && draft.value !== undefined && field.value !== draft.value) {
+        draft = null;
+        input.reset();
+      } else if (!draft.waiting) draft.value = field.value;
+    }
+  });
+  field.addEventListener('compositionend', event => {
+    if (!draft) return;
+    if (field.value === draft.before || compositionVisible(field, draft, event?.data)) {
+      draft = null;
+      if (!input.composing) onInput();
+    } else {
+      draft.value = field.value;
+      draft.waiting = true;
+      draft.commit = event?.data;
+    }
+  });
+  const input = bindFilterInput(field, () => {
+    if (draft && field.value === draft.value && field.value !== draft.before) {
+      onUnconfirmed();
+      return;
+    }
+    draft = null;
+    onInput();
+  }, onStart);
+  return {
+    get active() { return input.composing; },
+    get composing() { return !!draft || input.composing; },
+    reset() { draft = null; input.reset(); },
+  };
+}

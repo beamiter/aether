@@ -125,6 +125,20 @@ test('IME preedit cannot be saved, sent or detached before the Chinese commit',a
   assert.deepEqual(h.actions,[{operation:'create'},{operation:'save',identity,revision:'1',text:'草稿 好'}]);
 });
 
+test('a first unmarked input after compositionstart needs confirmation before autosave',async t=>{
+  const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}));
+  h.draft.fire('compositionstart');
+  h.edit('xue',{isComposing:false,inputType:'insertText',data:'xue'});
+  h.draft.fire('blur');
+  h.get('chat-form').fire('submit');
+  assert.equal(h.get('chat-send').disabled,true);
+  assert.equal(h.timers.size,0);
+  assert.deepEqual(h.actions,[{operation:'create'}]);
+  h.edit('雪',{inputType:'insertFromComposition',data:'雪'});
+  await h.later();
+  assert.deepEqual(h.actions.map(a=>a.text),[undefined,'雪']);
+});
+
 test('input-only composition keeps preedit out of the host and saves the final edit once',async t=>{
   const h=await fixture(t,action=>reply({draft:action.text,draft_revision:'2',revision:'2'}));
   h.edit('ni',{isComposing:true});
