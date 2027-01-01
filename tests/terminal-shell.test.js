@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {installTerminalShell, paletteMatches} from '../web/terminal-shell.js';
 import {installShortcutSettings} from '../web/shortcut-settings.js';
 import {WALLPAPER_SCENES,wallpaperQuery} from '../web/wallpaper-scenes.js';
@@ -872,6 +873,35 @@ test('scoped queries transfer the complete search string only on explicit activa
   ui.shell.refreshAvailability();
   ui.enter();
   assert.deepEqual(calls, ['Provider:Codex 中文']);
+});
+
+test('oversized palette edits cannot activate a truncated command or scoped search', () => {
+  const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const limit = Number(html.match(/id="command-palette-query"[^>]*maxlength="(\d+)"/)[1]);
+  const calls = [];
+  const ui = palette([{label:'New Shell tab', run:()=>calls.push('shell')}], {sources:{
+    '@':term=>[{label:'History', run:()=>calls.push(term)}],
+  }});
+  const valid = '＠　cmd:git'.padEnd(4096);
+  for (const text of ['New Shell tab'.padEnd(4096)+' extra', ' '.repeat(4096)+'x',
+      '＠'+'　'.repeat(4096), valid+'-exit:0', valid+'中文', valid+'🧪', valid+'x🧪']) {
+    ui.search(valid);
+    const [stale] = ui.buttons;
+    ui.query.send('compositionstart');
+    ui.query.value = text.slice(0,limit).replace(/[\uD800-\uDBFF]$/, '');
+    ui.query.send('input', {isComposing:true});
+    ui.query.send('compositionend', {data:text.slice(4096)});
+    ui.enter();
+    stale.click();
+    assert.deepEqual(calls, []);
+    assert.equal(ui.buttons.length, 0);
+    assert.equal(ui.query.getAttribute('aria-invalid'), 'true');
+    assert.match(ui.doc.querySelector('#command-palette-empty').textContent, /4,096/);
+  }
+  ui.search(valid);
+  assert.equal(ui.query.getAttribute('aria-invalid'), 'false');
+  ui.enter();
+  assert.deepEqual(calls, [valid.slice(2)]);
 });
 
 test('history scope preserves significant trailing spaces and the literal search prefix', () => {

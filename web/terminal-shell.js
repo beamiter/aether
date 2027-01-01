@@ -194,7 +194,11 @@ function paletteQuery(value, sources) {
   const body = raw.slice(prefix.length).trimStart();
   // A trailing space can change which command matches the history query.
   const term = prefix === '@' ? body : body.trimEnd();
-  return {value, prefix, body, term, filter: prefix === '#' ? tabQuery(term) : null};
+  // The field admits two extra UTF-16 units so even a final surrogate
+  // pair can cross the limit. Count the entire input, including its scope.
+  const filter = value.length > 4096 ? {error:'Search is limited to 4,096 characters.'} :
+    prefix === '#' ? tabQuery(term) : null;
+  return {value, prefix, body, term, filter};
 }
 
 // Prefer exact words in labels and active bindings. Only fall back to a
