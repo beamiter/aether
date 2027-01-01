@@ -922,6 +922,32 @@ test('history scope preserves significant trailing spaces and the literal search
   assert.deepEqual(calls, ['', 'git']);
 });
 
+test('Ctrl+F makes room to replace oversized searches without running a truncated result', () => {
+  for (const [value, keep, expected] of [
+    ['New Shell'.padEnd(4098), '', 'plain'],
+    ['＠'+'　'.repeat(4097), '＠', 'git '],
+    ['@'+' '.repeat(4091)+'git pu', '@', 'git '],
+    ['#'+' '.repeat(4096), '#', 'tab'],
+    [' '.repeat(4094)+'? xx', '', 'plain'],
+    ['@   git ', '@   ', 'git '],
+  ]) {
+    const calls = [];
+    const result = term => [{label:'git',run:()=>calls.push(term)}];
+    const ui = palette([{label:'git',run:()=>calls.push('plain')}],
+      {sources:{'@':result,'?':result,'#':()=>result('tab')}});
+    ui.search(value);
+    ui.dialog.send('keydown',{target:ui.query,key:'f',ctrlKey:true});
+    assert.equal(ui.query.value,value);
+    assert.equal(ui.query.selection.length,value.length-keep.length);
+    if (value.length > 4096) ui.enter();
+    assert.deepEqual(calls,[]);
+    ui.search(keep+'git ');
+    assert.equal(ui.query.getAttribute('aria-invalid'),'false');
+    ui.enter();
+    assert.deepEqual(calls,[expected]);
+  }
+});
+
 test('Ctrl+Tab cycles scopes in both directions and Ctrl+F edits only the query body', () => {
   const calls = [];
   const result = text => [{label:text, run:()=>calls.push(text)}];

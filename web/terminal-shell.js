@@ -188,6 +188,7 @@ function scopePrefix(raw, sources) {
   return key === '>' || Object.hasOwn(sources, key) ? key : '';
 }
 
+const paletteLimit = 4096;
 function paletteQuery(value, sources) {
   const raw = value.trimStart();
   const prefix = scopePrefix(raw, sources);
@@ -196,7 +197,7 @@ function paletteQuery(value, sources) {
   const term = prefix === '@' ? body : body.trimEnd();
   // The field admits two extra UTF-16 units so even a final surrogate
   // pair can cross the limit. Count the entire input, including its scope.
-  const filter = value.length > 4096 ? {error:'Search is limited to 4,096 characters.'} :
+  const filter = value.length > paletteLimit ? {error:'Search is limited to 4,096 characters.'} :
     prefix === '#' ? tabQuery(term) : null;
   return {value, prefix, body, term, filter};
 }
@@ -684,8 +685,10 @@ export function installTerminalShell(document, {actions, isComposing, keyboardSc
         event.preventDefault();
         holdKey(event);
         query.focus();
-        // Leave an explicit scope in place when replacing the search text.
-        const start = search.prefix ? query.value.length - search.body.length : 0;
+        // On overflow even whitespace around the scope can fill the field.
+        // Preserve a leading scope character and make the rest replaceable.
+        const start = query.value.length > paletteLimit ? scopePrefix(query.value, sources).length :
+          search.prefix ? query.value.length - search.body.length : 0;
         query.setSelectionRange(start, query.value.length);
         return;
       }
