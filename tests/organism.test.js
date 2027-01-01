@@ -362,6 +362,46 @@ test('scrolling a long transcript leaves the compact pose idle and cancels an ex
   assert(!full.hidden && compact.hidden);
 });
 
+for (const source of ['text','grid','paste','drag']) test('scrolling during '+source+' selection keeps the hidden companion idle',async t=>{
+  const {list,state,fire,full,compact,selectionChanged,panelVisible,requests,flush,tick} = await companion(t);
+  list.scrollTop = 20;
+  list.scroll();
+  await flush();
+  assert(!compact.hidden);
+  const pointer = {button:0,pointerId:1,clientX:20,clientY:20};
+  function select(active) {
+    if (source === 'text') {
+      state.selected = active;
+      fire('selectionchange');
+    } else if (source === 'grid') {
+      state.busy = active;
+      selectionChanged();
+    } else if (source === 'paste') panelVisible('#paste-review',active);
+    else fire(active ? 'pointerdown' : 'pointerup',pointer);
+  }
+  select(true);
+  if (source === 'drag') fire('pointermove',{...pointer,clientY:60});
+  await tick(950);
+  assert(full.hidden && compact.hidden);
+  const count = requests.length;
+  for (let row=2; row<=24; row++) {
+    list.scrollTop = row*20;
+    list.scroll();
+    if (source === 'text') fire('selectionchange');
+    await flush();
+  }
+  assert.equal(requests.length,count);
+  assert(full.hidden && compact.hidden);
+  select(false);
+  await flush();
+  assert(full.hidden && !compact.hidden);
+  list.scrollTop = 0;
+  list.scroll();
+  await flush();
+  await tick(270);
+  assert(!full.hidden && compact.hidden);
+});
+
 test('occupied space is vacated immediately but brief gaps do not make a static companion jump back',async t=>{
   const {list,full,compact,flush,tick,requests} = await companion(t);
   const resize = async occupied => {

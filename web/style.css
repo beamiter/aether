@@ -1570,10 +1570,16 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 
 .terminal-surface {position: relative; width: max-content;}
 .terminal-surface > canvas {cursor: text;}
+/* Sample the 46–66% fade and 82–100% return at seven opacity levels.
+   WebKitGTK can then skip repaints between changes to the idle cursor. */
 @keyframes aether-cursor-blink {
-  0%, 46% {opacity: 1;}
-  66%, 82% {opacity: .55;}
-  100% {opacity: 1;}
+  0%, 96.4%, 100% {opacity: 1;}
+  50%, 93.8% {opacity: .925;}
+  52.9%, 91.9% {opacity: .85;}
+  55%, 90.1% {opacity: .775;}
+  57%, 88.2% {opacity: .7;}
+  59.1%, 85.6% {opacity: .625;}
+  62% {opacity: .55;}
 }
 #terminal-link-hint {
   position: absolute;
@@ -1611,7 +1617,7 @@ html.preview-ctrl-held .command-block-file-ref:hover {cursor: pointer; text-deco
 }
 #terminal-cursor[data-focused="false"] {box-shadow: none; opacity: .85;}
 #terminal-cursor[data-focused="true"][data-idle="true"] {
-  animation: aether-cursor-blink 1.15s ease-in-out infinite;
+  animation: aether-cursor-blink 1.15s step-end infinite;
 }
 .terminal-cursor-glyph {
   position: absolute;

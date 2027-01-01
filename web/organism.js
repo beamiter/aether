@@ -346,7 +346,13 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     }, options);
     document.addEventListener('pointermove', move, {...options, passive:true});
     for (const name of ['pointerup','pointercancel']) document.addEventListener(name, release, options);
-    for (const name of ['visibilitychange','aether-tab-privacy-changed','selectionchange','close'])
+    document.addEventListener('selectionchange', () => {
+      // Extending a selection can fire on every frame. Its first change
+      // hides the pose, and clearing it must wake even a static companion.
+      if (full.hidden && compact.hidden && !document.getSelection().isCollapsed) return;
+      refresh();
+    }, options);
+    for (const name of ['visibilitychange','aether-tab-privacy-changed','close'])
       document.addEventListener(name, refresh, options);
     // A zoom shortcut can rewrap cards while the prompt and list stay the same size.
     document.addEventListener('aether-terminal-font', layout, options);
@@ -354,9 +360,9 @@ export function installOrganism(document, {invoke, getOwner, protectedInput, rep
     win.addEventListener('blur', () => {actionKeys.clear();updateOwner();}, {signal:controller.signal});
     media?.addEventListener('change', refresh, {signal:controller.signal});
     list.addEventListener('scroll', () => {
-      // A scrolled transcript can only use the status glyph. Avoid a host
-      // request on every pixel once any pending expansion has been cancelled.
-      if (!compact.hidden && expandAt === null && list.scrollTop) return;
+      // Once scrolled, neither the glyph nor a hidden pose can expand.
+      // Still cancel an outstanding expansion and recheck at the top.
+      if (full.hidden && expandAt === null && list.scrollTop) return;
       layout();
     }, {signal:controller.signal, passive:true});
     const resize = new win.ResizeObserver(layout);
