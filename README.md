@@ -33,15 +33,35 @@ Use the Linux five-terminal phone service or run `jwm-remote terminal session se
 in a separate window. Add `--allow-input` if you intend to grant editing.
 
 Right-click a writable, non-private local tab and choose **Share / Manage
-Session…**. Check the preview and choose view, propose or edit. Editing grants
-command execution under the source account. In Aether, Frost, Ember, Forge
-or Anvil, right-click a terminal tab and choose **Mirror Shared Session**.
-A single local share connects immediately. Pick the source when several are
-available. All mirrors follow the same running process.
+Session…**. Check the selected pane and choose view, propose or edit.
+Editing grants command execution under the source account. For editing,
+choose `3`, type `edit` to confirm and press Enter to accept the default name.
+Enter `all` in the management tab to open the same Aether shell or Codex
+process in Frost, Ember, Anvil and Forge. Enter `ember` for just Ember.
+Keep the source tab open. In an existing window, right-click a terminal tab
+and choose **Mirror Shared Session**. Pick the source if several are available.
 
-Ctrl+G switches between direct input and the proposal board. Ctrl+Q detaches
-the current mirror. Use **Share / Manage Session…** on the source tab again
-to invite a relay guest or stop sharing while keeping the original tab open.
+Ctrl+T reserves or releases shared input. Ctrl+G toggles the proposal board.
+Ctrl+Q detaches the current mirror. Use **Share / Manage Session…** on the
+source tab again to invite a relay guest or stop sharing while keeping the
+original tab open.
+
+### Open the other four terminals from a shell
+
+Run these commands one at a time in another shell on the same graphical
+desktop under the same account. Match the app, PID and pane number in the
+list. Replace `PANE_ID` with that pane's ID and `SESSION_ID` with the session
+ID printed by `share`. Skip the second line for an existing share.
+
+```bash
+jwm-remote terminal session list
+jwm-remote terminal session share PANE_ID --role edit --minutes 120
+jwm-remote terminal session open SESSION_ID --to all
+```
+
+With one Aether share, `jwm-remote terminal session open aether --to all`
+also works. Each call opens new windows. Check that the four mirrors follow
+live output and [verify connected members](https://github.com/beamiter/jwm/blob/master/README.md#open-the-other-four-terminals-from-the-command-line).
 
 ## Terminal session synchronization
 
