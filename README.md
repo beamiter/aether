@@ -32,21 +32,23 @@ Unicode text, resizing and returning from the alternate screen.
 Use the Linux five-terminal phone service or run `jwm-remote terminal session serve`
 in a separate window. Add `--allow-input` if you intend to grant editing.
 
-Right-click a writable, non-private local tab and choose **Share / Manage
-Session…**. Check the selected pane and choose view, propose or edit.
+Right-click a writable, non-private local tab and choose **Share to Pool / Manage…**. Check the selected pane and choose view, propose or edit.
 Editing grants command execution under the source account. For editing,
 choose `3`, type `edit` to confirm and press Enter to accept the default name.
 Choose **5** in the management tab to open any missing mirrors in Frost,
 Ember, Anvil and Forge. Click **Ember** for a new Ember window. You can also
 use the arrow keys and Enter or type an app name.
 Keep the source tab open. In an existing window, right-click a terminal tab
-and choose **Mirror Shared Session**. Pick the source if several are available.
+and choose **Probe Session Pool…**. Select one session or click **m** to
+select several, then **o** to open separate windows. Each receives its own input.
+With a paired device, choose **v** for viewing or **w** for control on the
+source and confirm. Use **x** to withdraw the publication and keep the local share.
 
 Check the top bar before typing. Ctrl+O shows members and shortcuts.
 In an editable mirror, press Tab on that page to block input from this
 window while keeping proposals available. Esc returns to the mirror.
 Ctrl+T reserves or releases shared input. Ctrl+G toggles the proposal board.
-Ctrl+Q detaches the current mirror. Use **Share / Manage Session…** on the
+Ctrl+Q detaches the current mirror. Use **Share to Pool / Manage…** on the
 source tab again to invite a relay guest or stop sharing while keeping the
 original tab open.
 
