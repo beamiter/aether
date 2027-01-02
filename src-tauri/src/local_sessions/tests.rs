@@ -90,6 +90,110 @@ fn agent_cli_requires_an_explicit_choice_and_clean_local_tab_request() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn shared_session_uses_the_clicked_parked_portal_and_rejects_mirror_chains() {
+    use super::AgentCli;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const CHILD: &str = "AETHER_SHARED_SESSION_TEST";
+    let Some(home) = std::env::var_os(CHILD) else {
+        let private = tempfile::tempdir().unwrap();
+        let home = private.path();
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+        let program = home.join("jwm-remote");
+        fs::write(
+            &program,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\nexec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "local_sessions::tests::shared_session_uses_the_clicked_parked_portal_and_rejects_mirror_chains", "--nocapture"])
+            .env_clear()
+            .env(CHILD, home).env("HOME", home).env("XDG_RUNTIME_DIR", home)
+            .env("SHELL", "/bin/sh").env("PATH", home)
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let (_slot, local) = desktop();
+    let shared = Arc::downgrade(&local);
+    let mut sessions = local.lock().unwrap();
+    let source = sessions
+        .open(
+            false,
+            SnapshotFormat::Compatibility.into(),
+            None,
+            None,
+            shared.clone(),
+        )
+        .unwrap()
+        .owner;
+    let pane = sessions
+        .registry
+        .reader(&source.session)
+        .unwrap()
+        .phone
+        .id()
+        .unwrap()
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sessions
+        .registry
+        .reader(&source.session)
+        .unwrap()
+        .bridge
+        .matches_live_child(super::agent_cli::local_foreground)
+    {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mirror = sessions
+        .activate_tab(
+            Some(&source),
+            None,
+            super::TabActivation {
+                preserve_input: true,
+                agent_cli: Some(AgentCli::MirrorSession),
+                ..fresh_options()
+            },
+            shared,
+        )
+        .unwrap()
+        .view
+        .owner;
+    let manage: AgentCli =
+        serde_json::from_value(serde_json::json!({"manage_session":source.epoch})).unwrap();
+    let args = manage.prepare(&sessions).unwrap().argv;
+    assert_eq!(&args[1..], ["terminal", "session", "manage", &pane]);
+    assert!(sessions
+        .registry
+        .reader(&mirror.session)
+        .unwrap()
+        .phone
+        .id()
+        .is_none());
+    assert!(AgentCli::ManageSession(mirror.epoch)
+        .prepare(&sessions)
+        .is_err());
+    assert!(AgentCli::ManageSession(u32::MAX)
+        .prepare(&sessions)
+        .is_err());
+    assert!(
+        serde_json::from_value::<AgentCli>(serde_json::json!({"manage_session":pane})).is_err()
+    );
+    let output = std::path::PathBuf::from(home).join("args");
+    while !output.exists() || output.metadata().unwrap().len() == 0 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        fs::read_to_string(output).unwrap(),
+        "terminal\nsession\nmirror\n--name\nAether\n"
+    );
+    sessions.close(&mirror).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn agent_cli_uses_the_live_directory_and_replays_only_the_same_launch() {
     use super::AgentCli;
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -190,6 +294,7 @@ fn agent_cli_uses_the_live_directory_and_replays_only_the_same_launch() {
             AgentCli::ResumeAgy => AgentCli::Agy,
             AgentCli::Codex => AgentCli::ResumeCodex,
             AgentCli::ResumeCodex => AgentCli::Codex,
+            AgentCli::ManageSession(_) | AgentCli::MirrorSession => unreachable!(),
         };
         assert!(sessions
             .activate_tab(Some(&owner), None, request(other), shared)
@@ -634,6 +739,8 @@ fn fresh_local_capacity_and_invalid_directory_request_never_allocate_a_target() 
         sessions.registry.sessions.insert(
             format!("{epoch:032x}"),
             super::OwnedLocalPty {
+                #[cfg(target_os = "linux")]
+                shared_session_helper: false,
                 #[cfg(target_os = "linux")]
                 phone: Default::default(),
                 bridge: tauri_terminal_frame_bridge::live::LiveBridge::local_desktop(),

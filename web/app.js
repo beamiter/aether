@@ -5238,6 +5238,9 @@ function openTitlePrivacyMenu(id,button,x,y){
     item.disabled=localTabInputPending();
     if(action==='switch'){
       item.hidden=tab.current;item.disabled=!tab.available;
+    }else if(action==='manage-session'||action==='mirror-session'){
+      item.disabled ||= !!agentTabIssue() || action==='manage-session' &&
+        (tab.private||tab.kind!=='local'||!tab.available);
     }else if(action==='pin'||action==='mark'){
       item.textContent=action==='pin'?tab.pinned?'Unpin tab':'Pin tab':tab.marked?'Unmark tab':'Mark tab';
     }else if(action==='left'||action==='right'){
@@ -5262,7 +5265,16 @@ for(const item of tabMenuItems)item.addEventListener('click',()=>{
   const current=terminalTabs().find(entry=>entry.id===id&&entry.target===tab.target);
   if(!current)return;
   const action=item.dataset.tabAction;
-  if(action==='pin'||action==='mark'){
+  if(action==='manage-session'||action==='mirror-session'){
+    const manage=action==='manage-session';
+    if(manage&&(current.private||current.kind!=='local'||!current.available))return;
+    workbench.closeCenter(false);
+    workbench.dismissDrawer();
+    // Pass only the selected local epoch. Native code resolves its portal
+    // even when a different tab owns the active terminal reader.
+    return manage?openAgentTab({manage_session:current.target.epoch},'Shared Session'):
+      openAgentTab('mirror_session','Session Mirror');
+  }else if(action==='pin'||action==='mark'){
     const field=action==='pin'?'pinned':'marked';
     if(current[field]!==tab[field])return;
     paneGroups.setMetadata(id,{[field]:!current[field]});

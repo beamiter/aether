@@ -193,6 +193,8 @@ impl<T, const LIMIT: usize> Registry<T, LIMIT> {
 struct OwnedLocalPty {
     #[cfg(target_os = "linux")]
     phone: crate::terminal_remote::Portal,
+    #[cfg(target_os = "linux")]
+    shared_session_helper: bool,
     bridge: LiveBridge,
     // Keep collected code with the originating PTY across tab switches.
     // It never enters an attachment snapshot or recovery record.
@@ -577,7 +579,7 @@ impl LocalSessions {
         colors: Option<jterm_engine::colors::TerminalDefaultColors>,
         inherited_directory: Option<std::fs::File>,
         remote_host: Option<&crate::remote_hosts::Selection>,
-        agent_cli: Option<AgentCli>,
+        agent_cli: Option<agent_cli::Launch>,
     ) -> Result<(OwnedLocalPty, Attachment), String> {
         let launch = crate::cli::launch_options();
         let (rows, cols) = match viewport {
@@ -675,15 +677,14 @@ impl LocalSessions {
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
             )?
-        } else if let Some(cli) = agent_cli {
+        } else if let Some(cli) = &agent_cli {
             let directory = inherited_directory
                 .as_ref()
                 .ok_or("Missing local project directory.")?;
-            let argv = cli.argv()?;
             bridge.open_pinned_desktop_command(
                 24,
                 80,
-                &agent_cli::inline_argv(&argv, inline_codex),
+                &agent_cli::inline_argv(&cli.argv, inline_codex),
                 directory.as_fd(),
                 window_pixels,
                 crate::TERMINAL_PROGRAM_VERSION,
@@ -738,9 +739,16 @@ impl LocalSessions {
         };
         let output_ready = worker.watch(&bridge)?;
         let owner = bridge.attachment(epoch)?;
+        #[cfg(target_os = "linux")]
+        let shared_session_helper = agent_cli.is_some_and(|cli| cli.shared_session_helper);
         let owned = OwnedLocalPty {
             #[cfg(target_os = "linux")]
-            phone: {
+            shared_session_helper,
+            #[cfg(target_os = "linux")]
+            phone: if shared_session_helper {
+                // Do not publish a mirror or a sharing confirmation prompt.
+                Default::default()
+            } else {
                 use crate::terminal_remote::{App, Portal};
                 let thread = worker.thread();
                 Portal::new(App::Aether, move || thread.unpark())
@@ -963,7 +971,7 @@ impl LocalSessions {
                 colors,
                 inherited_directory,
                 remote_host.as_ref(),
-                agent_cli,
+                agent_cli.map(|cli| cli.prepare(self)).transpose()?,
             )?;
             let Entry::Vacant(entry) = self.registry.sessions.entry(original.session) else {
                 return Err("terminal session ID collision".into());

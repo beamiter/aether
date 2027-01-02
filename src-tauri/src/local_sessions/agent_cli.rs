@@ -1,4 +1,4 @@
-//! Explicit local agent tabs and opt-in Codex TUI history.
+//! Explicit local CLI tabs and opt-in Codex TUI history.
 use jterm_core::vendored_script::VendoredScript;
 use std::{
     borrow::Cow,
@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Only this fixed choice crosses IPC. Directory, program and arguments
-/// come from the active local PTY and the desktop process, never the page.
+/// Only this fixed choice and a local tab epoch cross IPC. Directory,
+/// program, portal ID and arguments are all resolved by the desktop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AgentCli {
@@ -16,13 +16,25 @@ pub(crate) enum AgentCli {
     Agy,
     ResumeCodex,
     ResumeAgy,
+    #[cfg(target_os = "linux")]
+    ManageSession(u32),
+    #[cfg(target_os = "linux")]
+    MirrorSession,
+}
+
+pub(super) struct Launch {
+    pub argv: Vec<OsString>,
+    #[cfg(target_os = "linux")]
+    pub shared_session_helper: bool,
 }
 
 impl AgentCli {
-    pub(super) fn argv(self) -> Result<Vec<OsString>, String> {
+    pub(super) fn prepare(self, sessions: &super::LocalSessions) -> Result<Launch, String> {
         let name = match self {
             Self::Codex | Self::ResumeCodex => "codex",
             Self::Agy | Self::ResumeAgy => "agy",
+            #[cfg(target_os = "linux")]
+            Self::ManageSession(_) | Self::MirrorSession => "jwm-remote",
         };
         let executable = jterm_core::host::find_executable_in_path(name)
             .map(PathBuf::into_os_string)
@@ -36,8 +48,45 @@ impl AgentCli {
             Self::ResumeCodex => argv.extend(["resume".into(), "--last".into()]),
             Self::ResumeAgy => argv.push("--continue".into()),
             Self::Codex | Self::Agy => {}
+            #[cfg(target_os = "linux")]
+            Self::MirrorSession => {
+                argv.extend(
+                    ["terminal", "session", "mirror", "--name", "Aether"].map(OsString::from),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            Self::ManageSession(epoch) => {
+                // The reader can be a different tab. Resolve the clicked
+                // pane under the registry lock, including a parked writer.
+                let target = sessions.target_for_epoch(epoch)?;
+                let source = sessions
+                    .registry
+                    .sessions
+                    .get(&target.session)
+                    .ok_or("The selected terminal is no longer available.")?;
+                let attachment = source.bridge.attachment(epoch)?;
+                if source.shared_session_helper {
+                    return Err("Manage sharing from the original terminal tab.".into());
+                }
+                if source.remote_shell
+                    || !source.bridge.phone_writable(&attachment)
+                    || (sessions.registry.reader.as_ref() != Some(&target.session)
+                        && !source.parked_input)
+                {
+                    return Err("Select a writable local terminal to share.".into());
+                }
+                let pane = source
+                    .phone
+                    .id()
+                    .ok_or("Terminal remote access is disabled.")?;
+                argv.extend(["terminal", "session", "manage", pane].map(OsString::from));
+            }
         }
-        Ok(argv)
+        Ok(Launch {
+            argv,
+            #[cfg(target_os = "linux")]
+            shared_session_helper: matches!(self, Self::ManageSession(_) | Self::MirrorSession),
+        })
     }
 }
 

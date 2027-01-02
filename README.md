@@ -27,6 +27,22 @@ The standalone binaries also supply the same entry to ncurses through the
 child environment. The real Vim PTY check uses this profile for editing,
 Unicode text, resizing and returning from the alternate screen.
 
+## Mirror a live tab across terminals
+
+Use the Linux five-terminal phone service or run `jwm-remote terminal session serve`
+in a separate window. Add `--allow-input` if you intend to grant editing.
+
+Right-click a writable, non-private local tab and choose **Share / Manage
+Session…**. Check the preview and choose view, propose or edit. Editing grants
+command execution under the source account. In Aether, Frost, Ember, Forge
+or Anvil, right-click a terminal tab and choose **Mirror Shared Session**.
+A single local share connects immediately. Pick the source when several are
+available. All mirrors follow the same running process.
+
+Ctrl+G switches between direct input and the proposal board. Ctrl+Q detaches
+the current mirror. Use **Share / Manage Session…** on the source tab again
+to invite a relay guest or stop sharing while keeping the original tab open.
+
 ## Terminal session synchronization
 
 On a fresh launch, Aether opens a local PTY. When jsh is on the application's

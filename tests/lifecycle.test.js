@@ -187,7 +187,7 @@ test('a display scale change refreshes every passive terminal and inline history
 
 const channelHealth=epoch=>({epoch,exited:false,drained:false,write_error:null,dropped_reply_bytes:'0',unsupported:'0'});
 
-async function modePalette(settings={},requests=[],launchError=()=>null) {
+async function modePalette(settings={},requests=[],launchError=()=>null,setupDocument) {
  const raw=JSON.parse(fs.readFileSync(new URL('../web/demo-frame.json',import.meta.url),'utf8'));
  const launches=[], preferences=new Map([['aether.new-tab-view','unified'],['aether.startup','chat']]);
  let palette,phone;
@@ -211,7 +211,7 @@ async function modePalette(settings={},requests=[],launchError=()=>null) {
   return name==='open_shell'?owner:
    {Ok:{owner,frame:channelSnapshot({...raw,session:owner.session,epoch}),input_allowed:true}};
  },undefined,undefined,undefined,{},testChannel(),{
-  initializeStartup,shellConfiguration,Event,
+  initializeStartup,shellConfiguration,Event,setupDocument,
   localStorage:{getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)},
   installShortcutSettings(_document,_invoke,shell){palette=shell;}
  });
@@ -226,6 +226,43 @@ async function modePalette(settings={},requests=[],launchError=()=>null) {
  }
  return {h,palette,find,launches,preferences,phone,declined};
 }
+
+test('shared session commands address the clicked pane and never persist or repeat the launch',async()=>{
+ const requests=[],items={};
+ const {h,find,preferences}=await modePalette({},requests,undefined,document=>{
+  const menu=document.getElementById('workspace-tab-title-menu');
+  for(const action of ['manage-session','mirror-session']){
+   const button=items[action]=document.createElement('button');
+   button.dataset.tabAction=action;
+  }
+  menu.querySelectorAll=selector=>selector==='[data-tab-action]'?Object.values(items):[];
+ });
+ find('New Shell tab').click();await tick();
+ await h.click('#new-local-tab');
+ const open=()=>{
+  const tab=h.el('#workspace-group-tab-list').options.find(row=>row.dataset.paneKey==='1');
+  tab.handlers.keydown({key:'F10',shiftKey:true,preventDefault(){}});
+ };
+ for(const [operation,profile,reader] of [['manage-session',{manage_session:1},2],['mirror-session','mirror_session',3]]){
+  open();
+  assert.equal(items[operation].disabled,false);
+  assert.equal(items[operation].hidden,false);
+  await items[operation].click();await tick();
+  const request=requests.at(-1);
+  assert.equal(request.owner.epoch,reader);
+  assert.equal(request.targetEpoch,null);
+  assert.equal(request.preserveInput,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(request.agentCli)),profile);
+  for(const key of ['workingDirectory','remoteHost','integrated','paneHistoryId','argv','prompt'])
+   assert.equal(key in request,false,key);
+ }
+ open();h.click('#workspace-tab-title-menu-toggle');
+ open();assert.equal(items['manage-session'].disabled,true);
+ await items['manage-session'].click();assert.equal(requests.length,4);
+ await h.click('#new-local-tab');
+ assert.equal(requests.at(-1).agentCli,undefined);
+ assert.doesNotMatch(JSON.stringify([...preferences]),/mirror_session|manage_session/);
+});
 
 test('phone tabs use a one-use request ID, keep the desktop draft and accept a parked source',async()=>{
  const requests=[];
